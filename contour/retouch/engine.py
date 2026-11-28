@@ -7553,7 +7553,7 @@ def _forehead_blot(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=Non
     return out, res[0], res[1]
 
 
-FOREHEAD_EVEN = (0.010, 0.08, 0.75, 0.7, 0.02, 0.20)      # (11/29) (s_mid, s_large, k_y, k_c, edge, cap): the forehead's blotches evened (None = off). The user's own work on our 1129
+FOREHEAD_EVEN = (0.02, 0.06, 0.7, 0.7, 0.02, 0.12)      # (11/29; the v8 renders' (0.010, 0.08, 0.75, 0.7, 0.02, 0.20) left the forehead flat, its shading gone: c018) (s_mid, s_large, k_y, k_c, edge, cap): the forehead's blotches evened (None = off). The user's own work on our 1129
                           # renders (c002, c018, c020, c022, 률) and the client's PDF (1129 2nd: "이마 화상자국 / 뾰루지 / 주름 추가클린, 이마 화장라인(조금 갈색인
                           # 부분) 클린"): what lies between the scale s_mid and s_large (of the face's width) inside the forehead's skin is taken out, in the luma
                           # (k_y) and the colour (k_c): the burn's mark, the brownish band of the foundation under the hairline, the blotches of light, the lines;
@@ -7612,7 +7612,7 @@ FOREHEAD_EVEN_WIDE = (0.45, 0.70, 0.035, 0.07)   # (11/29, the user's own work o
                           # forehead's (a chroma distance from c0 to c1 fades it out: the sky, a cloth beside the temple). None = the forehead's skin mask.
 
 
-FOREHEAD_THIN = (0.03, 0.25, 0.40, 0.9)   # (11/29, the user's own work on c020 f34: the thin lines across the sunlit patch, the shadows of strands of hair, all
+FOREHEAD_THIN = None   # (0.03, 0.25, 0.40, 0.9) was in the v8 renders: farther from the user's own work on every forehead, no cleaner. (11/29, the user's own work on c020 f34: the thin lines across the sunlit patch, the shadows of strands of hair, all
                                           # painted out) (width, lo, hi, k): inside FOREHEAD_EVEN, dark lines narrower than width (of the face) filled at k, up to a relative
                                           # depth of lo .. hi. None = off.
 FOREHEAD_EVEN_LINES = True      # the forehead's lines (이마주름) are levelled in that wider mask too (c020 f34: the lines across the sunlit patch stayed)
@@ -7647,6 +7647,75 @@ def _forehead_even_mask(Y, Cb, Cr, fz, m, hold, lm, wf: float, cs: float):
     out = np.clip(m, 0, 1).astype(np.float32, copy=True)
     out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], mw)
     return out
+
+
+HAIR_SCALP = None   # (0.95, 0.10, 0.45, 1.05, 0.06, 0.30, 0.9) tried: it took the forehead's skin between the bangs and the background at the head's top for scalp, and left c084's own patch; off until it tells them apart. (11/29, the user's own work on c084 f28: a bare patch of scalp in the parting of dark hair,
+                          # 0.6 of the face above the brows, painted to the hair) (잡티 from, D, dark, up, side, rel, k): for a person at 잡티 [0] and over, in
+                          # the head above the brows (up to `up` of the face width, `side` past the face's sides), off the face's skin, a light patch narrower
+                          # than D (of the face) whose surroundings are hair (their level under `dark` of the face's skin level) and that stands out of them by
+                          # more than `rel` of that level is taken to the hair round it (k), luma and colour. None = off.
+
+
+def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
+    """(Y, Cb, Cr) with the bare patches of scalp in the hair above the face filled (see HAIR_SCALP)"""
+    _, D, dark, up, side, rel, k = (float(x_) for x_ in HAIR_SCALP)
+    L = np.asarray(lm, np.float32)
+    if L.shape[0] < 68 or not np.isfinite(L[[0, 16, 17, 26, 8, 27], :]).all():
+        return Y, Cb, Cr
+    h, w = Y.shape
+    upv = L[27] - L[8]
+    upv = upv / max(1e-6, float(np.hypot(*upv)))
+    brow = L[17:27].mean(0)
+    x0 = int(max(0, min(L[0, 0], L[16, 0]) - side * wf)); x1 = int(min(w, max(L[0, 0], L[16, 0]) + side * wf))
+    ytop = brow + upv * up * wf
+    y0 = int(max(0, min(ytop[1], brow[1]) - 0.05 * wf)); y1 = int(min(h, brow[1] - 0.02 * wf))
+    if x1 - x0 < 16 or y1 - y0 < 16:
+        return Y, Cb, Cr
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    # the skin's level: the face's skin below the brows (its upper part)
+    yb = min(h, int(brow[1] + 0.3 * wf))
+    if skin is not None:
+        sel = skin[y0:yb, x0:x1] > 0.6
+        ys_ = Y[y0:yb, x0:x1].astype(np.float32)
+        level = float(np.percentile(ys_[sel], 60)) if sel.sum() > 200 else float(np.percentile(yc, 90))
+        skc = np.clip(skin[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    else:
+        level = float(np.percentile(yc, 90))
+        skc = np.zeros_like(yc)
+    kd = max(3, int(round(D * wf)) | 1)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd))
+    ys = cv2.GaussianBlur(yc, (0, 0), max(0.8, 0.004 * wf))
+    op = cv2.morphologyEx(ys, cv2.MORPH_OPEN, se)                 # the hair's level without the light patches narrower than D
+    ring = cv2.dilate(op, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    th = ys - op
+    hairy = 1.0 - _ss(dark * 0.8, dark, ring / max(level, 1e-3))  # the surroundings are as dark as hair
+    f = _ss(rel * 0.7, rel, th / max(level, 1e-3)) * hairy * (1.0 - _ss(0.3, 0.6, skc))
+    # compact patches only (a streak of shine along a strand is long): components no longer than D
+    b = (f > 0.3).astype(np.uint8)
+    if not b.any():
+        return Y, Cb, Cr
+    n_, lab_, st_, _c = cv2.connectedComponentsWithStats(b, connectivity=8)
+    ok_ = (np.maximum(st_[:, 2], st_[:, 3]) <= 1.2 * kd) & (st_[:, 4] >= 6)
+    ok_[0] = False
+    if not ok_.any():
+        return Y, Cb, Cr
+    keep = cv2.dilate(ok_[lab_].astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))).astype(np.float32)
+    wq = cv2.GaussianBlur(np.clip(f * 1.5, 0, 1) * keep, (0, 0), max(0.8, 0.006 * wf)) * float(k)
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + wq * (np.minimum(op, yc) - yc)
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hc, wc = c1 - c0, d1 - d0
+    if hc < 4 or wc < 4:
+        return out, Cb, Cr
+    wqc = cv2.resize(wq, (wc, hc), interpolation=cv2.INTER_LINEAR)
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        ref = _gm(pc, 1.0 - np.clip(wqc * 3, 0, 1), max(1.5, 0.6 * kd * cs))
+        Pq[c0:c1, d0:d1] = pc + wqc * (ref - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
 
 
 def _forehead_even(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=None):
@@ -10354,6 +10423,14 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                              None, None)
             except Exception:
                 pass
+        # 2a5. (HAIR_SCALP) a bare patch of the scalp in the hair above the face (the parting): filled with the hair round it
+        if HAIR_SCALP is not None and job.face is not None and job.wf_src > 0 and v.get("blemish", 0) >= float(HAIR_SCALP[0]) - 1e-6:
+            try:
+                Y, Cb, Cr = _hair_scalp(Y, Cb, Cr, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, cs,
+                                        M(job.masks["skin"], (hY, wY)) if "skin" in job.masks else None)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         # 2a''. forehead lines (이마주름): the thin horizontal lines above the brows
         if (v.get("forehead_lines", 0) > 1e-4 or v.get("forehead_tone", 0) > 1e-4) and "skin" in job.masks and job.face is not None:
             try:

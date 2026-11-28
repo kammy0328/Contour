@@ -298,7 +298,7 @@ def test_the_forehead_blotches_are_evened_and_the_outside_stays():
     h, w, wf = 220, 300, 300.0
     Y = np.full((h, w), 0.55, np.float32) + rng.normal(0, 0.004, (h, w)).astype(np.float32)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    blot = np.exp(-((xx - 150) ** 2 + (yy - 110) ** 2) / (2 * 9.0 ** 2)).astype(np.float32)
+    blot = np.exp(-((xx - 150) ** 2 + (yy - 110) ** 2) / (2 * 9.0 ** 2)).astype(np.float32)   # a blotch some hundredths of the face across
     Y = Y - 0.06 * blot
     Y[60:62, 60:240] -= 0.04                                  # a line
     m = np.zeros((h, w), np.float32)
@@ -306,9 +306,9 @@ def test_the_forehead_blotches_are_evened_and_the_outside_stays():
     Cb = np.zeros((h, w), np.float32)
     Cr = np.zeros((h, w), np.float32) + 0.02 * blot
     Yo, Cbo, Cro = RE._forehead_even(Y, m, wf, 1.0, (Cb, Cr, 1.0))
-    assert (0.55 - Yo[110, 150]) < 0.5 * 0.06                 # the blotch at least halved
-    assert abs(float(Yo[61, 150] - Yo[70, 150])) < 0.6 * 0.04   # the line by more than 40 % (a 2 px line is at s_mid itself)
-    assert Cro[110, 150] < 0.5 * 0.02
+    assert (0.55 - Yo[110, 150]) < 0.75 * 0.06                # the blotch evened by a quarter at least (mild: the user's own work keeps the shading)
+    assert abs(float(Yo[61, 150] - Yo[70, 150])) <= 0.04 + 1e-3  # a thin line is the lines' stage's (이마주름), not made deeper
+    assert Cro[110, 150] < 0.8 * 0.02
     out = m == 0
     assert np.abs(Yo - Y)[out].max() < 1e-6                   # nothing outside
 
