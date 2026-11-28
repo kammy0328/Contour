@@ -4654,6 +4654,17 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     pass
         if skinx_on:
             sx_ = get("skinx", mk_skinx, f"{job.scope}:{fth:.2f}")
+            if SKINX_WIDE is not None and "skin" in job.masks and lm is not None:
+                # (SKINX_WIDE) the blemishes looked for on the whole of the face's skin, not only where the colour model is sure of it
+                kw_ = float(np.clip((v.get("blemish", 0) - SKINX_WIDE[0]) / max(SKINX_WIDE[1] - SKINX_WIDE[0], 1e-3), 0, 1))
+                if kw_ > 1e-4:
+                    try:
+                        skw_ = job.masks["skin"]
+                        skw_ = skw_ if skw_.shape == sx_.shape else cv2.resize(skw_.astype(np.float32), (sx_.shape[1], sx_.shape[0]), interpolation=cv2.INTER_LINEAR)
+                        sx_ = np.maximum(sx_, (kw_ * np.clip(skw_, 0, 1) * (1.0 - feature_exclusion(lm, sx_.shape))).astype(sx_.dtype))
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
             if sx_.max() > 0.01:
                 job.masks["skinx"] = sx_
         if face_on:
@@ -6754,7 +6765,7 @@ FS_FOREHEAD = True
 FOLD_TRUST = 1.0       # the stages made for close-ups that lift a wide area (broad lift, levelling) need the nose's landmarks to lie as a nose's do (_nose_plausible); where they do not (a head
                        # rolled on its side, a turned or covered face, 2611 IWALY c025 f89 / 01:36:10, user: "마스크 경계가 너무 잘 보여, 주변에 어두워진 라인") the band they work in is not where the
                        # crease is, and they lifted a crescent of the cheek by 10 %. This share of them is kept there (0 = off for such a face; the thin valley fill stays)
-FOLD_TOTAL_CAP = (0.08, 0.03)   # (11/29, the user's own work on c024 / c087 and the client's PDF 1129 2nd "팔자 조금 더 클린": up to 8 % now; 0.045 before)   # most the nasolabial / mouth-line stages together may lift / darken the luma of one picture (display luma): the user's references change a crease by +2.4..5 % and its
+FOLD_TOTAL_CAP = (0.045, 0.03)  # (11/29: 0.08 was tried for the 1129 2nd feedback; the user's own work lifts the crease's line, not the band: FOLD_HEAL_BIG does that)   # most the nasolabial / mouth-line stages together may lift / darken the luma of one picture (display luma): the user's references change a crease by +2.4..5 % and its
                                 # rim by -1.7..2.8 %, never by 10 %. Soft (c tanh(d / c)), so a plateau has no edge. None = off
 
 
@@ -7542,12 +7553,100 @@ def _forehead_blot(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=Non
     return out, res[0], res[1]
 
 
-FOREHEAD_EVEN = (0.008, 0.08, 0.85, 0.85, 0.012, 0.12)      # (11/29) (s_mid, s_large, k_y, k_c, edge, cap): the forehead's blotches evened (None = off). The user's own work on our 1129
+FOREHEAD_EVEN = (0.010, 0.08, 0.75, 0.7, 0.02, 0.20)      # (11/29) (s_mid, s_large, k_y, k_c, edge, cap): the forehead's blotches evened (None = off). The user's own work on our 1129
                           # renders (c002, c018, c020, c022, 률) and the client's PDF (1129 2nd: "이마 화상자국 / 뾰루지 / 주름 추가클린, 이마 화장라인(조금 갈색인
                           # 부분) 클린"): what lies between the scale s_mid and s_large (of the face's width) inside the forehead's skin is taken out, in the luma
                           # (k_y) and the colour (k_c): the burn's mark, the brownish band of the foundation under the hairline, the blotches of light, the lines;
                           # the grain below s_mid and the head's own shading above s_large stay. Both means are weighted by the skin (no hair, no brow in them);
                           # it fades in from the mask's edge over edge (of the face's width) and is held to cap (luma 0..1) either way.
+
+
+FOREHEAD_HAIRLINE = (0.05, 0.08, 0.55, 0.75, 0.8, 0.25)   # (11/29, 1129 2nd PDF c002, c018, c020: "이마 화장라인(조금 갈색인 부분) 클린": the strip of skin right under the
+                          # hairline lay outside the forehead's skin mask (brownish, the colour model doubts it) and kept its brown) (reach, sig, lo, hi, k): within
+                          # reach (of the face width) of the forehead's skin, in the forehead's zone, where the picture is skin-like (its luma from lo to hi of the
+                          # forehead's own level round it, sig of the face width; the hair is far darker) the strip's colour is taken to the forehead's (k) and its
+                          # luma lifted by ky of the way to that level (a strip lifted all the way showed as a light rim under the hair); lighter only. None = off.
+
+
+def _forehead_hairline(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, fz: np.ndarray, m: np.ndarray, wf: float, k: float, cs: float):
+    """(Y, Cb, Cr) with the strip of skin under the hairline taken to the forehead's level and colour (see FOREHEAD_HAIRLINE)"""
+    reach, sig, lo, hi, kk, ky = (float(x_) for x_ in FOREHEAD_HAIRLINE)
+    k = float(k) * kk
+    r = _roi(fz, int(3 * sig * wf) + 8)
+    if r is None or k <= 1e-4:
+        return Y, Cb, Cr
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    zc = np.clip(fz[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    core = (mc > 0.5).astype(np.uint8)
+    if core.sum() < 50:
+        return Y, Cb, Cr
+    s_ = max(2.0, sig * wf)
+    ref = _gm(yc, core.astype(np.float32), s_)
+    dist = cv2.distanceTransform(1 - core, cv2.DIST_L2, 3)
+    w = zc * (1.0 - _ss(0.25, 0.65, mc)) * (1.0 - _ss(0.4 * reach * wf, reach * wf, dist)) * _ss(lo, hi, yc / np.maximum(ref, 1e-3))
+    w = cv2.GaussianBlur(w, (0, 0), max(0.8, 0.004 * wf)) * k
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + ky * w * np.maximum(ref - yc, 0.0)
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hc, wc = c1 - c0, d1 - d0
+    if hc < 4 or wc < 4:
+        return out, Cb, Cr
+    wq = cv2.resize(w, (wc, hc), interpolation=cv2.INTER_LINEAR)
+    cq = (cv2.resize(core.astype(np.float32), (wc, hc), interpolation=cv2.INTER_AREA) > 0.5).astype(np.float32)
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        rc = _gm(pc, cq, max(1.5, s_ * cs))
+        Pq[c0:c1, d0:d1] = pc + wq * (rc - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
+
+
+FOREHEAD_EVEN_WIDE = (0.45, 0.70, 0.035, 0.07)   # (11/29, the user's own work on c020 f34: the sunlit patch of 률's forehead with its lines lay outside the
+                          # forehead's skin mask (the colour model doubts the near-white skin, the hair's hold took the lines for strands) and kept its lines and
+                          # blotches) (lo, hi, c0, c1): the evening's mask is the forehead's zone without the features (eyes, brows), without the hair's hold
+                          # only where the picture is as dark as hair (luma under lo .. hi of the forehead's own level), and where the colour is the
+                          # forehead's (a chroma distance from c0 to c1 fades it out: the sky, a cloth beside the temple). None = the forehead's skin mask.
+
+
+FOREHEAD_THIN = (0.03, 0.25, 0.40, 0.9)   # (11/29, the user's own work on c020 f34: the thin lines across the sunlit patch, the shadows of strands of hair, all
+                                          # painted out) (width, lo, hi, k): inside FOREHEAD_EVEN, dark lines narrower than width (of the face) filled at k, up to a relative
+                                          # depth of lo .. hi. None = off.
+FOREHEAD_EVEN_LINES = True      # the forehead's lines (이마주름) are levelled in that wider mask too (c020 f34: the lines across the sunlit patch stayed)
+
+
+def _forehead_even_mask(Y, Cb, Cr, fz, m, hold, lm, wf: float, cs: float):
+    """The mask FOREHEAD_EVEN works in (see FOREHEAD_EVEN_WIDE): Y's resolution."""
+    lo, hi, c0, c1 = (float(x_) for x_ in FOREHEAD_EVEN_WIDE)
+    r = _roi(fz, int(0.1 * wf) + 8)
+    if r is None:
+        return m
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    zc = np.clip(fz[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    core = (np.clip(m[y0:y1, x0:x1], 0, 1) > 0.5).astype(np.float32)
+    if core.sum() < 50:
+        return m
+    level = _gm(yc, core, max(3.0, 0.12 * wf))
+    dark = 1.0 - _ss(lo, hi, yc / np.maximum(level, 1e-3))                 # as dark as hair
+    hd = np.clip(hold[y0:y1, x0:x1], 0, 1) if hold is not None else 0.0
+    fe = feature_exclusion(np.asarray(lm, np.float32)[:, :2], Y.shape)[y0:y1, x0:x1] if lm is not None else 0.0
+    # the forehead's colour (Cb, Cr at Y's resolution, the core's mean)
+    c0_, c1_, d0_, d1_ = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hcq, wcq = y1 - y0, x1 - x0
+    cb = cv2.resize(Cb[c0_:c1_, d0_:d1_].astype(np.float32), (wcq, hcq), interpolation=cv2.INTER_LINEAR)
+    cr = cv2.resize(Cr[c0_:c1_, d0_:d1_].astype(np.float32), (wcq, hcq), interpolation=cv2.INTER_LINEAR)
+    sel = core > 0.5
+    dist = np.hypot(cb - float(np.median(cb[sel])), cr - float(np.median(cr[sel])))
+    col = 1.0 - _ss(c0, c1, dist)
+    mw = zc * (1.0 - np.clip(fe, 0, 1)) * (1.0 - hd * dark) * (1.0 - dark * 0.9) * col
+    mw = cv2.GaussianBlur(mw.astype(np.float32), (0, 0), max(0.8, 0.004 * wf))
+    out = np.clip(m, 0, 1).astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], mw)
+    return out
 
 
 def _forehead_even(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=None):
@@ -7570,8 +7669,24 @@ def _forehead_even(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=Non
     big = _gm(yc, w, sl)
     d = mid - big
     d = cap * np.tanh(d / max(cap, 1e-6))
+    yn = yc - ky * fade * d
+    if FOREHEAD_THIN is not None:
+        # (FOREHEAD_THIN) the thin dark lines of any direction: a closing as wide as FOREHEAD_THIN[0] of the face fills what is narrower, as deep as the
+        # skin's own marks (relative depth up to lo .. hi: a hair strand is far deeper and stays)
+        D_, lo_, hi_, kt_ = (float(x_) for x_ in FOREHEAD_THIN)
+        kd_ = max(3, int(round(D_ * wf)) | 1)
+        se_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd_, kd_))
+        ys_ = cv2.GaussianBlur(yn, (0, 0), max(0.6, 0.003 * wf))
+        cl_ = cv2.morphologyEx(ys_, cv2.MORPH_CLOSE, se_)
+        f_ = np.maximum(cl_ - ys_, 0.0)
+        f_ = f_ * (1.0 - _ss(lo_, hi_, f_ / np.maximum(cl_, 0.02)))
+        f_ = cv2.GaussianBlur(f_, (0, 0), max(0.6, 0.004 * wf))
+        yn = yn + kt_ * fade * f_
+        thin_ = np.clip(f_ / 0.01, 0.0, 1.0) * kt_ * fade               # where a line was filled (its colour goes too)
+    else:
+        thin_ = None
     out = Y.astype(np.float32, copy=True)
-    out[y0:y1, x0:x1] = yc - ky * fade * d
+    out[y0:y1, x0:x1] = yn
     if planes is None:
         return out
     Cb, Cr, cs = planes
@@ -7581,12 +7696,16 @@ def _forehead_even(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=Non
         return out, Cb, Cr
     wcq = (cv2.resize(w, (wc, hc), interpolation=cv2.INTER_AREA) > 0.5).astype(np.float32)
     fc = cv2.resize(fade, (wc, hc), interpolation=cv2.INTER_LINEAR)
+    tq = cv2.resize(thin_, (wc, hc), interpolation=cv2.INTER_LINEAR) if thin_ is not None else None
     res = []
     for P_ in (Cb, Cr):
         Pq = P_.astype(np.float32, copy=True)
         pc = Pq[c0:c1, d0:d1]
         dc = _gm(pc, wcq, max(0.6, sm * cs)) - _gm(pc, wcq, max(2.0, sl * cs))
-        Pq[c0:c1, d0:d1] = pc - kc * fc * dc
+        pn = pc - kc * fc * dc
+        if tq is not None:
+            pn = pn + tq * (_gm(pn, wcq * (1.0 - tq), max(1.0, 0.02 * wf * cs)) - pn)
+        Pq[c0:c1, d0:d1] = pn
         res.append(Pq)
     return out, res[0], res[1]
 
@@ -9034,6 +9153,39 @@ def _chin_level(Y: np.ndarray, lm: np.ndarray, skin: np.ndarray, wf: float, k: f
     return out
 
 
+NASO_EMPTY_BAND = (0.08, 1.0)   # (11/29, 1129 2nd, c024: both hands laid on the cheeks; the hands' cover took more than FOLD_COVER_SHARE of the band and so all of it,
+                                # 팔자 was not touched at any value, and the user lifted both folds by hand beside the fingers) (share, gate): when the person's nasolabial band
+                                # holds less than share of what the landmarks' fold zone (_naso_zone) holds, the band is the zone itself, on the face's skin only (the skin
+                                # mask, blurred; the hands are no face skin) and gate strong. None = off.
+
+
+SKINX_WIDE = (0.6, 0.95)        # (11/29, 1129 2nd: "뾰루지 추가클린" on c025, c026, c030, c034, c038, c084, and the user's own work on c038 f45: a spot in the middle of a
+                                # shaded cheek was in no blemish mask, the colour model doubts shade) from 잡티 [0] (to [1] in full) the blemish mask is widened by the
+                                # face's skin mask without the features (eyes, brows, lips, nostrils): the spots are looked for and filled there too. None = off.
+NASO_EMPTY_HEAL_FREE = True     # with NASO_EMPTY_BAND: the crease's heal (FOLD_HEAL) is not held near the band (the band is the landmarks' guess there)
+
+
+def _naso_empty_band(job, shape, scale: float, wf: float, M) -> Optional[np.ndarray]:
+    """The nasolabial band a covered face lost, from the landmarks (see NASO_EMPTY_BAND); None when the band is there or nothing can be made."""
+    lmY = np.asarray(job.face, np.float32)[:, :2] * float(scale)
+    z = _naso_zone(lmY, shape, wf)
+    if z is None or float(z.max()) < 0.05:
+        return None
+    have = M(job.masks["naso"], shape) if "naso" in job.masks else None
+    if have is not None and float(have.sum()) >= float(NASO_EMPTY_BAND[0]) * float(z.sum()):
+        return None
+    if len(NASO_EMPTY_BAND) > 2 and not NASO_EMPTY_BAND[2]:
+        g = 1.0
+    else:
+        sk = M(job.masks["skin"], shape).astype(np.float32)
+        g = np.clip(cv2.GaussianBlur((sk > 0.5).astype(np.float32), (0, 0), max(1.0, 0.015 * wf)) * 1.2, 0.0, 1.0)
+        g = cv2.erode(g, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    nb = (z * g * float(NASO_EMPTY_BAND[1])).astype(np.float32)
+    if have is not None:
+        nb = np.maximum(nb, have.astype(np.float32))
+    return nb if float(nb.max()) > 0.05 else None
+
+
 def _naso_zone(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
     """0..1: both nasolabial folds and the mouth's corners, from the landmarks (px of shape): a thick line from beside each nose wing to the mouth's corner
     and on a little below it, without the nose (with its wings) and the lips."""
@@ -9132,12 +9284,15 @@ def _final_naso(Y: np.ndarray, Y0: np.ndarray, lm: np.ndarray, wf: float, k: flo
 # A face whose nose landmarks do not lie as a nose's (_nose_plausible: c006 45:07, the face in the middle, lying on its side) is left to the other stages. 0 = off.
 FOLD_HEAL = 1.0
 FOLD_HEAL_SIG = (0.007, 0.030)                       # fine .. broad scale (of the face width)
-FOLD_HEAL_CAP = (0.06, 0.045, 0.02)                  # most lift / most darkening of the luma, most change of a colour plane
+FOLD_HEAL_CAP = (0.14, 0.01, 0.03)                   # most lift / most darkening of the luma, most change of a colour plane (11/29, the user's own work on c087 f21: the crease up
+                                                     # by as much as 22 levels, nothing darkened beside it; (0.06, 0.045, 0.02) before)
 FOLD_HEAL_ZONE = ((-0.30, 1.12), (-0.005, 0.125))    # along the wing -> corner line (0 the wing, 1 the corner) / out from it towards the cheek (of the face width)
 FOLD_HEAL_FEATHER = 0.03                             # the corridor's soft edge (of the face width)
 FOLD_HEAL_GROW = 0.05                                # only this near the fold's band (of the face width)
 FOLD_HEAL_HOLD = (0.012, 0.012)                      # the nose is held this far past its outline, the lips this far past theirs (of the face width)
 FOLD_HEAL_EDGE = 0.04                                # and the corridor stays this far inside the landmarks' outline of the face
+FOLD_HEAL_GAIN = 1.67                                # (11/29) the heal's strength per 팔자주름 value (clipped at 1): 1.67 = whole from 60 on
+FOLD_HEAL_BIG = 1.0                                  # (11/29, 1129 2nd: the user healed the creases of big faces by hand, c024 f6, c087 f21) the share of the heal a big face keeps (0 = as before)
 
 
 def _nose_plausible(L: np.ndarray, wf: float) -> bool:
@@ -9497,14 +9652,18 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
                         Y = Y_p_ + (1.0 - float(FINAL_NASO_SKIN) * (1.0 - g_)) * (Y - Y_p_)
             if FOLD_HEAL > 1e-4 and lmY is not None and job.wf_src > 0 and "naso" in job.masks:
                 # a small face's crease, healed (after the nose's give-back: the top of the crease lies inside the nose's area)
-                kh_ = float(np.clip(FOLD_HEAL, 0, 1)) * float(np.clip(job.v.get("nasolabial", 0.0), 0, 1)) * (1.0 - _face_big(job.face, wf, y_per_src)) * yaw_gate(job.face, getattr(job, 'turn', None))
+                kh_ = float(np.clip(FOLD_HEAL, 0, 1)) * float(np.clip(float(FOLD_HEAL_GAIN) * job.v.get("nasolabial", 0.0), 0, 1)) * max(1.0 - _face_big(job.face, wf, y_per_src), float(FOLD_HEAL_BIG)) * yaw_gate(job.face, getattr(job, 'turn', None))
                 if kh_ > 1e-4 and FOLD_PRESENT is not None:
                     kh_ *= _naso_pres_job(job, Y0, wf, y_per_src)
                 if kh_ > 1e-4 and FOLD_BIG_AMOUNT is not None:
                     kh_ *= 1.0 - (1.0 - float(FOLD_BIG_AMOUNT)) * float(_ss(FOLD_BIG_WF[0], FOLD_BIG_WF[1], np.array(float(job.wf_src))))
                 if kh_ > 1e-4:
                     kh_ *= 1.0 - (1.0 - MOUTH_OPEN_KEEP) * mouth_open(job.face)
-                    Y, Cb, Cr = _fold_heal(Y, Cb, Cr, Y0, M(job.masks["naso"], (hY, wY)), lmY, wf, kh_)
+                    hb_ = M(job.masks["naso"], (hY, wY))
+                    if getattr(job, "naso_lost", False) and NASO_EMPTY_HEAL_FREE:
+                        # (NASO_EMPTY_BAND) the band was lost under the hands: the heal's corridor alone says where (the corridor keeps off hard edges, the nose, the lips)
+                        hb_ = np.ones_like(hb_)
+                    Y, Cb, Cr = _fold_heal(Y, Cb, Cr, Y0, hb_, lmY, wf, kh_)
             kfc_ = max(float(FINAL_CHIN), float(job.v.get("chin_lines", 0.0)))     # (1.26.2) the 턱주름 slider, or the setting for every face
             if kfc_ > 1e-4 and lmY is not None and skin is not None:
                 Y = _final_chin(Y, lmY, skin, wf, float(np.clip(kfc_, 0, 1)) * _face_big(job.face, wf, y_per_src),
@@ -9587,6 +9746,15 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         v = job.v
         wf = job.wf_src * y_per_src if job.wf_src > 0 else 0.11 * max(job.scale, 200.0) * y_per_src
         hd_ = he_ = None
+        if NASO_EMPTY_BAND is not None and v.get("nasolabial", 0) > 1e-4 and job.face is not None and "skin" in job.masks:
+            try:
+                nb_ = _naso_empty_band(job, (hY, wY), y_per_src, wf, M)
+                if nb_ is not None:
+                    job.masks["naso"] = nb_
+                    job.naso_lost = True
+            except Exception:
+                import traceback
+                traceback.print_exc()
         det = {}
         if DET_ON and _det_wanted(v):
             # where the flaws are: found before anything is changed. With the job when it was prepared with its
@@ -10235,19 +10403,36 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         except Exception:
                             import traceback
                             traceback.print_exc()
+                    if FOREHEAD_HAIRLINE is not None and kft_ > 1e-4:
+                        try:
+                            Y, Cb, Cr = _forehead_hairline(Y, Cb, Cr, fhz_, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), cs)       # (FOREHEAD_HAIRLINE) the foundation's line
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
+                    mln_ = mfh                                  # the lines' mask: the even mask where that is wider (FOREHEAD_EVEN_WIDE)
                     if FOREHEAD_EVEN is not None and kft_ > 1e-4:
                         try:
-                            Y, Cb, Cr = _forehead_even(Y, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_EVEN) the blotches
+                            mev_ = mfh
+                            if FOREHEAD_EVEN_WIDE is not None:
+                                try:
+                                    mev_ = _forehead_even_mask(Y, Cb, Cr, fhz_, mfh, None if hd_ is None else np.maximum(hd_, he_), lmY, wf, cs)
+                                except Exception:
+                                    import traceback
+                                    traceback.print_exc()
+                                    mev_ = mfh
+                            Y, Cb, Cr = _forehead_even(Y, mev_, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_EVEN) the blotches
+                            if FOREHEAD_EVEN_LINES:
+                                mln_ = mev_
                         except Exception:
                             import traceback
                             traceback.print_exc()
                     if kfh_ <= 1e-4:
                         pass
                     elif FOREHEAD_MODE == "close":
-                        Y = _forehead_close(Y, mfh, job.face, y_per_src, wf, kfh_)
+                        Y = _forehead_close(Y, mln_, job.face, y_per_src, wf, kfh_)
                     else:
-                        Y = _forehead_level(Y, mfh, job.face, y_per_src, wf, kfh_)
-                        Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mfh, kfh_, max(1.5, FOREHEAD_SIG * wf), None, None)
+                        Y = _forehead_level(Y, mln_, job.face, y_per_src, wf, kfh_)
+                        Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mln_, kfh_, max(1.5, FOREHEAD_SIG * wf), None, None)
             except Exception:
                 import traceback
                 traceback.print_exc()

@@ -10,7 +10,7 @@ def test_reviewed_face_settings_are_defaults():
     assert E.NASO_NOSTRIL_HOLD == 0.03
     assert E.NASO_FOLD["broad"] == 2.0 and E.NASO_FOLD["level"] == 2.0 and tuple(E.NASO_FOLD["cap"]) == (0.12, 0.004)
     assert E.FOLD_BASE == {"nasolabial": 0.45, "mouth_lines": 0.35}
-    assert tuple(E.FOLD_TOTAL_CAP) == (0.08, 0.03) and tuple(E.FOLD_YAW) == (0.7, 0.85) and E.FOLD_ZONE_OLD is False
+    assert tuple(E.FOLD_TOTAL_CAP) == (0.045, 0.03) and tuple(E.FOLD_YAW) == (0.7, 0.85) and E.FOLD_ZONE_OLD is False
     assert E.FOLD_COVER_GUARD == 1.0 and E.FOLD_PARSE_GUARD == 1.0 and E.HAND_GUARD == 1.0
     assert E.MOUTH_OPEN_KEEP == 0.75 and E.MOLE_KEEP == 1.0 and tuple(E.HOLD_MOLE) == (0.15, 0.25)
     assert E.FINAL_NOSE == 1.0 and E.FINAL_MOLE == 1.0 and E.FINAL_NASO_SKIN == 1.0 and E.FINAL_BUMP_LIPS == 0.1

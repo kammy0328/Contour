@@ -311,3 +311,67 @@ def test_the_forehead_blotches_are_evened_and_the_outside_stays():
     assert Cro[110, 150] < 0.5 * 0.02
     out = m == 0
     assert np.abs(Yo - Y)[out].max() < 1e-6                   # nothing outside
+
+
+def test_the_brown_strip_under_the_hairline_takes_the_foreheads_colour_and_the_hair_stays():
+    """(FOREHEAD_HAIRLINE, 11/29) a brownish strip of skin between the forehead's mask and the hair is taken to the forehead's colour and lifted
+    part of the way; the hair (far darker) is not touched."""
+    import numpy as np
+    from contour.retouch import engine as RE
+    h, w, wf = 200, 260, 300.0
+    Y = np.full((h, w), 0.60, np.float32)
+    Y[:40] = 0.10                                             # hair
+    Y[40:52] = 0.50                                           # the strip, darker
+    Cb = np.zeros((h, w), np.float32)
+    Cr = np.full((h, w), 0.02, np.float32)
+    Cr[40:52] = 0.05                                          # browner
+    fz = np.zeros((h, w), np.float32)
+    fz[10:190, 20:240] = 1.0
+    m = np.zeros((h, w), np.float32)
+    m[52:190, 20:240] = 1.0                                   # the forehead's skin mask stops at the strip
+    Yo, Cbo, Cro = RE._forehead_hairline(Y, Cb, Cr, fz, m, wf, 1.0, 1.0)
+    assert Yo[46, 130] > 0.515 and Yo[46, 130] <= 0.60 + 1e-6  # lifted part of the way (FOREHEAD_HAIRLINE ky), not past the forehead
+    assert Cro[46, 130] < 0.04                                # the brown taken out
+    assert abs(float(Yo[20, 130]) - 0.10) < 1e-3              # the hair as it was
+    assert np.abs(Yo[100:180, 40:220] - 0.60).max() < 1e-3    # the forehead itself as it was
+
+
+def test_a_nasolabial_band_lost_under_the_hands_is_made_from_the_landmarks():
+    """(NASO_EMPTY_BAND, 11/29) a person with 팔자주름 on whose band the hands' cover took whole gets the landmarks' fold zone on the face's skin."""
+    import numpy as np
+    from contour.retouch import engine as RE
+
+    class J:
+        pass
+    lm = np.zeros((68, 2), np.float32)
+    # a frontal face 300 px wide, centred at (300, 300)
+    xs = np.linspace(150, 450, 17)
+    lm[0:17, 0] = xs
+    lm[0:17, 1] = 300 + 120 * np.sin(np.linspace(0, np.pi, 17))
+    lm[17:27, 0] = np.linspace(180, 420, 10)
+    lm[17:27, 1] = 220
+    lm[27:31, 0] = 300
+    lm[27:31, 1] = np.linspace(240, 320, 4)
+    lm[31:36, 0] = np.linspace(275, 325, 5)
+    lm[31:36, 1] = 335
+    lm[36:48, 0] = np.r_[np.linspace(210, 270, 6), np.linspace(330, 390, 6)]
+    lm[36:48, 1] = 250
+    lm[48:60, 0] = 300 + 45 * np.cos(np.linspace(np.pi, 3 * np.pi, 12))
+    lm[48:60, 1] = 385 + 15 * np.sin(np.linspace(np.pi, 3 * np.pi, 12))
+    lm[48] = (255, 385)
+    lm[54] = (345, 385)
+    lm[51] = (300, 372)
+    lm[57] = (300, 400)
+    lm[60:68, 0] = 300 + 30 * np.cos(np.linspace(0, 2 * np.pi, 8))
+    lm[60:68, 1] = 385
+    lm[8] = (300, 420)
+    j = J()
+    j.face = lm
+    j.masks = {"naso": np.zeros((600, 600), np.float32), "skin": np.ones((600, 600), np.float32)}
+    M = lambda m, shape: m
+    nb = RE._naso_empty_band(j, (600, 600), 1.0, 300.0, M)
+    assert nb is not None and float(nb.max()) > 0.5
+    ys, xs_ = np.nonzero(nb > 0.3)
+    assert ys.min() > 300 and ys.max() < 470                  # between the nose and below the mouth
+    j.masks["naso"] = nb                                      # a band that is there is kept as it is
+    assert RE._naso_empty_band(j, (600, 600), 1.0, 300.0, M) is None
