@@ -375,3 +375,65 @@ def test_a_nasolabial_band_lost_under_the_hands_is_made_from_the_landmarks():
     assert ys.min() > 300 and ys.max() < 470                  # between the nose and below the mouth
     j.masks["naso"] = nb                                      # a band that is there is kept as it is
     assert RE._naso_empty_band(j, (600, 600), 1.0, 300.0, M) is None
+
+
+def _scalp_picture():
+    """dark hair above a face (wf 200, the hairline at row 205, the brows at 250); a bare patch of scalp, a strand's shine, a gap in the bangs open to the
+    forehead, a blue patch"""
+    h, w = 400, 400
+    rng = np.random.default_rng(3)
+    Y = np.full((h, w), 0.06, np.float32) + rng.normal(0, 0.004, (h, w)).astype(np.float32)
+    Y[205:, :] = 0.6                                                      # the face's skin, the forehead from the hairline down
+    Cb = np.zeros((h, w), np.float32)
+    Cr = np.full((h, w), 0.04, np.float32)
+    a = np.zeros((h, w), np.float32)
+    cv2.ellipse(a, (160, 110), (9, 7), 0, 0, 360, 1.0, -1)               # the scalp patch
+    Y += 0.14 * cv2.GaussianBlur(a, (0, 0), 2.0)
+    Cr -= 0.03 * cv2.GaussianBlur(a, (0, 0), 2.0)                        # greyer than the skin
+    sh = np.zeros((h, w), np.float32)
+    cv2.line(sh, (240, 80), (256, 96), 1.0, 2)                           # a strand's shine
+    Y += 0.16 * cv2.GaussianBlur(sh, (0, 0), 1.0)
+    gp = np.zeros((h, w), np.float32)
+    cv2.ellipse(gp, (200, 140), (9, 7), 0, 0, 360, 1.0, -1)              # a gap in the bangs: its top light, the forehead's skin in it ...
+    gl = np.zeros((h, w), np.float32)
+    gl[140:207, 197:203] = 1.0                                           # ... running down, dimmer, to the forehead
+    Y = np.maximum(Y, np.maximum(0.20 * cv2.GaussianBlur(gp, (0, 0), 2.0), 0.13 * gl))
+    bl = np.zeros((h, w), np.float32)
+    cv2.ellipse(bl, (110, 60), (9, 7), 0, 0, 360, 1.0, -1)               # the sky between the hair, blue
+    Y += 0.14 * cv2.GaussianBlur(bl, (0, 0), 2.0)
+    Cb += 0.08 * cv2.GaussianBlur(bl, (0, 0), 2.0)
+    lm = np.zeros((68, 2), np.float32)
+    lm[0] = (100, 260)
+    lm[16] = (300, 260)
+    lm[8] = (200, 390)
+    lm[27] = (200, 262)
+    lm[17:27] = [(110 + 20 * k, 250) for k in range(10)]
+    skin = np.zeros((h, w), np.float32)
+    skin[207:, 90:310] = 1.0
+    return Y, Cb, Cr, lm, skin
+
+
+def test_a_bare_patch_of_scalp_in_the_hair_is_filled_and_shine_gaps_and_sky_stay():
+    Y, Cb, Cr, lm, skin = _scalp_picture()
+    Y1, Cb1, Cr1 = RE._hair_scalp(Y, Cb, Cr, lm, 200.0, 1.0, skin)
+    d = Y1 - Y
+    assert float(Y[110, 160]) > 0.17 and float(Y1[110, 160]) < 0.09, "the patch is taken to the hair round it"
+    assert float(Y1[96:125, 145:176].max()) < 0.11, "with its soft glow: no light ring left"
+    assert float(Cr1[110, 160]) > float(Cr[110, 160]) + 0.02, "and its colour"
+    assert float(np.abs(d[70:106, 230:266]).max()) < 0.005, "a strand's shine stays"
+    assert float(np.abs(d[125:210, 186:214]).max()) < 0.005, "the forehead between the bangs stays"
+    assert float(np.abs(d[45:75, 95:125]).max()) < 0.005, "the blue between the hair stays"
+    assert float(np.abs(d[205:, :]).max()) < 1e-6, "the face stays"
+    # each is kept by its own gate
+    old = RE.HAIR_SCALP_PATCH
+    try:
+        RE.HAIR_SCALP_PATCH = (100.0,) + tuple(old[1:])
+        assert float(np.abs(RE._hair_scalp(Y, Cb, Cr, lm, 200.0, 1.0, skin)[0] - Y)[70:106, 230:266].max()) > 0.03, "the shine is kept for its length"
+        RE.HAIR_SCALP_PATCH = tuple(old[:3]) + (1.0,) + tuple(old[4:])
+        assert float(np.abs(RE._hair_scalp(Y, Cb, Cr, lm, 200.0, 1.0, skin)[0] - Y)[45:75, 95:125].max()) > 0.03, "the sky for its blue"
+    finally:
+        RE.HAIR_SCALP_PATCH = old
+    far = np.zeros_like(skin)
+    far[300:, 90:310] = 1.0
+    assert float(np.abs(RE._hair_scalp(Y, Cb, Cr, lm, 200.0, 1.0, far)[0] - Y)[125:160, 186:214].max()) > 0.03, \
+        "the gap for its light running on to the face's skin"
