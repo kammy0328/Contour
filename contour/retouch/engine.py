@@ -6754,7 +6754,7 @@ FS_FOREHEAD = True
 FOLD_TRUST = 1.0       # the stages made for close-ups that lift a wide area (broad lift, levelling) need the nose's landmarks to lie as a nose's do (_nose_plausible); where they do not (a head
                        # rolled on its side, a turned or covered face, 2611 IWALY c025 f89 / 01:36:10, user: "마스크 경계가 너무 잘 보여, 주변에 어두워진 라인") the band they work in is not where the
                        # crease is, and they lifted a crescent of the cheek by 10 %. This share of them is kept there (0 = off for such a face; the thin valley fill stays)
-FOLD_TOTAL_CAP = (0.045, 0.03)   # most the nasolabial / mouth-line stages together may lift / darken the luma of one picture (display luma): the user's references change a crease by +2.4..5 % and its
+FOLD_TOTAL_CAP = (0.08, 0.03)   # (11/29, the user's own work on c024 / c087 and the client's PDF 1129 2nd "팔자 조금 더 클린": up to 8 % now; 0.045 before)   # most the nasolabial / mouth-line stages together may lift / darken the luma of one picture (display luma): the user's references change a crease by +2.4..5 % and its
                                 # rim by -1.7..2.8 %, never by 10 %. Soft (c tanh(d / c)), so a plateau has no edge. None = off
 
 
@@ -7538,6 +7538,55 @@ def _forehead_blot(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=Non
         pc = Pq[c0:c1, d0:d1]
         ref = _gm(pc, wsk, max(1.5, 0.5 * kd * cs))
         Pq[c0:c1, d0:d1] = pc + wqc * (ref - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
+
+
+FOREHEAD_EVEN = (0.008, 0.08, 0.85, 0.85, 0.012, 0.12)      # (11/29) (s_mid, s_large, k_y, k_c, edge, cap): the forehead's blotches evened (None = off). The user's own work on our 1129
+                          # renders (c002, c018, c020, c022, 률) and the client's PDF (1129 2nd: "이마 화상자국 / 뾰루지 / 주름 추가클린, 이마 화장라인(조금 갈색인
+                          # 부분) 클린"): what lies between the scale s_mid and s_large (of the face's width) inside the forehead's skin is taken out, in the luma
+                          # (k_y) and the colour (k_c): the burn's mark, the brownish band of the foundation under the hairline, the blotches of light, the lines;
+                          # the grain below s_mid and the head's own shading above s_large stay. Both means are weighted by the skin (no hair, no brow in them);
+                          # it fades in from the mask's edge over edge (of the face's width) and is held to cap (luma 0..1) either way.
+
+
+def _forehead_even(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=None):
+    """Y (and Cb, Cr when planes = (Cb, Cr, cs)) with the forehead's blotches inside the mask m evened (see FOREHEAD_EVEN)."""
+    s_mid, s_large, ky, kc, edge, cap = (float(x_) for x_ in FOREHEAD_EVEN)
+    sm, sl = max(0.6, s_mid * wf), max(2.0, s_large * wf)
+    r = _roi(m, int(3 * sl) + 4)
+    same = (lambda: Y) if planes is None else (lambda: (Y, planes[0], planes[1]))
+    if r is None or k <= 1e-4:
+        return same()
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    inn = (mc > 0.2).astype(np.uint8)
+    if inn.sum() < 50:
+        return same()
+    w = inn.astype(np.float32)
+    fade = _ss(0.0, max(1.0, edge * wf), cv2.distanceTransform(inn, cv2.DIST_L2, 3)) * mc * float(k)
+    mid = _gm(yc, w, sm)
+    big = _gm(yc, w, sl)
+    d = mid - big
+    d = cap * np.tanh(d / max(cap, 1e-6))
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc - ky * fade * d
+    if planes is None:
+        return out
+    Cb, Cr, cs = planes
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hc, wc = c1 - c0, d1 - d0
+    if hc < 4 or wc < 4 or kc <= 1e-4:
+        return out, Cb, Cr
+    wcq = (cv2.resize(w, (wc, hc), interpolation=cv2.INTER_AREA) > 0.5).astype(np.float32)
+    fc = cv2.resize(fade, (wc, hc), interpolation=cv2.INTER_LINEAR)
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        dc = _gm(pc, wcq, max(0.6, sm * cs)) - _gm(pc, wcq, max(2.0, sl * cs))
+        Pq[c0:c1, d0:d1] = pc - kc * fc * dc
         res.append(Pq)
     return out, res[0], res[1]
 
@@ -10183,6 +10232,12 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     if FOREHEAD_BLOT is not None and kft_ > 1e-4:
                         try:
                             Y, Cb, Cr = _forehead_blot(Y, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_BLOT) the old pimples' marks
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
+                    if FOREHEAD_EVEN is not None and kft_ > 1e-4:
+                        try:
+                            Y, Cb, Cr = _forehead_even(Y, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_EVEN) the blotches
                         except Exception:
                             import traceback
                             traceback.print_exc()
