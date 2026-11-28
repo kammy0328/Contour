@@ -7655,17 +7655,23 @@ HAIR_SCALP = (0.95, 0.10, 0.25, 1.1, 0.10, 0.15, 0.9)   # (11/29, the user's own
                           # it under `dark` of the face's skin level) that stands out of it by more than `rel` of that level is taken to the hair round it (k),
                           # luma and colour, when it passes HAIR_SCALP_PATCH. None = off. (The first try, 11/29 night, took the bangs' shine, the background
                           # between strands and the forehead between the bangs: HAIR_SCALP_PATCH tells them apart.)
-HAIR_SCALP_PATCH = (2.2, 0.001, 0.55, 0.045, 0.96, 0.3, 0.12)   # (longest, least, brightest, bluest, ring, above, off_skin): a patch is scalp when it is round (its
-                          # long axis under [0] of its short one: shine runs along a strand), at least [1] of the face width squared (specks), its brightest under
-                          # [2] of the skin's level (skin between the strands is lighter), no bluer than the face's skin by [3] in Cb (the sky, blue light on
-                          # hair), hair all round it ([4] of a ring round it as dark as hair, from [4] - 0.04), [5] of the face width above the brows and [6] off the face's skin.
-                          # Each is a soft gate: a patch passing a gate narrowly is filled less, so a patch coming and going over frames fades.
+HAIR_SCALP_PATCH = (2.2, 0.00015, 0.46, 0.04, 0.96, 0.3, 0.12, -0.055, -0.025)   # (longest, least, brightest, bluest, ring, above, off_skin, greyest, warmest): a
+                          # patch is scalp when it is round (its long axis under [0] of its short one: shine runs along a strand), at least [1] of the face width
+                          # squared (specks), its brightest under [2] of the skin's level (skin between the strands is lighter), no bluer than the face's skin by [3]
+                          # in Cb (the sky, blue light on hair), hair all round it ([4] of a ring round it as dark as hair, from [4] - 0.04), [5] of the face width
+                          # above the brows, [6] off the face's skin, and its Cr below the face's skin's by [8] .. [7] (the scalp seen through dark hair is greyer
+                          # than the face; the skin between strands is as warm as the face, a cyan sheen far cooler). Each is a soft gate: a patch passing a gate
+                          # narrowly is filled less, so a patch coming and going over frames fades. Nor is it cooler than the hair round it (Cr). (c084's patch
+                          # is dim on f27 and f30..f34 and its core small:
+                          # [1] went down from 0.001 to 0.00015, and [2], [3], [7], [8] keep out what that let in on the dumped frames: a cyan sliver in 률's
+                          # hair c002 f113, a blue streak c084 f19, the skin between strands c084 f27.)
 
 
 def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
     """(Y, Cb, Cr) with the bare patches of scalp in the hair above the face filled (see HAIR_SCALP, HAIR_SCALP_PATCH)"""
     _, D, dark, up, side, rel, k = (float(x_) for x_ in HAIR_SCALP)
-    el_max, a_min, pk_max, blue_max, ring_min, above_min, near = (float(x_) for x_ in HAIR_SCALP_PATCH)
+    el_max, a_min, pk_max, blue_max, ring_min, above_min, near = (float(x_) for x_ in HAIR_SCALP_PATCH[:7])
+    grey_lo, grey_hi = (float(x_) for x_ in HAIR_SCALP_PATCH[7:9]) if len(HAIR_SCALP_PATCH) > 8 else (-1.0, 1.0)
     L = np.asarray(lm, np.float32)
     if L.shape[0] < 68 or not np.isfinite(L[[0, 16, 17, 26, 8, 27], :]).all() or skin is None:
         return Y, Cb, Cr
@@ -7690,6 +7696,7 @@ def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
     if selc.sum() < 50:
         return Y, Cb, Cr
     cb_skin = float(np.median(Cb[selc]))
+    cr_skin = float(np.median(Cr[selc]))
     yc = Y[y0:y1, x0:x1].astype(np.float32)
     kd = max(3, int(round(D * wf)) | 1)
     se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd))
@@ -7737,6 +7744,15 @@ def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
         if pcb.shape != mc_.shape or not mc_.any():
             continue
         g *= 1.0 - _ss(blue_max, blue_max * 1.25, float(pcb[mc_].mean()) - cb_skin)
+        pcr = Cr[c0_:c1_, d0_:d1_]
+        if pcr.shape == mc_.shape:
+            dcr_ = float(pcr[mc_].mean()) - cr_skin
+            g *= _ss(grey_lo - 0.008, grey_lo, dcr_) * (1.0 - _ss(grey_hi, grey_hi + 0.008, dcr_))
+            # ... and no cooler than the hair round it (bare scalp is a little warmer than the hair; a sliver of sky or a cyan sheen is cooler: c002 f110)
+            q0_, q1_ = max(0, int((y0 + by - rr) * cs)), min(cH, int(np.ceil((y0 + by + bh + rr) * cs)))
+            r0_, r1_ = max(0, int((x0 + bx - rr) * cs)), min(cW, int(np.ceil((x0 + bx + bw + rr) * cs)))
+            if q1_ - q0_ >= 3 and r1_ - r0_ >= 3:
+                g *= _ss(-0.002, 0.003, float(pcr[mc_].mean()) - float(np.median(Cr[q0_:q1_, r0_:r1_])))
         if g <= 1e-3:
             continue
         # (c084 f17: the forehead's skin between two strands of the bangs, the gap's top) a patch whose light runs on to the face's skin is skin
@@ -7941,7 +7957,8 @@ LIP_FLAKES_TOP = (0.15, 0.02)     # (11/28 check) of white: a light spot standin
 LIP_FLAKES_RUNOUT = (0.7, 0.05, 0.004)   # (11/29 PDF c046 f8 "입술각질": the dry patch at the lower lip's end, 85 % of it in the zone, touched the zone's eroded edge by
                                   # the opening and was left whole, as were the flakes along the lips' rims) a speck that runs out of the zone is still a flake when
                                   # [0] of it is inside the zone and no more than [1] of it is off the lips themselves (the outer lips less the opening grown by [2] of
-                                  # the face width): it is taken whole, over the lips. None = any speck that runs out is left (as before)
+                                  # the face width): it is taken whole, over the lips (from [0] - 0.15 and to 2 x [1], in part). None = any speck that runs out is
+                                  # left (as before)
 NECK_TONE = (0.03, 0.4, 0.03)     # 목 톤 맞춤: the most moved in the colour planes, the share of the brightness difference taken, its most (of white)
 
 
@@ -7996,7 +8013,7 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
     if LIP_FLAKES_TOP is not None:
         # (the check of the 1128 files, c046 f5 / f8: the teeth's tips and the gaps between them by the lips' inner edge stood out of the lip by a third of
         # white and were darkened as flakes) a flake is a little lighter than the lip; what stands out far more (the teeth) is left alone, with its rim
-        big = (wt0 > float(LIP_FLAKES_TOP[0])).astype(np.uint8)
+        big = (wt0 > float(LIP_FLAKES_TOP[0])).astype(np.float32)
         if len(LIP_FLAKES_TOP) > 1:
             # ... and a light speck that runs on out of the zone (the teeth past the inner edge, the skin past the outer one: c046 f10) is no flake on the lip
             cand = (wt0 > float(LIP_FLAKES_TOP[1])).astype(np.uint8)
@@ -8006,26 +8023,35 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
                 out_ = (cand > 0) & ~zin_
                 hit_ = np.unique(lab_[out_])
                 hit_ = hit_[hit_ > 0]
-                if hit_.size and LIP_FLAKES_RUNOUT is not None and band is not None:
-                    # (LIP_FLAKES_RUNOUT) ... unless it is mostly inside and stays on the lips: then it is taken whole, over the lips
-                    bq_ = band[y0:y1, x0:x1] > 0.5
-                    tot_ = np.maximum(st_[:, 4], 1).astype(np.float32)
-                    ins_ = np.bincount(lab_[(cand > 0) & zin_], minlength=n_).astype(np.float32)
-                    offl_ = np.bincount(lab_[(cand > 0) & ~bq_], minlength=n_).astype(np.float32)
-                    ok_ = (ins_ / tot_ >= float(LIP_FLAKES_RUNOUT[0])) & (offl_ / tot_ <= float(LIP_FLAKES_RUNOUT[1]))
-                    kept_ = hit_[ok_[hit_]]
-                    hit_ = hit_[~ok_[hit_]]
-                    if kept_.size:
-                        kw_ = max(3, int(round(0.004 * wf)) | 1)
-                        ext_ = cv2.dilate(np.isin(lab_, kept_).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kw_, kw_)))
-                        ext_ = cv2.GaussianBlur((ext_ * bq_).astype(np.float32), (0, 0), max(0.6, 0.002 * wf))
-                        zwide = np.maximum(zq, ext_)
                 if hit_.size:
-                    big = np.maximum(big, np.isin(lab_, hit_).astype(np.uint8))
+                    left_ = np.zeros(n_, np.float32)
+                    left_[hit_] = 1.0                                       # the share of each speck left alone
+                    if LIP_FLAKES_RUNOUT is not None and band is not None:
+                        # (LIP_FLAKES_RUNOUT) ... unless it is mostly inside and stays on the lips: then it is taken whole, over the lips. Soft: a speck
+                        # passing narrowly is taken in part, so one coming and going over the frames fades in and out
+                        bq_ = band[y0:y1, x0:x1] > 0.5
+                        tot_ = np.maximum(st_[:, 4], 1).astype(np.float32)
+                        ins_ = np.bincount(lab_[(cand > 0) & zin_], minlength=n_).astype(np.float32)
+                        offl_ = np.bincount(lab_[(cand > 0) & ~bq_], minlength=n_).astype(np.float32)
+                        r0_, r1_ = float(LIP_FLAKES_RUNOUT[0]), float(LIP_FLAKES_RUNOUT[1])
+                        kv_ = _ss(r0_ - 0.15, r0_, ins_ / tot_) * (1.0 - _ss(r1_, 2.0 * r1_, offl_ / tot_)) * left_
+                        if (kv_ > 1e-3).any():
+                            kw_ = max(3, int(round(0.004 * wf)) | 1)
+                            ext_ = cv2.dilate(kv_[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kw_, kw_)))
+                            ext_ = cv2.GaussianBlur(ext_ * bq_.astype(np.float32), (0, 0), max(0.6, 0.002 * wf))
+                            zwide = np.maximum(zq, ext_)
+                            left_ = left_ * (1.0 - kv_)
+                    # a speck left whole goes with the teeth (it and its rim stay); one taken in part keeps that part of its own darkening
+                    part_ = np.where((left_ > 1e-3) & (left_ < 1.0 - 1e-3), left_, 0.0).astype(np.float32)
+                    big = np.maximum(big, (left_ >= 1.0 - 1e-3).astype(np.float32)[lab_])
+                    if (part_ > 0).any():
+                        kp_ = max(3, int(round(0.008 * wf)) | 1)
+                        pm_ = cv2.dilate(part_[lab_], cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kp_, kp_)))
+                        wt = wt * (1.0 - np.clip(cv2.GaussianBlur(pm_, (0, 0), max(0.6, 0.002 * wf)), 0, 1))
         if big.any():
             kb = max(3, int(round(0.008 * wf)) | 1)
             big = cv2.dilate(big, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb, kb)))
-            wt = wt * (1.0 - np.clip(cv2.GaussianBlur(big.astype(np.float32), (0, 0), max(0.6, 0.002 * wf)) * 1.5, 0, 1))
+            wt = wt * (1.0 - np.clip(cv2.GaussianBlur(big, (0, 0), max(0.6, 0.002 * wf)) * 1.5, 0, 1))
     cap = float(LIP_FLAKES[2])
     if zwide is not None:
         zq = zwide

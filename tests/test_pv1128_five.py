@@ -385,23 +385,27 @@ def _scalp_picture():
     Y = np.full((h, w), 0.06, np.float32) + rng.normal(0, 0.004, (h, w)).astype(np.float32)
     Y[205:, :] = 0.6                                                      # the face's skin, the forehead from the hairline down
     Cb = np.zeros((h, w), np.float32)
-    Cr = np.full((h, w), 0.04, np.float32)
+    Cr = np.zeros((h, w), np.float32)                                    # the hair: neutral
+    Cr[205:, :] = 0.04                                                   # the skin: warm
     a = np.zeros((h, w), np.float32)
     cv2.ellipse(a, (160, 110), (9, 7), 0, 0, 360, 1.0, -1)               # the scalp patch
     Y += 0.14 * cv2.GaussianBlur(a, (0, 0), 2.0)
-    Cr -= 0.03 * cv2.GaussianBlur(a, (0, 0), 2.0)                        # greyer than the skin
+    Cr += 0.01 * cv2.GaussianBlur(a, (0, 0), 2.0)                        # greyer than the skin, a little warmer than the hair
     sh = np.zeros((h, w), np.float32)
     cv2.line(sh, (240, 80), (256, 96), 1.0, 2)                           # a strand's shine
     Y += 0.16 * cv2.GaussianBlur(sh, (0, 0), 1.0)
+    Cr += 0.01 * cv2.GaussianBlur(sh, (0, 0), 1.0)
     gp = np.zeros((h, w), np.float32)
     cv2.ellipse(gp, (200, 140), (9, 7), 0, 0, 360, 1.0, -1)              # a gap in the bangs: its top light, the forehead's skin in it ...
     gl = np.zeros((h, w), np.float32)
     gl[140:207, 197:203] = 1.0                                           # ... running down, dimmer, to the forehead
     Y = np.maximum(Y, np.maximum(0.20 * cv2.GaussianBlur(gp, (0, 0), 2.0), 0.13 * gl))
+    Cr += 0.01 * cv2.GaussianBlur(gp, (0, 0), 2.0)
     bl = np.zeros((h, w), np.float32)
     cv2.ellipse(bl, (110, 60), (9, 7), 0, 0, 360, 1.0, -1)               # the sky between the hair, blue
     Y += 0.14 * cv2.GaussianBlur(bl, (0, 0), 2.0)
     Cb += 0.08 * cv2.GaussianBlur(bl, (0, 0), 2.0)
+    Cr += 0.01 * cv2.GaussianBlur(bl, (0, 0), 2.0)
     lm = np.zeros((68, 2), np.float32)
     lm[0] = (100, 260)
     lm[16] = (300, 260)
@@ -419,12 +423,18 @@ def test_a_bare_patch_of_scalp_in_the_hair_is_filled_and_shine_gaps_and_sky_stay
     d = Y1 - Y
     assert float(Y[110, 160]) > 0.17 and float(Y1[110, 160]) < 0.09, "the patch is taken to the hair round it"
     assert float(Y1[96:125, 145:176].max()) < 0.11, "with its soft glow: no light ring left"
-    assert float(Cr1[110, 160]) > float(Cr[110, 160]) + 0.02, "and its colour"
+    assert float(Cr1[110, 160]) < float(Cr[110, 160]) - 0.007, "and its colour"
     assert float(np.abs(d[70:106, 230:266]).max()) < 0.005, "a strand's shine stays"
     assert float(np.abs(d[125:210, 186:214]).max()) < 0.005, "the forehead between the bangs stays"
     assert float(np.abs(d[45:75, 95:125]).max()) < 0.005, "the blue between the hair stays"
     assert float(np.abs(d[205:, :]).max()) < 1e-6, "the face stays"
     # each is kept by its own gate
+    sk_warm = Cr.copy()
+    sk_warm[100:121, 148:173] += 0.03                                    # the patch as warm as the face: skin, not scalp
+    assert float(np.abs(RE._hair_scalp(Y, Cb, sk_warm, lm, 200.0, 1.0, skin)[0] - Y)[100:121, 148:173].max()) < 0.01, "a patch as warm as the face stays"
+    sk_cool = Cr.copy()
+    sk_cool[100:121, 148:173] -= 0.02                                    # cooler than the hair round it: a sliver of sky or a cyan sheen
+    assert float(np.abs(RE._hair_scalp(Y, Cb, sk_cool, lm, 200.0, 1.0, skin)[0] - Y)[100:121, 148:173].max()) < 0.01, "a patch cooler than its hair stays"
     old = RE.HAIR_SCALP_PATCH
     try:
         RE.HAIR_SCALP_PATCH = (100.0,) + tuple(old[1:])
