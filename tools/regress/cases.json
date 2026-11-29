@@ -1,0 +1,835 @@
+{
+ "about": "DIAP 회귀 검수 세트: tools/regress/rg.py. consts는 이름(아래 consts)이나 값, 왼쪽부터 덮어씀. vals: 인물 id -> 슬라이더 값 (메모리에서만).",
+ "consts": {
+  "LNG": {
+   "MOLE_KEEP": 0.0,
+   "FINAL_MOLE": 1.0,
+   "FINAL_MOLE_CAP": 0.04,
+   "FINAL_MOLE_DEPTH": [
+    0.09,
+    0.26
+   ],
+   "FINAL_MOLE_SIZE": 0.06,
+   "FINAL_MOLE_K": 0.045,
+   "FOLD_HEAL_KEEP_DARK": 0.2,
+   "FOLD_HEAL_KEEP_EDGE": [
+    0.45,
+    0.7
+   ],
+   "FOLD_HEAL_DEEP": [
+    0.5,
+    0.65,
+    0.1,
+    0.02
+   ],
+   "FOLD_HEAL_GROW": 0.1,
+   "FOLD_HEAL_NOSE_GUARD": [
+    0.38,
+    0.025
+   ],
+   "FOREHEAD_HAIRLINE": [
+    0.05,
+    0.08,
+    0.55,
+    0.75,
+    0.8,
+    0.0
+   ],
+   "CHIN_LEVEL_KEEP": [
+    0.015,
+    0.0
+   ],
+   "CHIN_LEVEL_EDGE_IN": 0.0
+  },
+  "KNIT": {
+   "FOLD_HEAL_KEEP_DARK": 0.32,
+   "FOLD_HEAL_KEEP_EDGE": [
+    0.7,
+    1.0
+   ],
+   "FOLD_HEAL_DEEP": [
+    0.5,
+    0.65,
+    0.1,
+    0.02
+   ],
+   "FOLD_HEAL_GROW": 0.1,
+   "FOREHEAD_HAIRLINE": [
+    0.05,
+    0.08,
+    0.55,
+    0.75,
+    0.8,
+    0.0
+   ],
+   "CHIN_LEVEL_KEEP": [
+    0.015,
+    0.0
+   ],
+   "CHIN_LEVEL_EDGE_IN": 0.0
+  },
+  "C023": {
+   "NECK_FEATHER": 0.08,
+   "NECK_TOP_HOLD": [
+    0.08,
+    0.3
+   ],
+   "NECK_DEEP_HOLD": [
+    0.12,
+    0.12,
+    0.2
+   ]
+  },
+  "C047": {
+   "NOSE_SHADE": [
+    0.5,
+    0.14,
+    0.02,
+    0.07
+   ],
+   "LIP_OPEN_MARGIN": 0.006
+  }
+ },
+ "projects": {
+  "beep": {
+   "path": "Y:\\2611_LNGSHOT_BEEP_BEEP\\DIAP_BT\\LNGSHOT_BEEP_BEEP_BT.dpprj",
+   "job": "2611 LNGSHOT BEEP BEEP (11/27~ 납품, 색보정 마스터)"
+  },
+  "wannago": {
+   "path": "Y:\\2611_LNGSHOT_WANNAGO\\Teaser\\DIAP_BT\\LNGSHOT_WANNAGO_TEASER_BT.dpprj",
+   "job": "2611 LNGSHOT WANNA GO 티저"
+  },
+  "iwaly_c048": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c048\\prj\\IWALY_c048.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c036": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c036\\prj\\IWALY_c036.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c033": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c033\\prj\\IWALY_c033.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c045": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c045\\prj\\IWALY_c045.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c057": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c057\\prj\\IWALY_c057.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c021": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c021\\prj\\IWALY_c021.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c051": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c051\\prj\\IWALY_c051.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c043": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c043\\prj\\IWALY_c043.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "iwaly_c004": {
+   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c004\\prj\\IWALY_c004.dpprj",
+   "job": "2611 IZNA IWALY",
+   "relink": [
+    "Y:\\2611_IZNA_IWALY\\toBT",
+    "Y:\\2611_IZNA_IWALY\\toBT_ADD01"
+   ]
+  },
+  "beep_prep": {
+   "path": "Y:\\2611_LNGSHOT_BEEP_BEEP\\DIAP_PREP\\LNGSHOT_BEEP_BEEP_PREP.dpprj",
+   "job": "2611 LNGSHOT BEEP BEEP (11/26 검수, 로그 편집본)"
+  }
+ },
+ "cases": [
+  {
+   "id": "prep_046_beanie",
+   "project": "beep_prep",
+   "cut": "046_A_0006C036_261107_112644_p1DVA",
+   "frames": [
+    9,
+    16
+   ],
+   "issue": "비니 니트가 피부로, 턱선 안쪽 밝은 선, 아랫입술 밑 U선 (11/26 검수 t12)",
+   "fixed_in": "1.26.2"
+  },
+  {
+   "id": "prep_054_beanie",
+   "project": "beep_prep",
+   "cut": "054_A_0009C012_261107_183844_p1DVA",
+   "frames": [
+    16,
+    21
+   ],
+   "issue": "비니 니트가 피부로 (11/26 검수 t18)",
+   "fixed_in": "1.26.2"
+  },
+  {
+   "id": "prep_065_hair",
+   "project": "beep_prep",
+   "cut": "065_A_0010C022_261107_222316_p1DVA",
+   "frames": [
+    15,
+    21
+   ],
+   "issue": "이마 위 머리카락 줄무늬가 피부로 (11/26 검수 t18)",
+   "fixed_in": "1.26.2"
+  },
+  {
+   "id": "prep_024_jaw",
+   "project": "beep_prep",
+   "cut": "024_A_0007C018_261107_141945_p1DVA",
+   "frames": [
+    20,
+    24
+   ],
+   "issue": "숙인 턱 밑 그늘을 주름으로 보고 밝은 패치, 코 옆 어두운 선 (11/26 검수 t22 p2)",
+   "fixed_in": "1.26.2"
+  },
+  {
+   "id": "prep_026_profile",
+   "project": "beep_prep",
+   "cut": "026_A_0007C019_261107_142109_p1DVA",
+   "frames": [
+    15,
+    21
+   ],
+   "issue": "옆얼굴 턱 납작해짐, 프레임마다 튐 (11/26 검수 t17 p2)",
+   "fixed_in": "1.26.2"
+  },
+  {
+   "id": "prep_068_hand",
+   "project": "beep_prep",
+   "cut": "068_A_0006C034_261107_111405_p1DVA",
+   "frames": [
+    28,
+    34
+   ],
+   "issue": "손이 얼굴 앞을 지날 때 그 프레임 보정이 통째로 빠짐 (FACE_GAP_BRIDGE, t31)",
+   "fixed_in": "1.26.2"
+  },
+  {
+   "id": "prep_012_dark",
+   "project": "beep_prep",
+   "cut": "012_A_0003C035_261106_213321_p1DVA",
+   "frames": [
+    20,
+    24
+   ],
+   "issue": "어둡고 색 조명인 얼굴의 피부 마스크가 일부만 (알려진 한계, t22 p1)"
+  },
+  {
+   "id": "prep_051_dark",
+   "project": "beep_prep",
+   "cut": "051_A_0009C003_261107_181435_p1DVA",
+   "frames": [
+    32,
+    36
+   ],
+   "issue": "색 조명 얼굴의 피부 마스크가 일부만 (알려진 한계, t34 p2)"
+  },
+  {
+   "id": "beep_c046_lip_neck",
+   "project": "beep",
+   "cut": "c046",
+   "frames": [
+    4,
+    17
+   ],
+   "issue": "비니 니트·턱 U선 (11/26), 목 위 머리카락이 주름으로 (11/29 NECK_STRAND), 입술 흰 점 각질 (11/29 v12)",
+   "consts": [
+    "LNG"
+   ],
+   "vals": {
+    "0": {
+     "neck_bumps": 70,
+     "texture_level": 85
+    }
+   },
+   "spots": [
+    [
+     10,
+     2335,
+     755,
+     200
+    ],
+    [
+     12,
+     2376,
+     805,
+     200
+    ],
+    [
+     14,
+     2417,
+     856,
+     200
+    ],
+    [
+     15,
+     2430,
+     868,
+     200
+    ],
+    [
+     16,
+     2450,
+     990,
+     260
+    ]
+   ],
+   "fixed_in": "1.26.2, d24, d37"
+  },
+  {
+   "id": "beep_c024_hands",
+   "project": "beep",
+   "cut": "c024",
+   "frames": [
+    11,
+    17
+   ],
+   "issue": "양손이 볼을 덮을 때 눈 밑 바깥 볼이 빠짐 (PARSE_FILL_INSIDE)",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d26"
+  },
+  {
+   "id": "beep_c030_collar",
+   "project": "beep",
+   "cut": "c030",
+   "frames": [
+    39,
+    45
+   ],
+   "issue": "고개가 빨리 돌 때 자갈턱이 칼라 그림자에 (CHIN_PEBBLE_SLIP, f41~43)",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d24"
+  },
+  {
+   "id": "beep_c023_track",
+   "project": "beep",
+   "cut": "c023",
+   "frames": [
+    0,
+    10
+   ],
+   "issue": "두 트랙 전환 f2 턱 테두리 목 톤 (DOUBLE_SURER), 손에 가린 턱선 f8 (v12 목 홀드)",
+   "consts": [
+    "LNG",
+    "C023"
+   ],
+   "vals": {
+    "0": {
+     "nasolabial": 100,
+     "dark_circle": 80,
+     "chin_pebble": 100,
+     "texture_level": 90
+    }
+   },
+   "spots": [
+    [
+     3,
+     1900,
+     1180,
+     300
+    ],
+    [
+     8,
+     1900,
+     1180,
+     300
+    ]
+   ],
+   "fixed_in": "d25, d37"
+  },
+  {
+   "id": "beep_c034_steady",
+   "project": "beep",
+   "cut": "c034",
+   "frames": [
+    7,
+    13
+   ],
+   "issue": "렌더 시간 안정화가 목 그늘에 올리브색 조각 f10 (STEADY_NEAR)",
+   "consts": [
+    "KNIT"
+   ],
+   "vals": {
+    "0": {
+     "texture_level": 90,
+     "skin": 85,
+     "neck_tone": 60,
+     "neck_bumps": 80
+    }
+   },
+   "spots": [
+    [
+     8,
+     1950,
+     1010,
+     260
+    ],
+    [
+     9,
+     1950,
+     1010,
+     260
+    ],
+    [
+     10,
+     1950,
+     1010,
+     260
+    ],
+    [
+     11,
+     1950,
+     1010,
+     260
+    ],
+    [
+     12,
+     1950,
+     1010,
+     260
+    ]
+   ],
+   "fixed_in": "d37"
+  },
+  {
+   "id": "beep_c034_knit",
+   "project": "beep",
+   "cut": "c034",
+   "frames": [
+    15,
+    20
+   ],
+   "issue": "니트 모자 결을 점으로 채우면 안 됨 (knitsafe), 후드 윗선 (알려진 한계)",
+   "consts": [
+    "KNIT"
+   ],
+   "vals": {
+    "0": {
+     "texture_level": 90,
+     "skin": 85,
+     "neck_tone": 60,
+     "neck_bumps": 80
+    }
+   },
+   "spots": [],
+   "fixed_in": "v10"
+  },
+  {
+   "id": "beep_c020_forehead_a",
+   "project": "beep",
+   "cut": "c020",
+   "frames": [
+    46,
+    50
+   ],
+   "issue": "이마 보정 경계가 헤어라인에 선처럼 (FOREHEAD_FEATHER, f48)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     48,
+     2105,
+     658,
+     260
+    ],
+    [
+     68,
+     2088,
+     875,
+     260
+    ]
+   ],
+   "fixed_in": "d37"
+  },
+  {
+   "id": "beep_c020_forehead_b",
+   "project": "beep",
+   "cut": "c020",
+   "frames": [
+    66,
+    70
+   ],
+   "issue": "이마 마스크 라인 (FOREHEAD_FEATHER, f68)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     48,
+     2105,
+     658,
+     260
+    ],
+    [
+     68,
+     2088,
+     875,
+     260
+    ]
+   ],
+   "fixed_in": "d37"
+  },
+  {
+   "id": "beep_c047_lip_nose",
+   "project": "beep",
+   "cut": "c047",
+   "frames": [
+    44,
+    56
+   ],
+   "issue": "입술 튼 부분, 코 옆 음영 (v12)",
+   "consts": [
+    "LNG",
+    "C047"
+   ],
+   "vals": {
+    "0": {
+     "lip_flakes": 100
+    }
+   },
+   "spots": [
+    [
+     45,
+     2363,
+     838,
+     170
+    ],
+    [
+     52,
+     2295,
+     789,
+     170
+    ],
+    [
+     55,
+     2271,
+     765,
+     170
+    ]
+   ],
+   "fixed_in": "d37"
+  },
+  {
+   "id": "beep_c087_crease",
+   "project": "beep",
+   "cut": "c087",
+   "frames": [
+    30,
+    36
+   ],
+   "issue": "팔자 heal이 콧볼·코 그림자 경계를 밝힘, f34 한 프레임 번쩍, f32 튐",
+   "consts": [
+    "LNG"
+   ],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d35"
+  },
+  {
+   "id": "beep_c084_scalp",
+   "project": "beep",
+   "cut": "c084",
+   "frames": [
+    19,
+    24
+   ],
+   "issue": "가르마 두피 채움이 프레임마다 깜빡임 (HAIR_SCALP)",
+   "consts": [],
+   "vals": {
+    "0": {
+     "texture_level": 90,
+     "skin": 85
+    }
+   },
+   "spots": [],
+   "fixed_in": "d33"
+  },
+  {
+   "id": "beep_c038_profile_spot",
+   "project": "beep",
+   "cut": "c038",
+   "frames": [
+    40,
+    49
+   ],
+   "issue": "옆얼굴 솟은 뾰루지 보정풀림 (알려진 한계: 더 나빠지면 안 됨)",
+   "consts": [],
+   "vals": {
+    "0": {
+     "texture_level": 90,
+     "skin": 85
+    }
+   },
+   "spots": []
+  },
+  {
+   "id": "iwaly_c048",
+   "project": "iwaly_c048",
+   "cut": "IWALY_c048",
+   "frames": [
+    44,
+    50
+   ],
+   "issue": "작은 얼굴 팔자 미제거, 왼쪽 볼 마스크 경계 (11/23 피드백 f47)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c036",
+   "project": "iwaly_c036",
+   "cut": "IWALY_c036",
+   "frames": [
+    12,
+    17
+   ],
+   "issue": "팔자 마스크가 콧방울 위로 올라가 코까지 보정 (f14)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c033_neck",
+   "project": "iwaly_c033",
+   "cut": "IWALY_c033",
+   "frames": [
+    0,
+    4
+   ],
+   "issue": "목·어깨 쪽 잘못된 보정 (f0)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c033_nose",
+   "project": "iwaly_c033",
+   "cut": "IWALY_c033",
+   "frames": [
+    46,
+    51
+   ],
+   "issue": "코 보정됨, 팔자 미제거, 얼굴 2개 (f48)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c045_fist",
+   "project": "iwaly_c045",
+   "cut": "IWALY_c045",
+   "frames": [
+    0,
+    4
+   ],
+   "issue": "턱을 괸 주먹에 보정 (f0)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c057_jump",
+   "project": "iwaly_c057",
+   "cut": "IWALY_c057",
+   "frames": [
+    50,
+    63
+   ],
+   "issue": "마스크 오류, 갑자기 튐 (f52, f61)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c057_off",
+   "project": "iwaly_c057",
+   "cut": "IWALY_c057",
+   "frames": [
+    159,
+    164
+   ],
+   "issue": "보정 풀림 (f161)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c057_slide",
+   "project": "iwaly_c057",
+   "cut": "IWALY_c057",
+   "frames": [
+    171,
+    176
+   ],
+   "issue": "마스크 흘러내림 (f173)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c057_edge",
+   "project": "iwaly_c057",
+   "cut": "IWALY_c057",
+   "frames": [
+    183,
+    194
+   ],
+   "issue": "경계 보임, 보정 없음, 원 안의 원 (f184, f192, f193)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c021_lip",
+   "project": "iwaly_c021",
+   "cut": "IWALY_c021",
+   "frames": [
+    39,
+    44
+   ],
+   "issue": "팔자 미제거, 입술 일부 지워짐 (f41)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c051_a",
+   "project": "iwaly_c051",
+   "cut": "IWALY_c051",
+   "frames": [
+    0,
+    3
+   ],
+   "issue": "팔자 미제거 (f0)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c051_b",
+   "project": "iwaly_c051",
+   "cut": "IWALY_c051",
+   "frames": [
+    19,
+    24
+   ],
+   "issue": "보정 풀림 (f21)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c043_hair",
+   "project": "iwaly_c043",
+   "cut": "IWALY_c043",
+   "frames": [
+    159,
+    164
+   ],
+   "issue": "머리카락에 보정 (f161)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "iwaly_c004_six",
+   "project": "iwaly_c004",
+   "cut": "IWALY_c004",
+   "frames": [
+    20,
+    23
+   ],
+   "issue": "6명 몸 보정 컷: 메모리, 속도 (FrameGate)",
+   "consts": [],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "wannago_t000",
+   "project": "wannago",
+   "cut": "WANNA_GO_TEASER",
+   "frames": [
+    0,
+    6
+   ],
+   "issue": "홍조 넓게 (우진 볼, 오율 코끝), 오율 입술 색, 목주름",
+   "consts": [
+    "LNG"
+   ],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "wannago_t155",
+   "project": "wannago",
+   "cut": "WANNA_GO_TEASER",
+   "frames": [
+    155,
+    161
+   ],
+   "issue": "뒤쪽 인물이 앞사람에 가려지는 구간 (얼굴 인식 78%)",
+   "consts": [
+    "LNG"
+   ],
+   "vals": {},
+   "spots": []
+  },
+  {
+   "id": "wannago_t248",
+   "project": "wannago",
+   "cut": "WANNA_GO_TEASER",
+   "frames": [
+    247,
+    253
+   ],
+   "issue": "뒤쪽 인물 손 표시 뾰루지 4곳, 콧등 옅은 원판 (t250, 막 채움)",
+   "consts": [
+    "LNG"
+   ],
+   "vals": {},
+   "spots": []
+  }
+ ]
+}
