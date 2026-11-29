@@ -7946,6 +7946,100 @@ def _forehead_even(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=Non
     return out, res[0], res[1]
 
 
+FOREHEAD_FEATHER = 0.08   # (11/29 night, the user on c020 v8 f48, f68: "이마 보정이 페더값 있는 부드럽게 적용된게 아니라 너무 헤어라인이 경계선처럼
+                          # 보이게 보정이 되었고 마스크 라인이 보여": the forehead's stages (the tone's step, the blots, the hairline's strip, the evening, the
+                          # lines) each change the skin right up to the edge of its mask and stop there, so the hairline came out as a light rim under the
+                          # hair and the temples and the band above the brows as lines; the user's own work of 1100AM on c018 took those rims away by hand)
+                          # of the face width: all the forehead's change together fades in from the edge of where it was made (its masks, and any change
+                          # outside them) over this, smoothly. None = off.
+NECK_FEATHER = None       # (11/29 night, the user on c023 v8 f8: "턱선이 사라졌고 마스크 오류": the hand over the chin put the jaw's landmarks on the thumb,
+                          # so the jaw's hold (jaw_hold, jaw_under) lay there too, and the neck mask took in the chin's underside below the hand: the neck's
+                          # stages (the folds, the rings, the top-hat) lifted the jaw's shadow by up to 14 levels, the jaw line went, and their change stopped
+                          # at the mask's top, a line) of the face width: the neck's change fades in from the neck mask's edge over this, with NECK_TOP_HOLD and
+                          # NECK_DEEP_HOLD. None = off: on other necks (c030, c044, c024) it took 15 .. 45 % of the neck lines' change with it, so it is set for
+                          # a cut whose chin a hand covers (LNGSHOT c023: 0.08).
+NECK_TOP_HOLD = (0.08, 0.30)   # (the same note: the shadow line under the chin lay 0.03 .. 0.15 of the face inside the neck mask's top; (0.03, 0.18) left 6 of
+                          # the 14 levels, (0.08, 0.30) 3) of the face width: from the neck mask's edge on the face's side (towards the nose; not the landmarks'
+                          # jaw, which a hand can hide) the neck's change fades in from [0] to [1], as NECK_UNDER_CHIN does below a jaw line the landmarks
+                          # place well. Only with NECK_FEATHER. None = off.
+NECK_DEEP_HOLD = (0.12, 0.12, 0.20)   # (the same note) (size, lo, hi): a dark line or band as deep as the jaw's shadow under the chin (its depth under the
+                          # closing as wide as `size` of the face, over the level there, from lo to hi) keeps its depth: the neck's stages lift soft creases
+                          # (a few per cent deep), not the face's outline, a strand or a cast shadow (c023 f8: 0.3 deep, lifted by 14 levels). Only with
+                          # NECK_FEATHER. None = off.
+
+
+def _feather_change(before, after, region, wf: float, feather: float, toward=None, reach=None, deep=None):
+    """(Y, Cb, Cr): `after`'s change from `before` faded in from the edge of where it was made (region, 0..1 at Y's resolution, with any change that
+    ran outside it) over `feather` of the face width (see FOREHEAD_FEATHER, NECK_FEATHER). toward: a point (x, y) at Y's resolution (the face's
+    middle) and reach (lo, hi) of the face width: from the region's edge on that side the change fades in from lo to hi too (NECK_TOP_HOLD).
+    deep: (size, lo, hi): where `before` has a dark line that deep, the change that lifts it is held (NECK_DEEP_HOLD)."""
+    Y0, Cb0, Cr0 = before
+    Y1, Cb1, Cr1 = after
+    if feather is None or feather <= 0 or region is None:
+        return after
+    hY, wY = Y1.shape[:2]
+    hC, wC = Cb1.shape[:2]
+    dY = Y1.astype(np.float32) - Y0.astype(np.float32)
+    dC = np.abs(Cb1.astype(np.float32) - Cb0) + np.abs(Cr1.astype(np.float32) - Cr0)
+    dCy = cv2.resize(dC, (wY, hY), interpolation=cv2.INTER_LINEAR) if (hC, wC) != (hY, wY) else dC
+    ch = (np.abs(dY) + dCy) > (0.25 / 255.0)
+    if not ch.any():
+        return after
+    fw = max(2.0, float(feather) * wf)
+    inside = (np.clip(region, 0, 1) > 0.15) | ch
+    r = _roi(inside.astype(np.float32), int(fw) + 8)
+    if r is None:
+        return after
+    y0, y1, x0, x1 = r
+    ins = inside[y0:y1, x0:x1].astype(np.uint8)
+    kc = max(3, int(round(0.02 * wf)) | 1)
+    ins = cv2.morphologyEx(ins, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc)))
+    cnt, _ = cv2.findContours(ins, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    fill = np.zeros_like(ins)
+    cv2.drawContours(fill, cnt, -1, 1, -1)                      # a quiet patch inside it is inside
+    dist = cv2.distanceTransform(fill, cv2.DIST_L2, 5)
+    fade = _ss(0.0, fw, dist).astype(np.float32)
+    if toward is not None and reach is not None and fill.any():
+        # the edge facing the point: pixels of the region whose neighbour a step towards the point is outside it
+        ys_, xs_ = np.nonzero(fill)
+        u = np.array([float(toward[0]) - x0 - float(xs_.mean()), float(toward[1]) - y0 - float(ys_.mean())], np.float64)
+        nu = float(np.hypot(*u))
+        if nu > 1e-6:
+            u /= nu
+            st = max(2.0, 0.01 * wf)
+            Mt = np.float32([[1, 0, u[0] * st], [0, 1, u[1] * st]])
+            nb = cv2.warpAffine(fill, Mt, (fill.shape[1], fill.shape[0]), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP, borderValue=0)
+            top = (fill > 0) & (nb == 0)
+            if top.any():
+                dt = cv2.distanceTransform((~top).astype(np.uint8), cv2.DIST_L2, 5)
+                fade = fade * _ss(float(reach[0]) * wf, float(reach[1]) * wf, dt).astype(np.float32)
+    fade = cv2.GaussianBlur(fade, (0, 0), max(0.8, 0.15 * fw)) * fill
+    if deep is not None:
+        sz_, lo_, hi_ = (float(x_) for x_ in deep)
+        kd_ = max(3, int(round(sz_ * wf)) | 1)
+        y0c_ = Y0[y0:y1, x0:x1].astype(np.float32)
+        ys_ = cv2.GaussianBlur(y0c_, (0, 0), max(0.6, 0.003 * wf))
+        cl_ = cv2.morphologyEx(ys_, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd_, kd_)))
+        rel_ = (cl_ - ys_) / np.maximum(cl_, 0.02)
+        dh_ = cv2.dilate(_ss(lo_, hi_, rel_).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(0.01 * wf)) | 1,) * 2))
+        dh_ = cv2.GaussianBlur(dh_, (0, 0), max(0.8, 0.006 * wf))
+        lift_ = dY[y0:y1, x0:x1] > 0                                     # only the lifting of the dark line is held
+        fade = np.where(lift_, fade * (1.0 - np.clip(dh_, 0, 1)), fade).astype(np.float32)
+    Y = Y1.astype(np.float32, copy=True)
+    Y[y0:y1, x0:x1] = Y0[y0:y1, x0:x1] + fade * dY[y0:y1, x0:x1]
+    c0, c1, d0, d1 = int(y0 * hC / hY), int(np.ceil(y1 * hC / hY)), int(x0 * wC / wY), int(np.ceil(x1 * wC / wY))
+    c1, d1 = min(c1, hC), min(d1, wC)
+    if c1 - c0 < 2 or d1 - d0 < 2:
+        return Y, Cb1, Cr1
+    fc = cv2.resize(fade, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+    res = []
+    for P0, P1 in ((Cb0, Cb1), (Cr0, Cr1)):
+        Pq = P1.astype(np.float32, copy=True)
+        Pq[c0:c1, d0:d1] = P0[c0:c1, d0:d1] + fc * (P1[c0:c1, d0:d1].astype(np.float32) - P0[c0:c1, d0:d1])
+        res.append(Pq)
+    return Y, res[0], res[1]
+
+
 def _forehead_level(Y: np.ndarray, m: np.ndarray, lm, scale: float, wf: float, k: float) -> np.ndarray:
     """Y with the horizontal lines inside the mask m levelled along the face's up (see FOREHEAD_ALONG)"""
     r = _roi(m, int(4 * FOREHEAD_ALONG * wf) + 4)
@@ -8054,6 +8148,12 @@ LIP_FLAKES_RUNOUT = (0.7, 0.05, 0.004)   # (11/29 PDF c046 f8 "입술각질": th
                                   # [0] of it is inside the zone and no more than [1] of it is off the lips themselves (the outer lips less the opening grown by [2] of
                                   # the face width): it is taken whole, over the lips (from [0] - 0.15 and to 2 x [1], in part). None = any speck that runs out is
                                   # left (as before)
+LIP_FLAKES_GLINT = 0.35           # (11/29 night, client's PDF on c046 01:41~01:42 "오율 입술 튼 부분 클리닝", on v8 f15: the chapped bump by the lower lip's right
+                                  # end shone 0.24 of white over the lip round it, so LIP_FLAKES_TOP took it for a tooth and left it, and LIP_FLAKES[2] could have
+                                  # taken a third of it at most) of white: a light speck that lies on the lips themselves (LIP_FLAKES_RUNOUT's shares) and no wider
+                                  # than twice LIP_FLAKES[1] is a flake however light: it is taken down to the lip round it (the lip's opening, up to this much),
+                                  # from 0.6 x LIP_FLAKES_TOP[0] of white over the lip to LIP_FLAKES_TOP[0], and its paleness filled. None = such a speck is left as
+                                  # a tooth (as before)
 NECK_TONE = (0.03, 0.4, 0.03)     # 목 톤 맞춤: the most moved in the colour planes, the share of the brightness difference taken, its most (of white)
 
 
@@ -8105,6 +8205,7 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
     wt = cv2.GaussianBlur(wt0, (0, 0), max(0.6, 0.002 * wf))
     zq = np.clip(zY[y0:y1, x0:x1], 0, 1).astype(np.float32)
     zwide = None
+    gm = None                                                           # (LIP_FLAKES_GLINT) the glints taken whole, 0..1
     if LIP_FLAKES_TOP is not None:
         # (the check of the 1128 files, c046 f5 / f8: the teeth's tips and the gaps between them by the lips' inner edge stood out of the lip by a third of
         # white and were darkened as flakes) a flake is a little lighter than the lip; what stands out far more (the teeth) is left alone, with its rim
@@ -8113,6 +8214,30 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
             # ... and a light speck that runs on out of the zone (the teeth past the inner edge, the skin past the outer one: c046 f10) is no flake on the lip
             cand = (wt0 > float(LIP_FLAKES_TOP[1])).astype(np.uint8)
             n_, lab_, st_, _cn = cv2.connectedComponentsWithStats(cand, connectivity=8)
+            if n_ > 1 and LIP_FLAKES_GLINT is not None and LIP_FLAKES_RUNOUT is not None and band is not None:
+                # (LIP_FLAKES_GLINT) a light speck on the lips themselves, however light, is a flake (a tooth runs off them): no tooth, taken whole
+                try:
+                    zg_ = zq > 0.5
+                    bg_ = band[y0:y1, x0:x1] > 0.5
+                    tg_ = np.maximum(st_[:, 4], 1).astype(np.float32)
+                    ig_ = np.bincount(lab_[(cand > 0) & zg_], minlength=n_).astype(np.float32)
+                    og_ = np.bincount(lab_[(cand > 0) & ~bg_], minlength=n_).astype(np.float32)
+                    pg_ = np.zeros(n_, np.float32)
+                    np.maximum.at(pg_, lab_[cand > 0], wt0[cand > 0])
+                    t0_ = float(LIP_FLAKES_TOP[0])
+                    r0g_, r1g_ = float(LIP_FLAKES_RUNOUT[0]), float(LIP_FLAKES_RUNOUT[1])
+                    on_ = (_ss(r0g_ - 0.15, r0g_, ig_ / tg_) * (1.0 - _ss(r1g_, 2.0 * r1g_, og_ / tg_)) * _ss(0.6 * t0_, t0_, pg_)).astype(np.float32)
+                    on_ = on_ * (tg_ <= float(2 * n) ** 2)
+                    on_[0] = 0.0
+                    if (on_ > 1e-3).any():
+                        big = big * (1.0 - on_[lab_])
+                        kg_ = max(3, int(round(0.004 * wf)) | 1)
+                        gm = cv2.dilate(on_[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg_, kg_)))
+                        gm = np.clip(cv2.GaussianBlur(gm * bg_.astype(np.float32), (0, 0), max(0.6, 0.002 * wf)), 0, 1)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    gm = None
             if n_ > 1:
                 zin_ = zq > 0.5
                 out_ = (cand > 0) & ~zin_
@@ -8148,6 +8273,8 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
             big = cv2.dilate(big, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb, kb)))
             wt = wt * (1.0 - np.clip(cv2.GaussianBlur(big, (0, 0), max(0.6, 0.002 * wf)) * 1.5, 0, 1))
     cap = float(LIP_FLAKES[2])
+    if gm is not None:
+        zwide = np.maximum(zq if zwide is None else zwide, gm)
     if zwide is not None:
         zq = zwide
         zC = zC.astype(np.float32, copy=True)
@@ -8156,7 +8283,10 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
         if c1w - c0w >= 2 and d1w - d0w >= 2:
             zC[c0w:c1w, d0w:d1w] = np.maximum(zC[c0w:c1w, d0w:d1w], cv2.resize(zq, (d1w - d0w, c1w - c0w), interpolation=cv2.INTER_AREA))
     Yo = Y.astype(np.float32, copy=True)
-    Yo[y0:y1, x0:x1] = yc - float(k) * zq * cap * np.tanh(wt / cap)
+    take = zq * cap * np.tanh(wt / cap)
+    if gm is not None:
+        take = take * (1.0 - gm) + gm * np.clip(wt0, 0.0, float(LIP_FLAKES_GLINT))
+    Yo[y0:y1, x0:x1] = yc - float(k) * take
     rc = _roi(zC, max(3, int(n * cs)) + 4)
     Co = Cr
     if rc is not None:
@@ -8993,6 +9123,108 @@ def _nostril_zone(L: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
         return cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), max(0.8, 0.008 * wf))
     except Exception:
         return None
+
+
+NOSE_SHADE = None   # (11/29 night, client's PDF on c047 01:44~01:45 "코에 음영진 부분도 살짝 피부 톤 맞게 자연스럽게 펴주세요": the side wall of the nose turned
+                    # from the sun stood darker than its bridge and the cheek beside it; the engine keeps the nose's shape (FINAL_NOSE), so nothing evened
+                    # it) (k, size, sigma, min_face): after the last pass, on the nose's bridge and side walls (_nose_wall: from below the eyes' inner
+                    # corners down to above the wings, which with the nostrils, the crease by the cheek and the shade under the tip stay as they are), the
+                    # broad shade (the light round it closed over shades narrower than `size` of the face width, less the light there, smoothed by
+                    # `sigma` of the face width) lifted by k, and its colour moved by k towards that of the lit skin round it. Shades wider than `size`
+                    # (a cap's shadow over the eyes) and the nose's fine lines stay. Only faces at least `min_face` of the picture's height wide. None = off.
+
+
+def _nose_wall(L: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
+    """0..1 (NOSE_SHADE): the nose's bridge and side walls, from a little below the top of the bridge (landmark 28) and half-way out to the eyes'
+    inner corners, down to 0.15 of the face width above the nose's base (none from 0.07 above it: the tip's underside, the wings, the nostrils
+    and the shade under the tip out), soft over 0.02 of the face width. L: (68, 2) px of shape."""
+    if L is None or len(L) < 48 or not np.isfinite(L[[27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 42]]).all():
+        return None
+    L = np.asarray(L, np.float64)
+    u = L[33] - L[27]
+    nu = float(np.hypot(*u))
+    if nu < 2:
+        return None
+    u = u / nu
+    P = np.vstack([L[28:31], L[28] + 0.5 * (L[39] - L[28]), L[28] + 0.5 * (L[42] - L[28]), L[31:36]])
+    pad = max(2, int(round(0.012 * wf)))
+    sm = max(1.0, 0.02 * wf)
+    x0, y0 = int(max(0, P[:, 0].min() - 3 * pad - 3 * sm)), int(max(0, P[:, 1].min() - 3 * pad - 3 * sm))
+    x1, y1 = int(min(shape[1], P[:, 0].max() + 3 * pad + 3 * sm)), int(min(shape[0], P[:, 1].max() + 3 * pad + 3 * sm))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return None
+    m = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillConvexPoly(m, cv2.convexHull(np.round(P - [x0, y0]).astype(np.int32)), 255)
+    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1)))
+    m = cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), sm)      # soft: no edge to the lift
+    yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float64)
+    tb = (xx - L[33, 0]) * u[0] + (yy - L[33, 1]) * u[1]                # along the nose, from its base (+ below)
+    tt = (xx - L[28, 0]) * u[0] + (yy - L[28, 1]) * u[1]                # from landmark 28 (- above)
+    f = (1.0 - _ss(-0.15 * wf, -0.07 * wf, tb)) * _ss(-0.01 * wf, 0.04 * wf, tt)
+    out = np.zeros(shape, np.float32)
+    out[y0:y1, x0:x1] = np.clip(m * f, 0, 1).astype(np.float32)
+    return out
+
+
+def _nose_shade_pass(Y, Cb, Cr, rf, y_per_src):
+    """(NOSE_SHADE) Y, Cb, Cr with each face's nose shade lifted (see NOSE_SHADE)"""
+    if NOSE_SHADE is None:
+        return Y, Cb, Cr
+    k, size, sig = (float(x_) for x_ in NOSE_SHADE[:3])
+    mf = float(NOSE_SHADE[3]) if len(NOSE_SHADE) > 3 else 0.0
+    if k <= 1e-4:
+        return Y, Cb, Cr
+    hY, wY = Y.shape[:2]
+    hC, wC = Cb.shape[:2]
+    for job in rf.jobs:
+        try:
+            if job.face is None or job.wf_src <= 0:
+                continue
+            wf = job.wf_src * y_per_src
+            if wf < mf * hY:
+                continue
+            lmY = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+            w = _nose_wall(lmY, (hY, wY), wf)
+            if w is None:
+                continue
+            s = max(1.0, sig * wf)
+            kz = max(3, int(round(size * wf)) | 1)
+            r = _roi(w, kz + int(3 * s) + 4)
+            if r is None:
+                continue
+            y0, y1, x0, x1 = r
+            yc = Y[y0:y1, x0:x1].astype(np.float32)
+            yb = cv2.GaussianBlur(yc, (0, 0), max(0.8, 0.25 * s))            # the grain out
+            cl = cv2.morphologyEx(yb, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kz, kz)))
+            sh = cv2.GaussianBlur(np.maximum(cl - yb, 0.0), (0, 0), s)       # broad: a fine line is lifted by a part of its depth only
+            wq = w[y0:y1, x0:x1]
+            Y = Y.astype(np.float32, copy=True)
+            Y[y0:y1, x0:x1] = yc + k * wq * sh
+            # the colour: towards the lit skin's round it (the colour weighed by how little shade there is), by k where there is shade
+            c0, c1 = int(y0 * hC / hY), min(hC, int(np.ceil(y1 * hC / hY)))
+            d0, d1 = int(x0 * wC / wY), min(wC, int(np.ceil(x1 * wC / wY)))
+            if c1 - c0 < 3 or d1 - d0 < 3:
+                continue
+            shc = cv2.resize(sh, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+            wc = cv2.resize(wq, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+            sc = max(1.0, s * (d1 - d0) / max(1, x1 - x0))
+            lit = 1.0 - _ss(0.0, 0.03, shc).astype(np.float32)
+            gs = max(1.0, 0.5 * size * wf * (d1 - d0) / max(1, x1 - x0))
+            den = cv2.GaussianBlur(lit, (0, 0), gs) + 1e-4
+            sel = (k * wc * _ss(0.0, 0.04, shc)).astype(np.float32)
+            out = []
+            for P in (Cb, Cr):
+                pc = P[c0:c1, d0:d1].astype(np.float32)
+                pb = cv2.GaussianBlur(pc, (0, 0), sc)
+                ref = cv2.GaussianBlur(pb * lit, (0, 0), gs) / den
+                Pn = P.astype(np.float32, copy=True)
+                Pn[c0:c1, d0:d1] = pc + sel * (ref - pb)
+                out.append(Pn)
+            Cb, Cr = out
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    return Y, Cb, Cr
 
 
 def _nose_give_back(Y: np.ndarray, Y0: np.ndarray, w: np.ndarray, s: float) -> np.ndarray:
@@ -10714,6 +10946,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     # (the user, 11/28: the tone's softening may not suit, so it is a value of its own, 이마 톤 경계 (forehead_tone), with the
                     # lines' value it was tied to before; the same strength at 100 as the 11/28 renders had at 이마주름 100)
                     kft_ = float(np.clip(v.get("forehead_tone", 0), 0, 1))
+                    fh0_ = (Y, Cb, Cr)                          # (FOREHEAD_FEATHER) the picture before the forehead's stages
+                    freg_ = mfh
                     if FOREHEAD_STEP is not None and kft_ > 1e-4:
                         try:
                             r_ = _roi(mfh, int(4 * FOREHEAD_STEP[1] * wf) + 4)
@@ -10767,6 +11001,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                     traceback.print_exc()
                                     mev_ = mfh
                             Y, Cb, Cr = _forehead_even(Y, mev_, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_EVEN) the blotches
+                            freg_ = np.maximum(freg_, mev_)
                             if FOREHEAD_EVEN_LINES:
                                 mln_ = mev_
                             if FOREHEAD_WHITE is not None:
@@ -10781,6 +11016,12 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     else:
                         Y = _forehead_level(Y, mln_, job.face, y_per_src, wf, kfh_)
                         Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mln_, kfh_, max(1.5, FOREHEAD_SIG * wf), None, None)
+                    if FOREHEAD_FEATHER is not None:
+                        try:
+                            Y, Cb, Cr = _feather_change(fh0_, (Y, Cb, Cr), freg_, wf, FOREHEAD_FEATHER)
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -10834,6 +11075,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             mC = M(job.masks["knee"], (hC, wC))
             Cb = _lift(Cb, mC, k, max(1.0, sig * cs), keep=0.0)
             Cr = _lift(Cr, mC, k, max(1.0, sig * cs), keep=0.0)
+        nk0_ = (Y, Cb, Cr) if (NECK_FEATHER is not None and "neck" in job.masks) else None      # (NECK_FEATHER) the picture before the neck's stages
         # 3a'. (client's 1st PV feedback 11/28, c023 "우진이 얼굴-목톤") 목 톤 맞춤 (neck_tone): the neck's colour moved to the face's skin colour (the
         # medians over the lit, unshaded skin of each), its brightness by NECK_TONE[1] of the difference; at most NECK_TONE[0] (of the colour planes'
         # range) and NECK_TONE[2] of white; spread smoothly over the neck's mask, so the jaw's shadow and the neck's texture stay
@@ -10975,6 +11217,17 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 if float(Sb_.max()) > 0.05:
                     Y, Cb, Cr = _spot_fill(Y, Cb, Cr, mN_, Sb_, None, k, spot_size(job, wf), cs)
             Y, Cb, Cr = _bump_soften(Y, Cb, Cr, mNb_, M(mNb_, (hC, wC)), k, wf, cs)
+        if nk0_ is not None:
+            try:
+                tw_ = None
+                if NECK_TOP_HOLD is not None and job.face is not None:
+                    Lf_ = np.asarray(job.face, np.float32)
+                    if Lf_.shape[0] >= 36 and np.isfinite(Lf_[27:36, :2]).all():
+                        tw_ = Lf_[27:36, :2].mean(0) * y_per_src                 # the nose: the face's middle, which a hand on the chin leaves
+                Y, Cb, Cr = _feather_change(nk0_, (Y, Cb, Cr), M(job.masks["neck"], (hY, wY)), wf, NECK_FEATHER, tw_, NECK_TOP_HOLD, NECK_DEEP_HOLD)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         # 3c. redness
         if "tone" in job.masks and v.get("redness", 0) > 1e-4:
             k = float(np.clip(v["redness"], 0, 1))
@@ -11095,6 +11348,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             nc = _grain((c1 - c0, d1 - d0), sizec * 1.3, seed + 7 + ci)
                             Cx[c0:c1, d0:d1] += mC[c0:c1, d0:d1] * nc * (0.016 * cg)
     Y, Cb, Cr = _final_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, red_filled_)
+    if NOSE_SHADE is not None:
+        Y, Cb, Cr = _nose_shade_pass(Y, Cb, Cr, rf, y_per_src)
     if holds:
         # Clip all accumulated retouch, including the last landmark-only passes and source-space lift.
         hold = holds[0].astype(np.float32)
