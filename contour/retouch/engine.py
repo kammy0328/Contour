@@ -7616,6 +7616,95 @@ FOREHEAD_THIN = None   # (0.03, 0.25, 0.40, 0.9) was in the v8 renders: farther 
                                           # painted out) (width, lo, hi, k): inside FOREHEAD_EVEN, dark lines narrower than width (of the face) filled at k, up to a relative
                                           # depth of lo .. hi. None = off.
 FOREHEAD_EVEN_LINES = True      # the forehead's lines (이마주름) are levelled in that wider mask too (c020 f34: the lines across the sunlit patch stayed)
+FOREHEAD_WHITE = None   # (0.005, 0.5, 0.05, 0.06, 0.02) took c018 f4's dot but not f5's (weaker, nearer the hairline): it would blink; lower thresholds took hairline patches on c022 and c002. Off until it holds over the frames. (11/29, PDF c018 f4 "이마 뾰루지": a whitehead's white top on 률's forehead by the hairline, 0.18 of white over the
+                          # skin round it, stayed: the blemish fill takes dark and red spots, the whitehead fill (FINAL_WHITE) is off and took it for hair among the
+                          # strands round it) (sigma, round, strength, rise, size): for a person with 이마 톤 경계, in the forehead's evening mask, a light dot that
+                          # is round (both curvatures of the luma at sigma of the face width bend down, the weaker at least `round` of the stronger: a strand
+                          # bends one way only), strong (the weaker curvature x sigma^2 over the local level, from 0.8 x to 1 x `strength`), `rise` of white above
+                          # the skin round it, no wider than `size` of the face, alone (no other such dot within 0.06 of the face: the sun's dapples), on skin
+                          # as light as the forehead's and 0.03 of the face inside the mask (not the hairline's light patches, a strand, the sky) is filled from
+                          # the skin round it, luma and colour. None = off.
+
+
+def _forehead_whites(Y, Cb, Cr, m, wf: float, k: float, cs: float):
+    """(Y, Cb, Cr) with the round light dots (whiteheads' tops) inside the mask m filled from the skin round them (see FOREHEAD_WHITE)"""
+    sig, rnd, stg, rise, size = (float(x_) for x_ in FOREHEAD_WHITE)
+    r = _roi(m, int(0.05 * wf) + 8)
+    if r is None or k <= 1e-4:
+        return Y, Cb, Cr
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    s = max(0.8, sig * wf)
+    g = cv2.GaussianBlur(yc, (0, 0), s)
+    gxx = cv2.Sobel(g, cv2.CV_32F, 2, 0, ksize=3) / 4.0
+    gyy = cv2.Sobel(g, cv2.CV_32F, 0, 2, ksize=3) / 4.0
+    gxy = cv2.Sobel(g, cv2.CV_32F, 1, 1, ksize=3) / 4.0
+    tr = 0.5 * (gxx + gyy)
+    dt = np.sqrt((0.5 * (gxx - gyy)) ** 2 + gxy ** 2)
+    l1, l2 = tr - dt, tr + dt                                     # l1 <= l2: a light dot has both below 0
+    base = cv2.GaussianBlur(yc, (0, 0), max(4.0, 0.015 * wf)) + 0.02
+    strength = np.maximum(-l2, 0.0) * s * s / base
+    roundness = np.where(l1 < -1e-9, l2 / np.minimum(l1, -1e-9), 0.0)
+    f = _ss(0.8 * stg, stg, strength) * _ss(0.8 * rnd, rnd, roundness) * (mc > 0.5)
+    b = (f > 0.3).astype(np.uint8)
+    if not b.any():
+        return Y, Cb, Cr
+    n_, lab_, st_, cen_ = cv2.connectedComponentsWithStats(b, connectivity=8)
+    dmax = max(3.0, size * wf)
+    rr = max(3, int(round(0.6 * dmax)))
+    keep = np.zeros(n_, np.float32)
+    lvl = float(np.median(yc[mc > 0.5])) if (mc > 0.5).sum() > 50 else float(np.median(yc))
+    near_ = 0.06 * wf
+    # well inside the forehead (c022 f20 / f24: light patches at the hairline, c018 f10 a sunlit strand, c020 f60 a speck of sky: all at the mask's edge)
+    din_ = cv2.distanceTransform((mc > 0.5).astype(np.uint8), cv2.DIST_L2, 3)
+    for i in range(1, n_):
+        bx, by, bw, bh, ar = (int(x_) for x_ in st_[i])
+        if max(bw, bh) > dmax:
+            continue
+        # alone (c020 f34: the sun's dapples through the hair, a cluster of light dots, left rings where they were filled)
+        if n_ > 2:
+            dn_ = np.hypot(cen_[1:, 0] - cen_[i][0], cen_[1:, 1] - cen_[i][1])
+            if int((dn_ < near_).sum()) > 1:
+                continue
+        cx_, cy_ = int(round(cen_[i][0])), int(round(cen_[i][1]))
+        if float(din_[lab_ == i].min()) < 0.03 * wf:
+            continue
+        q0, q1, p0, p1 = max(0, cy_ - 2 * rr), min(yc.shape[0], cy_ + 2 * rr + 1), max(0, cx_ - 2 * rr), min(yc.shape[1], cx_ + 2 * rr + 1)
+        win = yc[q0:q1, p0:p1]
+        yy_, xx_ = np.mgrid[q0:q1, p0:p1]
+        dd_ = np.hypot(yy_ - cy_, xx_ - cx_)
+        ring_ = (dd_ > rr) & (dd_ <= 2 * rr) & (mc[q0:q1, p0:p1] > 0.5)
+        if ring_.sum() < 8:
+            continue
+        # on skin: the skin round it as light as the forehead's (a light speck in the hair at the mask's edge is no whitehead)
+        if float(np.median(win[ring_])) < 0.7 * lvl:
+            continue
+        top_ = float(yc[lab_ == i].max())
+        keep[i] = float(f[lab_ == i].max()) * float(_ss(0.7 * rise, rise, top_ - float(np.median(win[ring_]))))
+    if not (keep > 1e-3).any():
+        return Y, Cb, Cr
+    # the dot with its soft rim (the core alone left a light ring)
+    kd_ = max(3, int(round(0.014 * wf)) | 1)
+    w = cv2.dilate(keep[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd_, kd_)))
+    w = np.clip(cv2.GaussianBlur(w, (0, 0), max(0.6, 0.003 * wf)) * 1.3, 0, 1) * float(k) * mc
+    fill = _fill_from(yc, (w > 0.02).astype(np.float32), wf)
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + w * (np.minimum(fill, yc) - yc)
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    c1, d1 = min(c1, Cb.shape[0]), min(d1, Cb.shape[1])
+    if c1 - c0 < 4 or d1 - d0 < 4:
+        return out, Cb, Cr
+    wc = cv2.resize(w, (d1 - d0, c1 - c0), interpolation=cv2.INTER_LINEAR)
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        ref = _gm(pc, 1.0 - np.clip(wc * 3, 0, 1), max(1.0, 0.01 * wf * cs))
+        Pq[c0:c1, d0:d1] = pc + wc * (ref - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
+
 
 
 def _forehead_even_mask(Y, Cb, Cr, fz, m, hold, lm, wf: float, cs: float):
@@ -10625,6 +10714,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             Y, Cb, Cr = _forehead_even(Y, mev_, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_EVEN) the blotches
                             if FOREHEAD_EVEN_LINES:
                                 mln_ = mev_
+                            if FOREHEAD_WHITE is not None:
+                                Y, Cb, Cr = _forehead_whites(Y, Cb, Cr, mev_, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), cs)       # (FOREHEAD_WHITE) whiteheads
                         except Exception:
                             import traceback
                             traceback.print_exc()
