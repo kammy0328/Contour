@@ -67,3 +67,45 @@ def test_the_steadier_keeps_every_frame_in_order():
     got += st.flush()
     assert [t for t, _ in got] == list(range(6))
     assert all(np.array_equal(a, b) for a, b in zip(got[0][1], out[0])) and all(np.array_equal(a, b) for a, b in zip(got[-1][1], out[-1]))
+
+
+def test_a_flow_that_carries_from_nowhere_over_a_smooth_shade_leaves_no_patches(monkeypatch):
+    """(11/29 night, LNGSHOT c034 f10 "컬러 깨지는 오류") a smooth shade the engine lifts on all three frames (by a little more or less each frame), the
+    flow wrong but consistent both ways (it carries the neighbours' retouch from where they have none): before, the median took the frame's own
+    lift away there (patches, and each colour plane its own median: another colour); now the frame keeps its own retouch."""
+    H, W = 120, 200
+    src, out = [], []
+    for t, lift in enumerate((20.0, 24.0, 28.0)):
+        y = np.full((H, W), 260.0, np.float32)
+        s_ = [np.round(y).astype(np.uint16), np.full((H, W), 512, np.uint16), np.full((H, W), 512, np.uint16)]
+        dy = np.zeros((H, W), np.float32)
+        dy[:, 80:] = lift
+        dc = np.zeros((H, W), np.float32)
+        dc[:, 80:] = lift / 4
+        o_ = [np.round(y + dy).astype(np.uint16), np.round(512 + dc).astype(np.uint16), np.round(512 - dc).astype(np.uint16)]
+        src.append(s_)
+        out.append(o_)
+    calls = {"n": 0}
+
+    def fake_flow(a, b):
+        f = np.zeros(a.shape[:2] + (2,), np.float32)
+        f[..., 0] = -50.0 if calls["n"] % 2 == 0 else 50.0             # forward 50 px left, backward 50 px right: consistent, trusted
+        calls["n"] += 1
+        return f
+    monkeypatch.setattr(TM, "_flow", fake_flow)
+    old = TM.STEADY_NEAR
+    try:
+        TM.STEADY_NEAR = False
+        calls["n"] = 0
+        g0 = TM.steady(src, out, SUBS, 1023.0)
+        TM.STEADY_NEAR = True
+        calls["n"] = 0
+        g1 = TM.steady(src, out, SUBS, 1023.0)
+    finally:
+        TM.STEADY_NEAR = old
+    own = out[1][0].astype(np.int32) - src[1][0].astype(np.int32)
+    d0 = g0[0].astype(np.int32) - src[1][0].astype(np.int32)
+    d1 = g1[0].astype(np.int32) - src[1][0].astype(np.int32)
+    assert int(np.abs(d0[:, 90:120] - own[:, 90:120]).max()) >= 20, "before: the lift was taken away where the flow carried nothing"
+    assert int(np.abs(d1[:, 85:195] - own[:, 85:195]).max()) <= 2, "now the frame keeps its own lift"
+    assert int(np.abs(g1[1].astype(np.int32) - out[1][1].astype(np.int32))[:, 85:195].max()) <= 2, "and its own colour"

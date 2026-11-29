@@ -23,6 +23,16 @@ STEADY_FLOW_W = 960          # the flow is made on the source's luma at most thi
 STEADY_FB = 1.0              # px of that flow picture: forward and backward flow disagreeing by more, the neighbour is not used there
 STEADY_EPS = 0.25 / 1023.0   # of the plane's range: a change smaller is no change (where the engine changed nothing)
 STEADY_PAD = 24              # px of the source round the changed region
+STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01:06:43:01: "컬러 깨지는 오류", dark olive patches with hard edges in the
+                             # shade under the jaw, in v8 and v10 alike, none on the frame retouched alone) over a smooth dark shade the flow carried the
+                             # neighbours' retouch from places where they had none, forward and backward alike (so it was trusted); the median took the
+                             # frame's own lift away there in patches (the trust's blocks), and the colour planes, each its own median, took another
+                             # frame's colour than the luma's: olive. Now each neighbour's retouch is taken from where the flow carries it or from
+                             # where it lies (no flow), whichever is nearer to this frame's own, by the luma; the colour planes take the frame the luma's
+                             # median took; the trust is laid on softly, and this frame's retouch goes to the median only where it stands off it
+                             # by more than STEADY_MIN (a few levels between frames is no blink, and a patchwork of them showed). A blink (c087 f32:
+                             # +14 / -12 levels, a change the neighbours have neither there nor where the flow says) still goes. False: as before.
+STEADY_MIN = (3.0, 7.0)      # (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
 
 
 def _luma(planes, maxv: float) -> np.ndarray:
@@ -93,8 +103,13 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
         bw = _flow(L[k], L[1])
         tr = _trust(fw, bw, STEADY_FB)
         tr = cv2.erode(tr, np.ones((3, 3), np.uint8))
+        if STEADY_NEAR:
+            tr = cv2.GaussianBlur(tr, (0, 0), 1.5) * tr        # soft inside, none where it was not trusted
         pulls.append((fw, tr))
     res = []
+    near = [None, None]                              # (STEADY_NEAR) per neighbour: 1 where its retouch is taken where it lies (by the luma)
+    pick = None                                      # (STEADY_NEAR) the luma's median: 0 the frame before, 1 this one, 2 the frame after
+    wgt = None                                       # (STEADY_NEAR) how far towards it (STEADY_MIN)
     for i, (P1, Q1) in enumerate(zip(S1, O1)):
         P1 = np.asarray(P1)
         sx, sy = subs[i] if subs and i < len(subs) else (1, 1)
@@ -107,12 +122,27 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
             fl = cv2.resize(fw, (pw, ph), interpolation=cv2.INTER_LINEAR)
             fl[..., 0] *= pw / float(fw.shape[1])
             fl[..., 1] *= ph / float(fw.shape[0])
-            trp = cv2.resize(tr, (pw, ph), interpolation=cv2.INTER_NEAREST)
-            dk = np.asarray(out[k][i], np.float32)[py0:py1, px0:px1] - np.asarray(src[k][i], np.float32)[py0:py1, px0:px1]
-            dk = _pull(dk, fl)
+            trp = cv2.resize(tr, (pw, ph), interpolation=cv2.INTER_LINEAR if STEADY_NEAR else cv2.INTER_NEAREST)
+            dk0 = np.asarray(out[k][i], np.float32)[py0:py1, px0:px1] - np.asarray(src[k][i], np.float32)[py0:py1, px0:px1]
+            dk = _pull(dk0, fl)
+            if STEADY_NEAR:
+                if i == 0 or near[j] is None:
+                    near[j] = (np.abs(dk0 - d1) < np.abs(dk - d1)).astype(np.float32)
+                nr = near[j] if near[j].shape == d1.shape else cv2.resize(near[j], (pw, ph), interpolation=cv2.INTER_NEAREST)
+                dk = nr * dk0 + (1.0 - nr) * dk
             ds[k] = trp * dk + (1.0 - trp) * d1
         a, b, c = ds
         med = np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))
+        if STEADY_NEAR:
+            if i == 0 or pick is None:
+                pick = np.where(med == b, 1, np.where(med == a, 0, 2)).astype(np.uint8)
+                lv = float(maxv if maxv else 1.0) / 255.0
+                dev = cv2.GaussianBlur(np.abs(b - med) / lv, (0, 0), 1.5)
+                wgt = np.clip((dev - STEADY_MIN[0]) / max(1e-6, STEADY_MIN[1] - STEADY_MIN[0]), 0.0, 1.0).astype(np.float32)
+                wgt = wgt * wgt * (3.0 - 2.0 * wgt)
+            pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
+            wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
+            med = b + wk * (np.where(pk == 1, b, np.where(pk == 0, a, c)) - b)
         o = np.array(Q1, copy=True)
         v = P1[py0:py1, px0:px1].astype(np.float32) + med
         if np.issubdtype(o.dtype, np.integer):

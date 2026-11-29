@@ -106,6 +106,7 @@ class Job:
     turn: Optional[float] = None           # the face's turn (face_turn) held steady over the frames round this one (TURN_STEADY); None: this frame's own
     arm_axes: Optional[list] = None        # the armpit stage's hanging arms (ARMPIT_LINE_HOLD): [(the upper arm's angle from the vertical in degrees, weight 0..1, zone centre x, y, zone radius)] in proxy px
     chinrim: bool = False                  # (CHIN_RIM_MASK) the chin level's rim was made with this frame's masks (masks["chinrim"]; none there: no rim)
+    slip: Optional[float] = None           # (CHIN_PEBBLE_SLIP) how far the face's landmarks lie off the path the frames before and after give them, in face widths (_face_slip); None: not known
 
 
 @dataclass
@@ -1215,7 +1216,6 @@ def limb_cover(st, t: int, lm: np.ndarray, shape, sx: float, sy: float, p_self: 
     zone_ = cv2.dilate(face, np.ones((max(3, int(0.1 * Wf) | 1),) * 2, np.uint8))
     mf = cv2.bitwise_and(m, zone_).astype(np.float32) / 255.0
     tr_ = min(1.0, ptrust_ / max(1e-3, float(HAND_PARSE_TRIM))) if (HAND_PARSE_TRIM is not None and pskin_ is not None) else 0.0
-
     def _given(x_, lohi):
         # a hand's part (0..1) with the face the parser is sure of given back
         if lohi is None or tr_ <= 0:
@@ -3690,6 +3690,59 @@ def _parse_now(rgb_u8: np.ndarray, lm: np.ndarray) -> Optional[dict]:
 DOUBLE_DIST = 0.3     # face centres closer than this share of the face width: one face held by two tracks
 
 
+# (11/28, LNGSHOT BEEP BEEP c023 f2: one person held by two tracks for the cut's first four frames. The face finder's face of a frame goes to one of
+# the two, the other's landmarks are carried there from the frames beside it (their score 0); the face itself stays with the track the person's matte
+# gives it to. On f2 that was the track with the carried landmarks, their jaw 0.035 of the face width inside the real one: a band of the jaw fell
+# out of the face's skin, was taken for neck, and the neck's tone darkened it by 8 levels for that frame.) A face held by two tracks takes, on each
+# frame, the landmarks that were found on it: where this track's score is DOUBLE_SURER[0] or less and the other's [1] or more, the other's, when
+# the two jaw lines lie [2] of the face width or more apart (carried landmarks that sit where the found ones do are left: c003's, 0.01 to 0.03
+# apart on faces 90 px wide) and no more than [3] (c022 f11: two tracks whose faces lay 0.22 apart are two faces crossing, not one). None = off.
+DOUBLE_SURER = (0.1, 0.5, 0.03, 0.10)
+
+
+def _double_face(st, p: int, t: int) -> Optional[np.ndarray]:
+    """The landmarks (68, 3) of another track that holds person p's face on frame t (_same_face) and found it there, when p's own were only carried to
+    the frame (DOUBLE_SURER); None otherwise."""
+    if DOUBLE_SURER is None or not getattr(st, "has_face", False):
+        return None
+    F = st.face
+    if not np.isfinite(F[p, t, :, :2]).all():
+        return None
+    lo, hi, apart, far = (float(x_) for x_ in DOUBLE_SURER)
+    if not float(np.nan_to_num(F[p, t, :, 2]).mean()) <= lo:
+        return None
+    best, bs = None, hi
+    for q in np.nonzero(st.present[:, t])[0]:
+        q = int(q)
+        if q == int(p) or not _same_face(st, t, int(p), q):
+            continue
+        sq = float(np.nan_to_num(F[q, t, :, 2]).mean())
+        if sq >= bs:
+            best, bs = q, sq
+    if best is None:
+        return None
+    d = F[best, t, :17, :2] - F[p, t, :17, :2]
+    wf = float(np.hypot(*(F[p, t, 16, :2] - F[p, t, 0, :2])))
+    if wf <= 0 or not (apart * wf <= float(np.hypot(d[:, 0], d[:, 1]).mean()) <= far * wf):
+        return None
+    return F[best, t]
+
+
+def _same_face(st, t: int, a: int, b: int) -> bool:
+    """Tracks a and b hold one face on frame t: both have landmarks there, of about one size (within 1.6 times), their centres within DOUBLE_DIST of
+    the face width (the test _double_faces goes by)."""
+    F = getattr(st, "face", None)
+    if F is None or not getattr(st, "has_face", True):
+        return False
+    Fa, Fb = F[a, t, :, :2], F[b, t, :, :2]
+    if not (np.isfinite(Fa).all() and np.isfinite(Fb).all()):
+        return False
+    wa, wb = float(np.hypot(*(Fa[16] - Fa[0]))), float(np.hypot(*(Fb[16] - Fb[0])))
+    if min(wa, wb) <= 0 or max(wa, wb) / min(wa, wb) > 1.6:
+        return False
+    return float(np.hypot(*(Fa.mean(0) - Fb.mean(0)))) <= DOUBLE_DIST * max(wa, wb)
+
+
 def _double_faces(st, tracker, t: int) -> set:
     """Tracks whose face on frame t is another track's face: one person taken for two (lngshot cut 005: a girl
     holding a magazine up to her eyes became one track for her head and one for the magazine and her hands, both
@@ -3978,6 +4031,13 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
         bridge_ = _face_bridge(st, p, t, FACE_GAP_BRIDGE) if (FACE_GAP_BRIDGE > 0 and p not in doubles) else None
         if st.has_face and np.isfinite(st.face[p, t, :, :2]).all() and p not in doubles:
             face = st.face[p, t]
+            if DOUBLE_SURER is not None:
+                try:
+                    fd_ = _double_face(st, p, t)      # (DOUBLE_SURER) the landmarks found on this frame, by the other track of this face
+                    if fd_ is not None:
+                        face = fd_
+                except Exception:
+                    pass
             # face visibility as a strength: full strength once the face is reasonably sure, so the retouch does
             # not breathe with small confidence changes (a zoom, a turn); it still fades out where the face is
             # really doubtful (heavily covered, carried by motion alone for many frames)
@@ -4021,6 +4081,11 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 job.turn = _turn_steady(st, p, t, TURN_STEADY)
             except Exception:
                 job.turn = None
+        if face is not None:
+            try:
+                job.slip = _face_slip(st, p, t)
+            except Exception:
+                job.slip = None
         fth = pp.feather_factor() if hasattr(pp, "feather_factor") else 1.5
         if face is not None:
             job.wf_src = float(np.hypot(*(face[16, :2] - face[0, :2])))
@@ -4589,6 +4654,17 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     pass
         if skinx_on:
             sx_ = get("skinx", mk_skinx, f"{job.scope}:{fth:.2f}")
+            if SKINX_WIDE is not None and "skin" in job.masks and lm is not None:
+                # (SKINX_WIDE) the blemishes looked for on the whole of the face's skin, not only where the colour model is sure of it
+                kw_ = float(np.clip((v.get("blemish", 0) - SKINX_WIDE[0]) / max(SKINX_WIDE[1] - SKINX_WIDE[0], 1e-3), 0, 1))
+                if kw_ > 1e-4:
+                    try:
+                        skw_ = job.masks["skin"]
+                        skw_ = skw_ if skw_.shape == sx_.shape else cv2.resize(skw_.astype(np.float32), (sx_.shape[1], sx_.shape[0]), interpolation=cv2.INTER_LINEAR)
+                        sx_ = np.maximum(sx_, (kw_ * np.clip(skw_, 0, 1) * (1.0 - feature_exclusion(lm, sx_.shape))).astype(sx_.dtype))
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
             if sx_.max() > 0.01:
                 job.masks["skinx"] = sx_
         if face_on:
@@ -4615,7 +4691,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     job.masks["neck"] = nm_ * fw
             if CHIN_RIM_MASK and CHIN_LEVEL_ON and CHIN_LEVEL_RIM is not None \
                     and max(float(FINAL_CHIN), float(v.get("chin_lines", 0.0))) > 1e-4 \
-                    and _pebble_share(face, v, getattr(job, "turn", None)) > 1e-4:
+                    and _pebble_share(face, v, getattr(job, "turn", None), getattr(job, "slip", None)) > 1e-4:
                 # (CHIN_RIM_MASK) the chin level's rim with this frame's hand cover taken off (a fingertip at the chin is no chin)
                 cr_ = get("chinrim", lambda: _chin_rim_mask(shape, lm, base().get("cover")), "")
                 job.chinrim = True
@@ -6024,6 +6100,9 @@ def _det_place(job, rf, shape) -> dict:
 # the most a found spot's colour is moved. 0.06 left a strong pimple (Cr +0.1) 40 % red (review 6c3dcb3); what is far
 # redder than any pimple is protected (detect.RED_THING) and never reaches this
 SPOT_CHROMA_CAP = 0.12
+SPOT_FULL = None             # (11/29, the user's own work of 1100AM: a pimple the detector was sure of to two thirds, c038 f14, was lifted two thirds of
+                             # the way and stayed a dot) (from, to): a spot's fill reaches all the way from `to` of the detector's score, rising from `from`
+                             # (the score as it is below; None = the score itself, as before)
 
 
 def _spot_fill(Y, Cb, Cr, mY, S, Sred, k: float, size: float, cs: float, plane_h: Optional[int] = None):
@@ -6043,6 +6122,9 @@ def _spot_fill(Y, Cb, Cr, mY, S, Sred, k: float, size: float, cs: float, plane_h
     # a red spot is filled in colour; in brightness only half as far (a pimple is hardly darker than the skin, and
     # what is redder for another reason, skin in shade, must keep its shade)
     spl = sp if Sred is None else np.clip(np.maximum(S[y0:y1, x0:x1], 0.5 * Sred[y0:y1, x0:x1]), 0, 1) * np.clip(mm * 1.5, 0, 1)
+    if SPOT_FULL is not None:
+        sp = np.maximum(sp, _ss(float(SPOT_FULL[0]), float(SPOT_FULL[1]), sp))
+        spl = np.maximum(spl, _ss(float(SPOT_FULL[0]), float(SPOT_FULL[1]), spl))
     sig_f = float(np.clip(DET_FINE[0] * size, DET_FINE[1], DET_FINE[2]))
     # what stays of the picture's fine detail inside a fill: the whole grain band (the one the skin smoothing gives
     # back, _keep_fine) where the flaw is only likely; where it is sure, only what is finer than DET_FINE, because
@@ -6256,11 +6338,53 @@ CHIN_PEBBLE = 0.0
 CHIN_PEBBLE_KEEP = (0.05, 0.03)
 CHIN_PEBBLE_CAP = 0.05
 CHIN_PEBBLE_YAW = (0.60, 0.80)
+# (11/28, LNGSHOT BEEP BEEP c030 f41..43: the head swings round and for two frames the face's fit slides down onto the collar, 0.2 and 0.5 of the face
+# width off, back on the third. The pebbled way has no keep-outs: on f42 it levelled the dark gap between the collar and the neck by 25 levels, a patch
+# for one frame. The frame itself does not tell a chin from what the landmarks call one (the zone's skin share and brightness are those of a chin in hard
+# light); the frames round it do: landmarks that sit CHIN_PEBBLE_SLIP[0] of the face width or more off the middle of the frames before and after them
+# (_face_slip: 0.17, 0.23, 0.13 on f41..43; a head moving a third of its width a frame with its landmarks on it stays under 0.06) have slid, and the
+# pebbled way fades out up to [1]: the chin keeps the stages of 1.26.2 on that frame. None = off.
+CHIN_PEBBLE_SLIP = (0.10, 0.18)
+_SLIP_PTS = (0, 8, 16, 27, 30, 57)
 
 
-def _pebble_share(lm: Optional[np.ndarray], v: Optional[dict] = None, turn: Optional[float] = None) -> float:
+def _face_slip(st, p: int, t: int) -> Optional[float]:
+    """How far person p's landmarks at t lie off the middle of those of the frames before and after, in face widths (the median over the jaw's ends and
+    tip, the nose's bridge and tip, the lower lip); None where one of the three frames has no face."""
+    F = getattr(st, "face", None)
+    if F is None:
+        return None
+    T = F.shape[1]
+    if not (0 < t < T - 1):
+        return None
+    a, b, c = F[p, t - 1, :, :2], F[p, t, :, :2], F[p, t + 1, :, :2]
+    if not (np.isfinite(a).all() and np.isfinite(b).all() and np.isfinite(c).all()):
+        return None
+    wf = float(np.hypot(*(b[16] - b[0])))
+    if wf < 1.0:
+        return None
+    i = list(_SLIP_PTS)
+    d = b[i] - 0.5 * (a[i] + c[i])
+    return float(np.median(np.hypot(d[:, 0], d[:, 1]))) / wf
+
+
+def late(rf, tracker):
+    """What a prepared frame takes from the tracks alone, set again on a frame read from a saved analysis (prepcache): a frame saved by an earlier
+    version gets what prepare() gives it now (Job.slip)."""
+    st = getattr(tracker, "store", None)
+    if rf is None or st is None:
+        return rf
+    for job in rf.jobs:
+        try:
+            job.slip = _face_slip(st, job.p, rf.t) if job.face is not None else None
+        except Exception:
+            job.slip = None
+    return rf
+
+
+def _pebble_share(lm: Optional[np.ndarray], v: Optional[dict] = None, turn: Optional[float] = None, slip: Optional[float] = None) -> float:
     """0..1: how far the chin's stages work the pebbled way on this face: the person's 자갈턱 넓게 (or CHIN_PEBBLE), none of it on a face turned away
-    (CHIN_PEBBLE_YAW)."""
+    (CHIN_PEBBLE_YAW) or on landmarks that slid on this frame (CHIN_PEBBLE_SLIP, slip: _face_slip)."""
     g = float(np.clip(max(float(CHIN_PEBBLE), float((v or {}).get("chin_pebble", 0.0) or 0.0)), 0.0, 1.0))
     if g <= 1e-4 or lm is None:
         return 0.0
@@ -6268,6 +6392,10 @@ def _pebble_share(lm: Optional[np.ndarray], v: Optional[dict] = None, turn: Opti
         lo, hi = float(CHIN_PEBBLE_YAW[0]), float(CHIN_PEBBLE_YAW[1])
         tu = face_turn(lm) if turn is None else float(turn)
         g *= float(1.0 - np.clip((tu - lo) / max(hi - lo, 1e-3), 0.0, 1.0))
+    if CHIN_PEBBLE_SLIP is not None and slip is not None:
+        lo, hi = float(CHIN_PEBBLE_SLIP[0]), float(CHIN_PEBBLE_SLIP[1])
+        x = float(np.clip((float(slip) - lo) / max(hi - lo, 1e-3), 0.0, 1.0))
+        g *= 1.0 - x * x * (3.0 - 2.0 * x)
     return g
 
 
@@ -6643,7 +6771,7 @@ FS_FOREHEAD = True
 FOLD_TRUST = 1.0       # the stages made for close-ups that lift a wide area (broad lift, levelling) need the nose's landmarks to lie as a nose's do (_nose_plausible); where they do not (a head
                        # rolled on its side, a turned or covered face, 2611 IWALY c025 f89 / 01:36:10, user: "마스크 경계가 너무 잘 보여, 주변에 어두워진 라인") the band they work in is not where the
                        # crease is, and they lifted a crescent of the cheek by 10 %. This share of them is kept there (0 = off for such a face; the thin valley fill stays)
-FOLD_TOTAL_CAP = (0.045, 0.03)   # most the nasolabial / mouth-line stages together may lift / darken the luma of one picture (display luma): the user's references change a crease by +2.4..5 % and its
+FOLD_TOTAL_CAP = (0.045, 0.03)  # (11/29: 0.08 was tried for the 1129 2nd feedback; the user's own work lifts the crease's line, not the band: FOLD_HEAL_BIG does that)   # most the nasolabial / mouth-line stages together may lift / darken the luma of one picture (display luma): the user's references change a crease by +2.4..5 % and its
                                 # rim by -1.7..2.8 %, never by 10 %. Soft (c tanh(d / c)), so a plateau has no edge. None = off
 
 
@@ -7261,6 +7389,19 @@ def frown_zone(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Opti
 # widths above the brows, the brows themselves and the hairline kept out by the skin mask. The line's scale FOREHEAD_SIG of the face width.
 FOREHEAD_ZONE = (0.03, 0.55)
 FOREHEAD_SIG = 0.016
+# (11/29, c022 f24: a blot on the forehead above the outer end of the brow was outside the zone, which ran only above the brows' own landmarks) the
+# zone reaches FOREHEAD_ZONE_WIDE of the face width past the outer ends of the brows, along the brows' line (the skin mask still keeps the hair out).
+# 0 = as before.
+FOREHEAD_ZONE_WIDE = 0.10
+# (11/29, the user on c002 f116 and c022 f24, "뾰루지 안 지워져 있어": the marks of old pimples on 률's forehead, brown blots a few per cent darker
+# than the skin, 0.03 to 0.06 of the face wide: too shallow and too wide for the spot finder, and the darkest of them given back as a mole by the
+# last pass) for a person with 이마 톤 경계 (forehead_tone), the forehead's blots are filled: the skin closed with a disc FOREHEAD_BLOT[0] of the face
+# width (what is narrower and darker fills), only where that is no more than [1]..[2] of the brightness (the shade between patches of sun is far
+# more and stays), away from the mask's border ([3]..[4] of the disc: the hairline's ramp), softly capped at [5]; at the value's strength. A blot's
+# colour (brown, the old pimple's) goes to the skin's round it as far as its brightness is filled. In the
+# same zone the last pass gives no mole back for such a person. None = off.
+FOREHEAD_BLOT = (0.10, 0.08, 0.12, 0.03, 0.10, 0.06)
+FOREHEAD_BLOT_FULL = 0.01         # (11/29) the blot fill and the forehead without moles given back are whole from 이마 톤 경계 1 on (the tone step itself goes with the value): a version with almost no tone matching keeps the forehead clean
 # The forehead's lines are soft (a few % deep, as wide as 1 to 3 % of the face) and the thin-crease filler hardly takes them. Their filling: the skin
 # levelled along the face's up only (a blur along up, FOREHEAD_ALONG of the face width, across it FOREHEAD_ACROSS; normalised by the mask so the brows and
 # the hair do not run in), the difference to it taken out at the slider's strength, softly capped at FOREHEAD_CAP of white. Broad shading (a gradient
@@ -7328,6 +7469,14 @@ def _forehead_close(Y: np.ndarray, m: np.ndarray, lm, scale: float, wf: float, k
 # colour; the texture finer than the fine scale stays). A smooth shading is as steep at both scales and stays. At the forehead slider's strength
 # times FOREHEAD_STEP[4] (the person's 이마 톤 경계, forehead_tone, since 11/28 evening). None = off.
 FOREHEAD_STEP = (0.012, 0.07, 1.7, 3.0, 0.8)
+# (11/29, the user on the d18 tone files: "이마 보정 경계면이 보이고 이전 버전에서는 안 보였던 점이 보여", c018 f17, c022 f1) the softening worked on the
+# forehead's own borders and on a patch of sun: the tone at the wide scale is measured on the mask only, so at the hairline (the skin's ramp up out
+# of the hair) and above the brows it is one-sided, and the hairline came out lifted by 7 levels in a band right under it, the forehead above the
+# brows taken down by 3, both ending where the mask ends; the rim of a patch of sun (a step of 20 to 40 levels) was taken down round it, with a dark
+# dot where the rim turned. Now the softening keeps FOREHEAD_STEP_EDGE[0]..[1] of the wide scale away from the mask's border (none within [0], all
+# from [1]), and leaves a step higher than FOREHEAD_STEP_HIGH[0]..[1] of the brightness alone (a foundation's line is a few per cent). None = off.
+FOREHEAD_STEP_EDGE = (0.6, 1.5)
+FOREHEAD_STEP_HIGH = (0.05, 0.09)
 
 
 def _tone_step_soften(P: np.ndarray, w: np.ndarray, sel: np.ndarray, s1: float, s2: float) -> np.ndarray:
@@ -7345,9 +7494,550 @@ def _forehead_step_sel(Y: np.ndarray, w: np.ndarray, wf: float) -> np.ndarray:
     g1 = np.hypot(cv2.Sobel(t1, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(t1, cv2.CV_32F, 0, 1, ksize=3)) / 8.0
     g2 = np.hypot(cv2.Sobel(t2, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(t2, cv2.CV_32F, 0, 1, ksize=3)) / 8.0
     # the edge's contrast over the fine scale: at least ~1 % of white across s1
-    sel = _ss(FOREHEAD_STEP[2], FOREHEAD_STEP[3], g1 / np.maximum(g2, 1e-5)) * _ss(0.006, 0.02, g1 * 2.0 * s1)
+    con = g1 * 2.0 * s1
+    sel = _ss(FOREHEAD_STEP[2], FOREHEAD_STEP[3], g1 / np.maximum(g2, 1e-5)) * _ss(0.006, 0.02, con)
+    if FOREHEAD_STEP_HIGH is not None:
+        # (FOREHEAD_STEP_HIGH) a step this high, of the brightness there, is light and shade (a patch of sun), not a foundation's line
+        rel = con / np.maximum(cv2.GaussianBlur(Y, (0, 0), s2), 0.02)
+        hi = cv2.dilate(_ss(float(FOREHEAD_STEP_HIGH[0]), float(FOREHEAD_STEP_HIGH[1]), rel), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(s2) + 1,) * 2))
+        sel = sel * (1.0 - hi)
     sel = cv2.dilate(sel, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(s1) + 1,) * 2))
-    return cv2.GaussianBlur(sel, (0, 0), s1)
+    sel = cv2.GaussianBlur(sel, (0, 0), s1)
+    if FOREHEAD_STEP_EDGE is not None:
+        # (FOREHEAD_STEP_EDGE) away from the mask's border, where the wide tone is one-sided
+        dist = cv2.distanceTransform((w > 0.5).astype(np.uint8), cv2.DIST_L2, 3)
+        sel = sel * _ss(float(FOREHEAD_STEP_EDGE[0]) * s2, float(FOREHEAD_STEP_EDGE[1]) * s2, dist)
+    return sel
+
+
+def _forehead_blot(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=None):
+    """Y with the blots inside the mask m filled (see FOREHEAD_BLOT). planes: (Cb, Cr, cs) the colour planes and their scale to Y: then (Y, Cb, Cr)
+    are returned, the blots' colour taken to the skin's round them."""
+    D_, lo_, hi_, e0_, e1_, cap = (float(x_) for x_ in FOREHEAD_BLOT)
+    kd = max(3, int(round(D_ * wf)) | 1)
+    r = _roi(m, kd + 8)
+    same = (lambda: Y) if planes is None else (lambda: (Y, planes[0], planes[1]))
+    if r is None or k <= 1e-4:
+        return same()
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    inn = (mc > 0.2).astype(np.uint8)
+    if inn.sum() < 20:
+        return same()
+    top = max(1e-6, float(yc.max()))
+    # outside the mask the skin's own level (the hair, the brows do not reach into the closing)
+    fillv = cv2.inpaint(np.clip(yc * 255.0 / top, 0, 255).astype(np.uint8), (1 - inn), 3, cv2.INPAINT_TELEA).astype(np.float32) * top / 255.0
+    sm = max(0.6, 0.004 * wf)
+    ys = cv2.GaussianBlur(np.where(inn > 0, yc, fillv), (0, 0), sm)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd))
+    cl = cv2.morphologyEx(ys, cv2.MORPH_CLOSE, se)
+    f = np.maximum(cl - ys, 0.0)
+    f = f * (1.0 - _ss(lo_, hi_, cv2.dilate(f / np.maximum(cl, 0.02), se)))
+    f = f * _ss(e0_ * kd, e1_ * kd, cv2.distanceTransform(inn, cv2.DIST_L2, 3))
+    f = cv2.GaussianBlur(f, (0, 0), max(0.8, sm))
+    f = cap * np.tanh(f / cap)
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + float(k) * mc * f
+    if planes is None:
+        return out
+    Cb, Cr, cs = planes
+    wq = np.clip(f / 0.015, 0.0, 1.0) * float(k) * mc
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hc, wc = c1 - c0, d1 - d0
+    if hc < 4 or wc < 4 or float(wq.max()) < 1e-3:
+        return out, Cb, Cr
+    wqc = cv2.resize(wq, (wc, hc), interpolation=cv2.INTER_LINEAR)
+    wsk = cv2.resize(inn.astype(np.float32), (wc, hc), interpolation=cv2.INTER_AREA) * (1.0 - wqc)      # the skin round the blots
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        ref = _gm(pc, wsk, max(1.5, 0.5 * kd * cs))
+        Pq[c0:c1, d0:d1] = pc + wqc * (ref - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
+
+
+FOREHEAD_EVEN = (0.02, 0.06, 0.7, 0.7, 0.02, 0.12)      # (11/29; the v8 renders' (0.010, 0.08, 0.75, 0.7, 0.02, 0.20) left the forehead flat, its shading gone: c018) (s_mid, s_large, k_y, k_c, edge, cap): the forehead's blotches evened (None = off). The user's own work on our 1129
+                          # renders (c002, c018, c020, c022, 률) and the client's PDF (1129 2nd: "이마 화상자국 / 뾰루지 / 주름 추가클린, 이마 화장라인(조금 갈색인
+                          # 부분) 클린"): what lies between the scale s_mid and s_large (of the face's width) inside the forehead's skin is taken out, in the luma
+                          # (k_y) and the colour (k_c): the burn's mark, the brownish band of the foundation under the hairline, the blotches of light, the lines;
+                          # the grain below s_mid and the head's own shading above s_large stay. Both means are weighted by the skin (no hair, no brow in them);
+                          # it fades in from the mask's edge over edge (of the face's width) and is held to cap (luma 0..1) either way.
+
+
+FOREHEAD_HAIRLINE = (0.05, 0.08, 0.55, 0.75, 0.8, 0.25)   # (11/29, 1129 2nd PDF c002, c018, c020: "이마 화장라인(조금 갈색인 부분) 클린": the strip of skin right under the
+                          # hairline lay outside the forehead's skin mask (brownish, the colour model doubts it) and kept its brown) (reach, sig, lo, hi, k): within
+                          # reach (of the face width) of the forehead's skin, in the forehead's zone, where the picture is skin-like (its luma from lo to hi of the
+                          # forehead's own level round it, sig of the face width; the hair is far darker) the strip's colour is taken to the forehead's (k) and its
+                          # luma lifted by ky of the way to that level (a strip lifted all the way showed as a light rim under the hair); lighter only. None = off.
+
+
+def _forehead_hairline(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, fz: np.ndarray, m: np.ndarray, wf: float, k: float, cs: float):
+    """(Y, Cb, Cr) with the strip of skin under the hairline taken to the forehead's level and colour (see FOREHEAD_HAIRLINE)"""
+    reach, sig, lo, hi, kk, ky = (float(x_) for x_ in FOREHEAD_HAIRLINE)
+    k = float(k) * kk
+    r = _roi(fz, int(3 * sig * wf) + 8)
+    if r is None or k <= 1e-4:
+        return Y, Cb, Cr
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    zc = np.clip(fz[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    core = (mc > 0.5).astype(np.uint8)
+    if core.sum() < 50:
+        return Y, Cb, Cr
+    s_ = max(2.0, sig * wf)
+    ref = _gm(yc, core.astype(np.float32), s_)
+    dist = cv2.distanceTransform(1 - core, cv2.DIST_L2, 3)
+    w = zc * (1.0 - _ss(0.25, 0.65, mc)) * (1.0 - _ss(0.4 * reach * wf, reach * wf, dist)) * _ss(lo, hi, yc / np.maximum(ref, 1e-3))
+    w = cv2.GaussianBlur(w, (0, 0), max(0.8, 0.004 * wf)) * k
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + ky * w * np.maximum(ref - yc, 0.0)
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hc, wc = c1 - c0, d1 - d0
+    if hc < 4 or wc < 4:
+        return out, Cb, Cr
+    wq = cv2.resize(w, (wc, hc), interpolation=cv2.INTER_LINEAR)
+    cq = (cv2.resize(core.astype(np.float32), (wc, hc), interpolation=cv2.INTER_AREA) > 0.5).astype(np.float32)
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        rc = _gm(pc, cq, max(1.5, s_ * cs))
+        Pq[c0:c1, d0:d1] = pc + wq * (rc - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
+
+
+FOREHEAD_EVEN_WIDE = (0.45, 0.70, 0.035, 0.07)   # (11/29, the user's own work on c020 f34: the sunlit patch of 률's forehead with its lines lay outside the
+                          # forehead's skin mask (the colour model doubts the near-white skin, the hair's hold took the lines for strands) and kept its lines and
+                          # blotches) (lo, hi, c0, c1): the evening's mask is the forehead's zone without the features (eyes, brows), without the hair's hold
+                          # only where the picture is as dark as hair (luma under lo .. hi of the forehead's own level), and where the colour is the
+                          # forehead's (a chroma distance from c0 to c1 fades it out: the sky, a cloth beside the temple). None = the forehead's skin mask.
+
+
+FOREHEAD_THIN = None   # (0.03, 0.25, 0.40, 0.9) was in the v8 renders: farther from the user's own work on every forehead, no cleaner. (11/29, the user's own work on c020 f34: the thin lines across the sunlit patch, the shadows of strands of hair, all
+                                          # painted out) (width, lo, hi, k): inside FOREHEAD_EVEN, dark lines narrower than width (of the face) filled at k, up to a relative
+                                          # depth of lo .. hi. None = off.
+FOREHEAD_EVEN_LINES = True      # the forehead's lines (이마주름) are levelled in that wider mask too (c020 f34: the lines across the sunlit patch stayed)
+FOREHEAD_WHITE = None   # (0.005, 0.5, 0.05, 0.06, 0.02) took c018 f4's dot but not f5's (weaker, nearer the hairline): it would blink; lower thresholds took hairline patches on c022 and c002. Off until it holds over the frames. (11/29, PDF c018 f4 "이마 뾰루지": a whitehead's white top on 률's forehead by the hairline, 0.18 of white over the
+                          # skin round it, stayed: the blemish fill takes dark and red spots, the whitehead fill (FINAL_WHITE) is off and took it for hair among the
+                          # strands round it) (sigma, round, strength, rise, size): for a person with 이마 톤 경계, in the forehead's evening mask, a light dot that
+                          # is round (both curvatures of the luma at sigma of the face width bend down, the weaker at least `round` of the stronger: a strand
+                          # bends one way only), strong (the weaker curvature x sigma^2 over the local level, from 0.8 x to 1 x `strength`), `rise` of white above
+                          # the skin round it, no wider than `size` of the face, alone (no other such dot within 0.06 of the face: the sun's dapples), on skin
+                          # as light as the forehead's and 0.03 of the face inside the mask (not the hairline's light patches, a strand, the sky) is filled from
+                          # the skin round it, luma and colour. None = off.
+
+
+def _forehead_whites(Y, Cb, Cr, m, wf: float, k: float, cs: float):
+    """(Y, Cb, Cr) with the round light dots (whiteheads' tops) inside the mask m filled from the skin round them (see FOREHEAD_WHITE)"""
+    sig, rnd, stg, rise, size = (float(x_) for x_ in FOREHEAD_WHITE)
+    r = _roi(m, int(0.05 * wf) + 8)
+    if r is None or k <= 1e-4:
+        return Y, Cb, Cr
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    s = max(0.8, sig * wf)
+    g = cv2.GaussianBlur(yc, (0, 0), s)
+    gxx = cv2.Sobel(g, cv2.CV_32F, 2, 0, ksize=3) / 4.0
+    gyy = cv2.Sobel(g, cv2.CV_32F, 0, 2, ksize=3) / 4.0
+    gxy = cv2.Sobel(g, cv2.CV_32F, 1, 1, ksize=3) / 4.0
+    tr = 0.5 * (gxx + gyy)
+    dt = np.sqrt((0.5 * (gxx - gyy)) ** 2 + gxy ** 2)
+    l1, l2 = tr - dt, tr + dt                                     # l1 <= l2: a light dot has both below 0
+    base = cv2.GaussianBlur(yc, (0, 0), max(4.0, 0.015 * wf)) + 0.02
+    strength = np.maximum(-l2, 0.0) * s * s / base
+    roundness = np.where(l1 < -1e-9, l2 / np.minimum(l1, -1e-9), 0.0)
+    f = _ss(0.8 * stg, stg, strength) * _ss(0.8 * rnd, rnd, roundness) * (mc > 0.5)
+    b = (f > 0.3).astype(np.uint8)
+    if not b.any():
+        return Y, Cb, Cr
+    n_, lab_, st_, cen_ = cv2.connectedComponentsWithStats(b, connectivity=8)
+    dmax = max(3.0, size * wf)
+    rr = max(3, int(round(0.6 * dmax)))
+    keep = np.zeros(n_, np.float32)
+    lvl = float(np.median(yc[mc > 0.5])) if (mc > 0.5).sum() > 50 else float(np.median(yc))
+    near_ = 0.06 * wf
+    # well inside the forehead (c022 f20 / f24: light patches at the hairline, c018 f10 a sunlit strand, c020 f60 a speck of sky: all at the mask's edge)
+    din_ = cv2.distanceTransform((mc > 0.5).astype(np.uint8), cv2.DIST_L2, 3)
+    for i in range(1, n_):
+        bx, by, bw, bh, ar = (int(x_) for x_ in st_[i])
+        if max(bw, bh) > dmax:
+            continue
+        # alone (c020 f34: the sun's dapples through the hair, a cluster of light dots, left rings where they were filled)
+        if n_ > 2:
+            dn_ = np.hypot(cen_[1:, 0] - cen_[i][0], cen_[1:, 1] - cen_[i][1])
+            if int((dn_ < near_).sum()) > 1:
+                continue
+        cx_, cy_ = int(round(cen_[i][0])), int(round(cen_[i][1]))
+        if float(din_[lab_ == i].min()) < 0.03 * wf:
+            continue
+        q0, q1, p0, p1 = max(0, cy_ - 2 * rr), min(yc.shape[0], cy_ + 2 * rr + 1), max(0, cx_ - 2 * rr), min(yc.shape[1], cx_ + 2 * rr + 1)
+        win = yc[q0:q1, p0:p1]
+        yy_, xx_ = np.mgrid[q0:q1, p0:p1]
+        dd_ = np.hypot(yy_ - cy_, xx_ - cx_)
+        ring_ = (dd_ > rr) & (dd_ <= 2 * rr) & (mc[q0:q1, p0:p1] > 0.5)
+        if ring_.sum() < 8:
+            continue
+        # on skin: the skin round it as light as the forehead's (a light speck in the hair at the mask's edge is no whitehead)
+        if float(np.median(win[ring_])) < 0.7 * lvl:
+            continue
+        top_ = float(yc[lab_ == i].max())
+        keep[i] = float(f[lab_ == i].max()) * float(_ss(0.7 * rise, rise, top_ - float(np.median(win[ring_]))))
+    if not (keep > 1e-3).any():
+        return Y, Cb, Cr
+    # the dot with its soft rim (the core alone left a light ring)
+    kd_ = max(3, int(round(0.014 * wf)) | 1)
+    w = cv2.dilate(keep[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd_, kd_)))
+    w = np.clip(cv2.GaussianBlur(w, (0, 0), max(0.6, 0.003 * wf)) * 1.3, 0, 1) * float(k) * mc
+    fill = _fill_from(yc, (w > 0.02).astype(np.float32), wf)
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + w * (np.minimum(fill, yc) - yc)
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    c1, d1 = min(c1, Cb.shape[0]), min(d1, Cb.shape[1])
+    if c1 - c0 < 4 or d1 - d0 < 4:
+        return out, Cb, Cr
+    wc = cv2.resize(w, (d1 - d0, c1 - c0), interpolation=cv2.INTER_LINEAR)
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        ref = _gm(pc, 1.0 - np.clip(wc * 3, 0, 1), max(1.0, 0.01 * wf * cs))
+        Pq[c0:c1, d0:d1] = pc + wc * (ref - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
+
+
+
+def _forehead_even_mask(Y, Cb, Cr, fz, m, hold, lm, wf: float, cs: float):
+    """The mask FOREHEAD_EVEN works in (see FOREHEAD_EVEN_WIDE): Y's resolution."""
+    lo, hi, c0, c1 = (float(x_) for x_ in FOREHEAD_EVEN_WIDE)
+    r = _roi(fz, int(0.1 * wf) + 8)
+    if r is None:
+        return m
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    zc = np.clip(fz[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    core = (np.clip(m[y0:y1, x0:x1], 0, 1) > 0.5).astype(np.float32)
+    if core.sum() < 50:
+        return m
+    level = _gm(yc, core, max(3.0, 0.12 * wf))
+    dark = 1.0 - _ss(lo, hi, yc / np.maximum(level, 1e-3))                 # as dark as hair
+    hd = np.clip(hold[y0:y1, x0:x1], 0, 1) if hold is not None else 0.0
+    fe = feature_exclusion(np.asarray(lm, np.float32)[:, :2], Y.shape)[y0:y1, x0:x1] if lm is not None else 0.0
+    # the forehead's colour (Cb, Cr at Y's resolution, the core's mean)
+    c0_, c1_, d0_, d1_ = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hcq, wcq = y1 - y0, x1 - x0
+    cb = cv2.resize(Cb[c0_:c1_, d0_:d1_].astype(np.float32), (wcq, hcq), interpolation=cv2.INTER_LINEAR)
+    cr = cv2.resize(Cr[c0_:c1_, d0_:d1_].astype(np.float32), (wcq, hcq), interpolation=cv2.INTER_LINEAR)
+    sel = core > 0.5
+    dist = np.hypot(cb - float(np.median(cb[sel])), cr - float(np.median(cr[sel])))
+    col = 1.0 - _ss(c0, c1, dist)
+    mw = zc * (1.0 - np.clip(fe, 0, 1)) * (1.0 - hd * dark) * (1.0 - dark * 0.9) * col
+    mw = cv2.GaussianBlur(mw.astype(np.float32), (0, 0), max(0.8, 0.004 * wf))
+    out = np.clip(m, 0, 1).astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], mw)
+    return out
+
+
+HAIR_SCALP = (0.95, 0.10, 0.25, 1.1, 0.10, 0.15, 0.9)   # (11/29, the user's own work on c084 f19..f34: a bare patch of scalp in the parting of dark hair, 0.7 of the face
+                          # above the brows, painted to the hair) (잡티 from, D, dark, up, side, rel, k): for a person at 잡티 [0] and over, in the head above the
+                          # brows (up to `up` of the face width, `side` past the face's sides), a light patch narrower than D (of the face) in hair (the hair round
+                          # it under `dark` of the face's skin level) that stands out of it by more than `rel` of that level is taken to the hair round it (k),
+                          # luma and colour, when it passes HAIR_SCALP_PATCH. None = off. (The first try, 11/29 night, took the bangs' shine, the background
+                          # between strands and the forehead between the bangs: HAIR_SCALP_PATCH tells them apart.)
+HAIR_SCALP_PATCH = (2.2, 0.00015, 0.46, 0.04, 0.96, 0.3, 0.12, -0.055, -0.025)   # (longest, least, brightest, bluest, ring, above, off_skin, greyest, warmest): a
+                          # patch is scalp when it is round (its long axis under [0] of its short one: shine runs along a strand), at least [1] of the face width
+                          # squared (specks), its brightest under [2] of the skin's level (skin between the strands is lighter), no bluer than the face's skin by [3]
+                          # in Cb (the sky, blue light on hair), hair all round it ([4] of a ring round it as dark as hair, from [4] - 0.04), [5] of the face width
+                          # above the brows, [6] off the face's skin, and its Cr below the face's skin's by [8] .. [7] (the scalp seen through dark hair is greyer
+                          # than the face; the skin between strands is as warm as the face, a cyan sheen far cooler). Each is a soft gate: a patch passing a gate
+                          # narrowly is filled less, so a patch coming and going over frames fades. Nor is it cooler than the hair round it (Cr). (c084's patch
+                          # is dim on f27 and f30..f34 and its core small:
+                          # [1] went down from 0.001 to 0.00015, and [2], [3], [7], [8] keep out what that let in on the dumped frames: a cyan sliver in 률's
+                          # hair c002 f113, a blue streak c084 f19, the skin between strands c084 f27.)
+
+
+def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
+    """(Y, Cb, Cr) with the bare patches of scalp in the hair above the face filled (see HAIR_SCALP, HAIR_SCALP_PATCH)"""
+    _, D, dark, up, side, rel, k = (float(x_) for x_ in HAIR_SCALP)
+    el_max, a_min, pk_max, blue_max, ring_min, above_min, near = (float(x_) for x_ in HAIR_SCALP_PATCH[:7])
+    grey_lo, grey_hi = (float(x_) for x_ in HAIR_SCALP_PATCH[7:9]) if len(HAIR_SCALP_PATCH) > 8 else (-1.0, 1.0)
+    L = np.asarray(lm, np.float32)
+    if L.shape[0] < 68 or not np.isfinite(L[[0, 16, 17, 26, 8, 27], :]).all() or skin is None:
+        return Y, Cb, Cr
+    h, w = Y.shape
+    upv = L[27] - L[8]
+    upv = upv / max(1e-6, float(np.hypot(*upv)))
+    brow = L[17:27].mean(0)
+    x0 = int(max(0, min(L[0, 0], L[16, 0]) - side * wf)); x1 = int(min(w, max(L[0, 0], L[16, 0]) + side * wf))
+    ytop = brow + upv * up * wf
+    y0 = int(max(0, min(ytop[1], brow[1]) - 0.05 * wf)); y1 = int(min(h, brow[1] - 0.02 * wf))
+    if x1 - x0 < 16 or y1 - y0 < 16:
+        return Y, Cb, Cr
+    sk = np.clip(skin, 0, 1).astype(np.float32)
+    sel = sk > 0.6
+    if sel.sum() < 200:
+        return Y, Cb, Cr
+    level = float(np.percentile(Y[sel], 60))
+    if level <= 1e-3:
+        return Y, Cb, Cr
+    cH, cW = Cb.shape
+    selc = cv2.resize(sel.astype(np.uint8), (cW, cH), interpolation=cv2.INTER_NEAREST) > 0
+    if selc.sum() < 50:
+        return Y, Cb, Cr
+    cb_skin = float(np.median(Cb[selc]))
+    cr_skin = float(np.median(Cr[selc]))
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    kd = max(3, int(round(D * wf)) | 1)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd))
+    ys = cv2.GaussianBlur(yc, (0, 0), max(0.8, 0.004 * wf))
+    op = cv2.morphologyEx(ys, cv2.MORPH_OPEN, se)                 # the hair's level without the light patches narrower than D
+    f = _ss(rel * 0.8, rel * 1.2, (ys - op) / level) * (1.0 - _ss(dark * 0.8, dark, op / level))
+    dist = cv2.distanceTransform((sk[y0:y1, x0:x1] < 0.5).astype(np.uint8), cv2.DIST_L2, 3)
+    f = f * _ss(near * 0.7 * wf, near * wf, dist)
+    b = (f > 0.3).astype(np.uint8)
+    if not b.any():
+        return Y, Cb, Cr
+    n_, lab_, st_, cen_ = cv2.connectedComponentsWithStats(b, connectivity=8)
+    rr = max(3, int(0.05 * wf))
+    darkmap = (ys < 0.3 * level).astype(np.float32)
+    gate = np.zeros(n_, np.float32)
+    for i in range(1, n_):
+        bx, by, bw, bh, ar = (int(x_) for x_ in st_[i])
+        if max(bw, bh) > 1.2 * kd or ar < 6:
+            continue
+        m_ = lab_ == i
+        yy, xx = np.nonzero(m_[by:by + bh, bx:bx + bw])
+        yy, xx = yy + by, xx + bx
+        cov = np.cov(np.vstack([xx, yy]).astype(np.float64)) if len(xx) > 2 else np.eye(2)
+        ev = np.sort(np.linalg.eigvalsh(cov))
+        el = float(np.sqrt(ev[1] / max(ev[0], 1e-6)))
+        pk = float(yc[m_].max()) / level
+        above = (float(brow[1]) - (y0 + float(yy.mean()))) / wf
+        g = (1.0 - _ss(el_max, el_max * 1.25, el)) * _ss(a_min * 0.6, a_min, ar / wf ** 2) * (1.0 - _ss(pk_max, pk_max * 1.12, pk)) \
+            * _ss(above_min * 0.7, above_min, above)
+        if g <= 1e-3:
+            continue
+        p_ = rr + 4
+        ry0, ry1, rx0, rx1 = max(0, by - p_), min(m_.shape[0], by + bh + p_), max(0, bx - p_), min(m_.shape[1], bx + bw + p_)
+        cm_ = m_[ry0:ry1, rx0:rx1].astype(np.uint8)
+        ring = cv2.dilate(cm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rr + 1, 2 * rr + 1))) - cv2.dilate(cm_, np.ones((5, 5), np.uint8))
+        rd = float((darkmap[ry0:ry1, rx0:rx1] * ring).sum()) / max(1.0, float(ring.sum()))
+        g *= _ss(ring_min - 0.04, ring_min, rd)
+        if g <= 1e-3:
+            continue
+        # its colour: no bluer than the face's skin by blue_max
+        c0_, c1_ = int((y0 + by) * cs), int(np.ceil((y0 + by + bh) * cs))
+        d0_, d1_ = int((x0 + bx) * cs), int(np.ceil((x0 + bx + bw) * cs))
+        mc_ = cv2.resize(m_[by:by + bh, bx:bx + bw].astype(np.uint8), (max(1, d1_ - d0_), max(1, c1_ - c0_)), interpolation=cv2.INTER_NEAREST) > 0
+        pcb = Cb[c0_:c1_, d0_:d1_]
+        if pcb.shape != mc_.shape or not mc_.any():
+            continue
+        g *= 1.0 - _ss(blue_max, blue_max * 1.25, float(pcb[mc_].mean()) - cb_skin)
+        pcr = Cr[c0_:c1_, d0_:d1_]
+        if pcr.shape == mc_.shape:
+            dcr_ = float(pcr[mc_].mean()) - cr_skin
+            g *= _ss(grey_lo - 0.008, grey_lo, dcr_) * (1.0 - _ss(grey_hi, grey_hi + 0.008, dcr_))
+            # ... and no cooler than the hair round it (bare scalp is a little warmer than the hair; a sliver of sky or a cyan sheen is cooler: c002 f110)
+            q0_, q1_ = max(0, int((y0 + by - rr) * cs)), min(cH, int(np.ceil((y0 + by + bh + rr) * cs)))
+            r0_, r1_ = max(0, int((x0 + bx - rr) * cs)), min(cW, int(np.ceil((x0 + bx + bw + rr) * cs)))
+            if q1_ - q0_ >= 3 and r1_ - r0_ >= 3:
+                g *= _ss(-0.002, 0.003, float(pcr[mc_].mean()) - float(np.median(Cr[q0_:q1_, r0_:r1_])))
+        if g <= 1e-3:
+            continue
+        # (c084 f17: the forehead's skin between two strands of the bangs, the gap's top) a patch whose light runs on to the face's skin is skin
+        lt_ = (ys > 0.6 * float(yc[m_].mean())).astype(np.uint8)
+        nl_, ll_ = cv2.connectedComponents(lt_, connectivity=8)
+        ids_ = np.unique(ll_[m_ & (lt_ > 0)])
+        ids_ = ids_[ids_ > 0]
+        if ids_.size and bool((np.isin(ll_, ids_) & (sk[y0:y1, x0:x1] > 0.5)).any()):
+            continue
+        gate[i] = g
+    if not (gate > 1e-3).any():
+        return Y, Cb, Cr
+    # the patch with its soft glow (it is out of focus: its light falls off over a few hundredths of the face; the core alone left a light ring)
+    keep = cv2.dilate(gate[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(0.03 * wf)) | 1,) * 2))
+    wq = np.clip(cv2.GaussianBlur(keep, (0, 0), max(0.8, 0.008 * wf)) * 1.3, 0, 1) * float(k)
+    # the hair's own level round it (a weighted mean of the hair outside it: the opening's level is the hair's darkest and left a dark ring)
+    pm_ = cv2.dilate((keep > 1e-3).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(0.03 * wf)) | 1,) * 2)).astype(np.float32)
+    ref_y = _gm(ys, 1.0 - pm_, max(1.5, 0.5 * kd))
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + wq * (np.minimum(ref_y, yc) - yc)
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    c1, d1 = min(c1, cH), min(d1, cW)
+    hc, wc = c1 - c0, d1 - d0
+    if hc < 4 or wc < 4:
+        return out, Cb, Cr
+    # the colour taken all the way (a patch taken down in luma with a tenth of its blue left shows that blue on the dark hair)
+    wqc = np.clip(cv2.resize(wq, (wc, hc), interpolation=cv2.INTER_LINEAR) / max(float(k), 1e-3), 0, 1)
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        ref = _gm(pc, 1.0 - np.clip(wqc * 3, 0, 1), max(1.5, 0.6 * kd * cs))
+        Pq[c0:c1, d0:d1] = pc + wqc * (ref - pc)
+        res.append(Pq)
+    return out, res[0], res[1]
+
+
+def _forehead_even(Y: np.ndarray, m: np.ndarray, wf: float, k: float, planes=None):
+    """Y (and Cb, Cr when planes = (Cb, Cr, cs)) with the forehead's blotches inside the mask m evened (see FOREHEAD_EVEN)."""
+    s_mid, s_large, ky, kc, edge, cap = (float(x_) for x_ in FOREHEAD_EVEN)
+    sm, sl = max(0.6, s_mid * wf), max(2.0, s_large * wf)
+    r = _roi(m, int(3 * sl) + 4)
+    same = (lambda: Y) if planes is None else (lambda: (Y, planes[0], planes[1]))
+    if r is None or k <= 1e-4:
+        return same()
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    inn = (mc > 0.2).astype(np.uint8)
+    if inn.sum() < 50:
+        return same()
+    w = inn.astype(np.float32)
+    fade = _ss(0.0, max(1.0, edge * wf), cv2.distanceTransform(inn, cv2.DIST_L2, 3)) * mc * float(k)
+    mid = _gm(yc, w, sm)
+    big = _gm(yc, w, sl)
+    d = mid - big
+    d = cap * np.tanh(d / max(cap, 1e-6))
+    yn = yc - ky * fade * d
+    if FOREHEAD_THIN is not None:
+        # (FOREHEAD_THIN) the thin dark lines of any direction: a closing as wide as FOREHEAD_THIN[0] of the face fills what is narrower, as deep as the
+        # skin's own marks (relative depth up to lo .. hi: a hair strand is far deeper and stays)
+        D_, lo_, hi_, kt_ = (float(x_) for x_ in FOREHEAD_THIN)
+        kd_ = max(3, int(round(D_ * wf)) | 1)
+        se_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd_, kd_))
+        ys_ = cv2.GaussianBlur(yn, (0, 0), max(0.6, 0.003 * wf))
+        cl_ = cv2.morphologyEx(ys_, cv2.MORPH_CLOSE, se_)
+        f_ = np.maximum(cl_ - ys_, 0.0)
+        f_ = f_ * (1.0 - _ss(lo_, hi_, f_ / np.maximum(cl_, 0.02)))
+        f_ = cv2.GaussianBlur(f_, (0, 0), max(0.6, 0.004 * wf))
+        yn = yn + kt_ * fade * f_
+        thin_ = np.clip(f_ / 0.01, 0.0, 1.0) * kt_ * fade               # where a line was filled (its colour goes too)
+    else:
+        thin_ = None
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yn
+    if planes is None:
+        return out
+    Cb, Cr, cs = planes
+    c0, c1, d0, d1 = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+    hc, wc = c1 - c0, d1 - d0
+    if hc < 4 or wc < 4 or kc <= 1e-4:
+        return out, Cb, Cr
+    wcq = (cv2.resize(w, (wc, hc), interpolation=cv2.INTER_AREA) > 0.5).astype(np.float32)
+    fc = cv2.resize(fade, (wc, hc), interpolation=cv2.INTER_LINEAR)
+    tq = cv2.resize(thin_, (wc, hc), interpolation=cv2.INTER_LINEAR) if thin_ is not None else None
+    res = []
+    for P_ in (Cb, Cr):
+        Pq = P_.astype(np.float32, copy=True)
+        pc = Pq[c0:c1, d0:d1]
+        dc = _gm(pc, wcq, max(0.6, sm * cs)) - _gm(pc, wcq, max(2.0, sl * cs))
+        pn = pc - kc * fc * dc
+        if tq is not None:
+            pn = pn + tq * (_gm(pn, wcq * (1.0 - tq), max(1.0, 0.02 * wf * cs)) - pn)
+        Pq[c0:c1, d0:d1] = pn
+        res.append(Pq)
+    return out, res[0], res[1]
+
+
+FOREHEAD_FEATHER = 0.08   # (11/29 night, the user on c020 v8 f48, f68: "이마 보정이 페더값 있는 부드럽게 적용된게 아니라 너무 헤어라인이 경계선처럼
+                          # 보이게 보정이 되었고 마스크 라인이 보여": the forehead's stages (the tone's step, the blots, the hairline's strip, the evening, the
+                          # lines) each change the skin right up to the edge of its mask and stop there, so the hairline came out as a light rim under the
+                          # hair and the temples and the band above the brows as lines; the user's own work of 1100AM on c018 took those rims away by hand)
+                          # of the face width: all the forehead's change together fades in from the edge of where it was made (its masks, and any change
+                          # outside them) over this, smoothly. None = off.
+NECK_FEATHER = None       # (11/29 night, the user on c023 v8 f8: "턱선이 사라졌고 마스크 오류": the hand over the chin put the jaw's landmarks on the thumb,
+                          # so the jaw's hold (jaw_hold, jaw_under) lay there too, and the neck mask took in the chin's underside below the hand: the neck's
+                          # stages (the folds, the rings, the top-hat) lifted the jaw's shadow by up to 14 levels, the jaw line went, and their change stopped
+                          # at the mask's top, a line) of the face width: the neck's change fades in from the neck mask's edge over this, with NECK_TOP_HOLD and
+                          # NECK_DEEP_HOLD. None = off: on other necks (c030, c044, c024) it took 15 .. 45 % of the neck lines' change with it, so it is set for
+                          # a cut whose chin a hand covers (LNGSHOT c023: 0.08).
+NECK_TOP_HOLD = (0.08, 0.30)   # (the same note: the shadow line under the chin lay 0.03 .. 0.15 of the face inside the neck mask's top; (0.03, 0.18) left 6 of
+                          # the 14 levels, (0.08, 0.30) 3) of the face width: from the neck mask's edge on the face's side (towards the nose; not the landmarks'
+                          # jaw, which a hand can hide) the neck's change fades in from [0] to [1], as NECK_UNDER_CHIN does below a jaw line the landmarks
+                          # place well. Only with NECK_FEATHER. None = off.
+NECK_DEEP_HOLD = (0.12, 0.12, 0.20)   # (the same note) (size, lo, hi): a dark line or band as deep as the jaw's shadow under the chin (its depth under the
+                          # closing as wide as `size` of the face, over the level there, from lo to hi) keeps its depth: the neck's stages lift soft creases
+                          # (a few per cent deep), not the face's outline, a strand or a cast shadow (c023 f8: 0.3 deep, lifted by 14 levels). Only with
+                          # NECK_FEATHER. None = off.
+
+
+def _feather_change(before, after, region, wf: float, feather: float, toward=None, reach=None, deep=None):
+    """(Y, Cb, Cr): `after`'s change from `before` faded in from the edge of where it was made (region, 0..1 at Y's resolution, with any change that
+    ran outside it) over `feather` of the face width (see FOREHEAD_FEATHER, NECK_FEATHER). toward: a point (x, y) at Y's resolution (the face's
+    middle) and reach (lo, hi) of the face width: from the region's edge on that side the change fades in from lo to hi too (NECK_TOP_HOLD).
+    deep: (size, lo, hi): where `before` has a dark line that deep, the change that lifts it is held (NECK_DEEP_HOLD)."""
+    Y0, Cb0, Cr0 = before
+    Y1, Cb1, Cr1 = after
+    if feather is None or feather <= 0 or region is None:
+        return after
+    hY, wY = Y1.shape[:2]
+    hC, wC = Cb1.shape[:2]
+    dY = Y1.astype(np.float32) - Y0.astype(np.float32)
+    dC = np.abs(Cb1.astype(np.float32) - Cb0) + np.abs(Cr1.astype(np.float32) - Cr0)
+    dCy = cv2.resize(dC, (wY, hY), interpolation=cv2.INTER_LINEAR) if (hC, wC) != (hY, wY) else dC
+    ch = (np.abs(dY) + dCy) > (0.25 / 255.0)
+    if not ch.any():
+        return after
+    fw = max(2.0, float(feather) * wf)
+    inside = (np.clip(region, 0, 1) > 0.15) | ch
+    r = _roi(inside.astype(np.float32), int(fw) + 8)
+    if r is None:
+        return after
+    y0, y1, x0, x1 = r
+    ins = inside[y0:y1, x0:x1].astype(np.uint8)
+    kc = max(3, int(round(0.02 * wf)) | 1)
+    ins = cv2.morphologyEx(ins, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc)))
+    cnt, _ = cv2.findContours(ins, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    fill = np.zeros_like(ins)
+    cv2.drawContours(fill, cnt, -1, 1, -1)                      # a quiet patch inside it is inside
+    dist = cv2.distanceTransform(fill, cv2.DIST_L2, 5)
+    fade = _ss(0.0, fw, dist).astype(np.float32)
+    if toward is not None and reach is not None and fill.any():
+        # the edge facing the point: pixels of the region whose neighbour a step towards the point is outside it
+        ys_, xs_ = np.nonzero(fill)
+        u = np.array([float(toward[0]) - x0 - float(xs_.mean()), float(toward[1]) - y0 - float(ys_.mean())], np.float64)
+        nu = float(np.hypot(*u))
+        if nu > 1e-6:
+            u /= nu
+            st = max(2.0, 0.01 * wf)
+            Mt = np.float32([[1, 0, u[0] * st], [0, 1, u[1] * st]])
+            nb = cv2.warpAffine(fill, Mt, (fill.shape[1], fill.shape[0]), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP, borderValue=0)
+            top = (fill > 0) & (nb == 0)
+            if top.any():
+                dt = cv2.distanceTransform((~top).astype(np.uint8), cv2.DIST_L2, 5)
+                fade = fade * _ss(float(reach[0]) * wf, float(reach[1]) * wf, dt).astype(np.float32)
+    fade = cv2.GaussianBlur(fade, (0, 0), max(0.8, 0.15 * fw)) * fill
+    if deep is not None:
+        sz_, lo_, hi_ = (float(x_) for x_ in deep)
+        kd_ = max(3, int(round(sz_ * wf)) | 1)
+        y0c_ = Y0[y0:y1, x0:x1].astype(np.float32)
+        ys_ = cv2.GaussianBlur(y0c_, (0, 0), max(0.6, 0.003 * wf))
+        cl_ = cv2.morphologyEx(ys_, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd_, kd_)))
+        rel_ = (cl_ - ys_) / np.maximum(cl_, 0.02)
+        dh_ = cv2.dilate(_ss(lo_, hi_, rel_).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(0.01 * wf)) | 1,) * 2))
+        dh_ = cv2.GaussianBlur(dh_, (0, 0), max(0.8, 0.006 * wf))
+        lift_ = dY[y0:y1, x0:x1] > 0                                     # only the lifting of the dark line is held
+        fade = np.where(lift_, fade * (1.0 - np.clip(dh_, 0, 1)), fade).astype(np.float32)
+    Y = Y1.astype(np.float32, copy=True)
+    Y[y0:y1, x0:x1] = Y0[y0:y1, x0:x1] + fade * dY[y0:y1, x0:x1]
+    c0, c1, d0, d1 = int(y0 * hC / hY), int(np.ceil(y1 * hC / hY)), int(x0 * wC / wY), int(np.ceil(x1 * wC / wY))
+    c1, d1 = min(c1, hC), min(d1, wC)
+    if c1 - c0 < 2 or d1 - d0 < 2:
+        return Y, Cb1, Cr1
+    fc = cv2.resize(fade, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+    res = []
+    for P0, P1 in ((Cb0, Cb1), (Cr0, Cr1)):
+        Pq = P1.astype(np.float32, copy=True)
+        Pq[c0:c1, d0:d1] = P0[c0:c1, d0:d1] + fc * (P1[c0:c1, d0:d1].astype(np.float32) - P0[c0:c1, d0:d1])
+        res.append(Pq)
+    return Y, res[0], res[1]
 
 
 def _forehead_level(Y: np.ndarray, m: np.ndarray, lm, scale: float, wf: float, k: float) -> np.ndarray:
@@ -7453,7 +8143,32 @@ LIP_FLAKES = (0.006, 0.016, 0.08)
 LIP_OPEN_MARGIN = 0.02            # (11/28 check) of the face width: an open mouth's opening is kept this far out of the lip flakes' zone (0 = LIP_FLAKES[0])
 LIP_FLAKES_TOP = (0.15, 0.02)     # (11/28 check) of white: a light spot standing out of the lip by more than [0] is no flake (the teeth): it and its rim stay; nor is a
                                   # speck lighter by [1] that runs on out of the zone (teeth, skin) (None = off)
+LIP_FLAKES_RUNOUT = (0.7, 0.05, 0.004)   # (11/29 PDF c046 f8 "입술각질": the dry patch at the lower lip's end, 85 % of it in the zone, touched the zone's eroded edge by
+                                  # the opening and was left whole, as were the flakes along the lips' rims) a speck that runs out of the zone is still a flake when
+                                  # [0] of it is inside the zone and no more than [1] of it is off the lips themselves (the outer lips less the opening grown by [2] of
+                                  # the face width): it is taken whole, over the lips (from [0] - 0.15 and to 2 x [1], in part). None = any speck that runs out is
+                                  # left (as before)
+LIP_FLAKES_GLINT = 0.35           # (11/29 night, client's PDF on c046 01:41~01:42 "오율 입술 튼 부분 클리닝", on v8 f15: the chapped bump by the lower lip's right
+                                  # end shone 0.24 of white over the lip round it, so LIP_FLAKES_TOP took it for a tooth and left it, and LIP_FLAKES[2] could have
+                                  # taken a third of it at most) of white: a light speck that lies on the lips themselves (LIP_FLAKES_RUNOUT's shares) and no wider
+                                  # than twice LIP_FLAKES[1] is a flake however light: it is taken down to the lip round it (the lip's opening, up to this much),
+                                  # from 0.6 x LIP_FLAKES_TOP[0] of white over the lip to LIP_FLAKES_TOP[0], and its paleness filled. None = such a speck is left as
+                                  # a tooth (as before)
 NECK_TONE = (0.03, 0.4, 0.03)     # 목 톤 맞춤: the most moved in the colour planes, the share of the brightness difference taken, its most (of white)
+
+
+def lip_band(lm: Optional[np.ndarray], shape, wf: float) -> Optional[np.ndarray]:
+    """0..1: the lips (the outer lips' polygon less the opening grown by LIP_FLAKES_RUNOUT[2] of the face width), not eroded (see LIP_FLAKES_RUNOUT)"""
+    if LIP_FLAKES_RUNOUT is None or lm is None or len(lm) < 68 or not np.isfinite(lm[48:68, :2]).all():
+        return None
+    L = np.asarray(lm, np.float32)[:, :2]
+    o = np.zeros(shape, np.uint8)
+    _poly(o, L[48:60])
+    i = np.zeros(shape, np.uint8)
+    _poly(i, L[60:68])
+    d = max(1, int(round(float(LIP_FLAKES_RUNOUT[2]) * wf)))
+    b = (o > 0) & (cv2.dilate(i, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1))) == 0)
+    return b.astype(np.float32)
 
 
 def lip_zone(lm: Optional[np.ndarray], shape, wf: float) -> Optional[np.ndarray]:
@@ -7477,8 +8192,8 @@ def lip_zone(lm: Optional[np.ndarray], shape, wf: float) -> Optional[np.ndarray]
     return cv2.GaussianBlur(z.astype(np.float32), (0, 0), max(0.8, 0.004 * wf))
 
 
-def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float):
-    """Y, Cr with the lips' light flakes inside zY (Y's grid) / zC (Cr's grid) taken down at k (see LIP_FLAKES)"""
+def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
+    """Y, Cr with the lips' light flakes inside zY (Y's grid) / zC (Cr's grid) taken down at k (see LIP_FLAKES); band: lip_band on Y's grid (or None)"""
     n = max(3, int(round(LIP_FLAKES[1] * wf)) | 1)
     r = _roi(zY, n + 6)
     if r is None or k <= 1e-4:
@@ -7488,27 +8203,90 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float):
     se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))
     wt0 = yc - cv2.morphologyEx(yc, cv2.MORPH_OPEN, se)
     wt = cv2.GaussianBlur(wt0, (0, 0), max(0.6, 0.002 * wf))
+    zq = np.clip(zY[y0:y1, x0:x1], 0, 1).astype(np.float32)
+    zwide = None
+    gm = None                                                           # (LIP_FLAKES_GLINT) the glints taken whole, 0..1
     if LIP_FLAKES_TOP is not None:
         # (the check of the 1128 files, c046 f5 / f8: the teeth's tips and the gaps between them by the lips' inner edge stood out of the lip by a third of
         # white and were darkened as flakes) a flake is a little lighter than the lip; what stands out far more (the teeth) is left alone, with its rim
-        big = (wt0 > float(LIP_FLAKES_TOP[0])).astype(np.uint8)
+        big = (wt0 > float(LIP_FLAKES_TOP[0])).astype(np.float32)
         if len(LIP_FLAKES_TOP) > 1:
             # ... and a light speck that runs on out of the zone (the teeth past the inner edge, the skin past the outer one: c046 f10) is no flake on the lip
             cand = (wt0 > float(LIP_FLAKES_TOP[1])).astype(np.uint8)
-            n_, lab_ = cv2.connectedComponents(cand, connectivity=8)
+            n_, lab_, st_, _cn = cv2.connectedComponentsWithStats(cand, connectivity=8)
+            if n_ > 1 and LIP_FLAKES_GLINT is not None and LIP_FLAKES_RUNOUT is not None and band is not None:
+                # (LIP_FLAKES_GLINT) a light speck on the lips themselves, however light, is a flake (a tooth runs off them): no tooth, taken whole
+                try:
+                    zg_ = zq > 0.5
+                    bg_ = band[y0:y1, x0:x1] > 0.5
+                    tg_ = np.maximum(st_[:, 4], 1).astype(np.float32)
+                    ig_ = np.bincount(lab_[(cand > 0) & zg_], minlength=n_).astype(np.float32)
+                    og_ = np.bincount(lab_[(cand > 0) & ~bg_], minlength=n_).astype(np.float32)
+                    pg_ = np.zeros(n_, np.float32)
+                    np.maximum.at(pg_, lab_[cand > 0], wt0[cand > 0])
+                    t0_ = float(LIP_FLAKES_TOP[0])
+                    r0g_, r1g_ = float(LIP_FLAKES_RUNOUT[0]), float(LIP_FLAKES_RUNOUT[1])
+                    on_ = (_ss(r0g_ - 0.15, r0g_, ig_ / tg_) * (1.0 - _ss(r1g_, 2.0 * r1g_, og_ / tg_)) * _ss(0.6 * t0_, t0_, pg_)).astype(np.float32)
+                    on_ = on_ * (tg_ <= float(2 * n) ** 2)
+                    on_[0] = 0.0
+                    if (on_ > 1e-3).any():
+                        big = big * (1.0 - on_[lab_])
+                        kg_ = max(3, int(round(0.004 * wf)) | 1)
+                        gm = cv2.dilate(on_[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg_, kg_)))
+                        gm = np.clip(cv2.GaussianBlur(gm * bg_.astype(np.float32), (0, 0), max(0.6, 0.002 * wf)), 0, 1)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    gm = None
             if n_ > 1:
-                out_ = (cand > 0) & (zY[y0:y1, x0:x1] <= 0.5)
+                zin_ = zq > 0.5
+                out_ = (cand > 0) & ~zin_
                 hit_ = np.unique(lab_[out_])
                 hit_ = hit_[hit_ > 0]
                 if hit_.size:
-                    big = np.maximum(big, np.isin(lab_, hit_).astype(np.uint8))
+                    left_ = np.zeros(n_, np.float32)
+                    left_[hit_] = 1.0                                       # the share of each speck left alone
+                    if LIP_FLAKES_RUNOUT is not None and band is not None:
+                        # (LIP_FLAKES_RUNOUT) ... unless it is mostly inside and stays on the lips: then it is taken whole, over the lips. Soft: a speck
+                        # passing narrowly is taken in part, so one coming and going over the frames fades in and out
+                        bq_ = band[y0:y1, x0:x1] > 0.5
+                        tot_ = np.maximum(st_[:, 4], 1).astype(np.float32)
+                        ins_ = np.bincount(lab_[(cand > 0) & zin_], minlength=n_).astype(np.float32)
+                        offl_ = np.bincount(lab_[(cand > 0) & ~bq_], minlength=n_).astype(np.float32)
+                        r0_, r1_ = float(LIP_FLAKES_RUNOUT[0]), float(LIP_FLAKES_RUNOUT[1])
+                        kv_ = _ss(r0_ - 0.15, r0_, ins_ / tot_) * (1.0 - _ss(r1_, 2.0 * r1_, offl_ / tot_)) * left_
+                        if (kv_ > 1e-3).any():
+                            kw_ = max(3, int(round(0.004 * wf)) | 1)
+                            ext_ = cv2.dilate(kv_[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kw_, kw_)))
+                            ext_ = cv2.GaussianBlur(ext_ * bq_.astype(np.float32), (0, 0), max(0.6, 0.002 * wf))
+                            zwide = np.maximum(zq, ext_)
+                            left_ = left_ * (1.0 - kv_)
+                    # a speck left whole goes with the teeth (it and its rim stay); one taken in part keeps that part of its own darkening
+                    part_ = np.where((left_ > 1e-3) & (left_ < 1.0 - 1e-3), left_, 0.0).astype(np.float32)
+                    big = np.maximum(big, (left_ >= 1.0 - 1e-3).astype(np.float32)[lab_])
+                    if (part_ > 0).any():
+                        kp_ = max(3, int(round(0.008 * wf)) | 1)
+                        pm_ = cv2.dilate(part_[lab_], cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kp_, kp_)))
+                        wt = wt * (1.0 - np.clip(cv2.GaussianBlur(pm_, (0, 0), max(0.6, 0.002 * wf)), 0, 1))
         if big.any():
             kb = max(3, int(round(0.008 * wf)) | 1)
             big = cv2.dilate(big, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb, kb)))
-            wt = wt * (1.0 - np.clip(cv2.GaussianBlur(big.astype(np.float32), (0, 0), max(0.6, 0.002 * wf)) * 1.5, 0, 1))
+            wt = wt * (1.0 - np.clip(cv2.GaussianBlur(big, (0, 0), max(0.6, 0.002 * wf)) * 1.5, 0, 1))
     cap = float(LIP_FLAKES[2])
+    if gm is not None:
+        zwide = np.maximum(zq if zwide is None else zwide, gm)
+    if zwide is not None:
+        zq = zwide
+        zC = zC.astype(np.float32, copy=True)
+        c0w, c1w, d0w, d1w = int(y0 * cs), int(np.ceil(y1 * cs)), int(x0 * cs), int(np.ceil(x1 * cs))
+        c1w, d1w = min(c1w, zC.shape[0]), min(d1w, zC.shape[1])
+        if c1w - c0w >= 2 and d1w - d0w >= 2:
+            zC[c0w:c1w, d0w:d1w] = np.maximum(zC[c0w:c1w, d0w:d1w], cv2.resize(zq, (d1w - d0w, c1w - c0w), interpolation=cv2.INTER_AREA))
     Yo = Y.astype(np.float32, copy=True)
-    Yo[y0:y1, x0:x1] = yc - float(k) * np.clip(zY[y0:y1, x0:x1], 0, 1) * cap * np.tanh(wt / cap)
+    take = zq * cap * np.tanh(wt / cap)
+    if gm is not None:
+        take = take * (1.0 - gm) + gm * np.clip(wt0, 0.0, float(LIP_FLAKES_GLINT))
+    Yo[y0:y1, x0:x1] = yc - float(k) * take
     rc = _roi(zC, max(3, int(n * cs)) + 4)
     Co = Cr
     if rc is not None:
@@ -7602,6 +8380,14 @@ def forehead_zone(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> O
         up = L[27] - L[8]
         up = up / max(1e-6, float(np.hypot(*up)))
         br = L[17:27]
+        if FOREHEAD_ZONE_WIDE and FOREHEAD_ZONE_WIDE > 1e-4:
+            # (FOREHEAD_ZONE_WIDE) on past the brows' outer ends, along their line (across the face's up); the points in their order along it (a
+            # hand at the face can leave them out of order: c022 f24)
+            ax_ = np.array([-up[1], up[0]])
+            if float(np.dot(br[-1] - br[0], ax_)) < 0:
+                ax_ = -ax_
+            br = br[np.argsort(br @ ax_)]
+            br = np.vstack([br[0] - ax_ * (FOREHEAD_ZONE_WIDE * wf), br, br[-1] + ax_ * (FOREHEAD_ZONE_WIDE * wf)])
         poly = np.vstack([br + up * (FOREHEAD_ZONE[0] * wf), (br + up * (FOREHEAD_ZONE[1] * wf))[::-1]])
         poly = np.round(poly).astype(np.int32)
         sig = max(1.0, 0.03 * wf)
@@ -8262,6 +9048,12 @@ FINAL_MOLE_DEPTH = (0.09, 0.14)   # a candidate from the first, kept when its da
 FINAL_MOLE_RED = 0.012     # its median Cr over the skin round it at most this (redder: a pimple's mark, which goes)
 FINAL_MOLE_ALONE = 0.06    # of the face width: at most one other candidate this near (pits of rough skin come many together)
 FINAL_MOLE_SIZE = 0.03
+FINAL_MOLE_K = None        # (11/29) of the face width: the black top-hat's size the moles are measured with (None = FINAL_MOLE_SIZE). A mole wider than it measures
+                           # shallower than it is: c038 f9's, 0.04 of the face wide, 0.18 at 0.03 and 0.31 at 0.045, a pimple's mark of 0.025 0.20 and 0.21
+FINAL_MOLE_CAP = None      # (11/29, LNGSHOT 1100AM: the user took c038 f9's mole beside the mouth from 28 levels deep to 19 and kept it, and took pimples' marks the
+                           # mole model takes for moles, c038 f56 17 -> 7, f13 23 -> 8, off whole) a mole found on the picture as it came in is not given back whole: what
+                           # every stage together lightened it by is softly capped at about this (display luma, c tanh(d / c)), its colour given back in the share
+                           # the cap took back. None = given back whole (as before)
 FINAL_BUMP = 0.0           # 0..1: a raised spot (a small bright top with a dark side) on the face's skin is filled from the skin round it
 FINAL_BUMP_SIZE = 0.035    # of the face width: the largest bump
 FINAL_BUMP_LIGHT = (0.06, 0.08)    # relative brightness of its top over the skin round it (candidate, kept)
@@ -8333,6 +9125,108 @@ def _nostril_zone(L: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
         return None
 
 
+NOSE_SHADE = None   # (11/29 night, client's PDF on c047 01:44~01:45 "코에 음영진 부분도 살짝 피부 톤 맞게 자연스럽게 펴주세요": the side wall of the nose turned
+                    # from the sun stood darker than its bridge and the cheek beside it; the engine keeps the nose's shape (FINAL_NOSE), so nothing evened
+                    # it) (k, size, sigma, min_face): after the last pass, on the nose's bridge and side walls (_nose_wall: from below the eyes' inner
+                    # corners down to above the wings, which with the nostrils, the crease by the cheek and the shade under the tip stay as they are), the
+                    # broad shade (the light round it closed over shades narrower than `size` of the face width, less the light there, smoothed by
+                    # `sigma` of the face width) lifted by k, and its colour moved by k towards that of the lit skin round it. Shades wider than `size`
+                    # (a cap's shadow over the eyes) and the nose's fine lines stay. Only faces at least `min_face` of the picture's height wide. None = off.
+
+
+def _nose_wall(L: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
+    """0..1 (NOSE_SHADE): the nose's bridge and side walls, from a little below the top of the bridge (landmark 28) and half-way out to the eyes'
+    inner corners, down to 0.15 of the face width above the nose's base (none from 0.07 above it: the tip's underside, the wings, the nostrils
+    and the shade under the tip out), soft over 0.02 of the face width. L: (68, 2) px of shape."""
+    if L is None or len(L) < 48 or not np.isfinite(L[[27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 42]]).all():
+        return None
+    L = np.asarray(L, np.float64)
+    u = L[33] - L[27]
+    nu = float(np.hypot(*u))
+    if nu < 2:
+        return None
+    u = u / nu
+    P = np.vstack([L[28:31], L[28] + 0.5 * (L[39] - L[28]), L[28] + 0.5 * (L[42] - L[28]), L[31:36]])
+    pad = max(2, int(round(0.012 * wf)))
+    sm = max(1.0, 0.02 * wf)
+    x0, y0 = int(max(0, P[:, 0].min() - 3 * pad - 3 * sm)), int(max(0, P[:, 1].min() - 3 * pad - 3 * sm))
+    x1, y1 = int(min(shape[1], P[:, 0].max() + 3 * pad + 3 * sm)), int(min(shape[0], P[:, 1].max() + 3 * pad + 3 * sm))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return None
+    m = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillConvexPoly(m, cv2.convexHull(np.round(P - [x0, y0]).astype(np.int32)), 255)
+    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1)))
+    m = cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), sm)      # soft: no edge to the lift
+    yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float64)
+    tb = (xx - L[33, 0]) * u[0] + (yy - L[33, 1]) * u[1]                # along the nose, from its base (+ below)
+    tt = (xx - L[28, 0]) * u[0] + (yy - L[28, 1]) * u[1]                # from landmark 28 (- above)
+    f = (1.0 - _ss(-0.15 * wf, -0.07 * wf, tb)) * _ss(-0.01 * wf, 0.04 * wf, tt)
+    out = np.zeros(shape, np.float32)
+    out[y0:y1, x0:x1] = np.clip(m * f, 0, 1).astype(np.float32)
+    return out
+
+
+def _nose_shade_pass(Y, Cb, Cr, rf, y_per_src):
+    """(NOSE_SHADE) Y, Cb, Cr with each face's nose shade lifted (see NOSE_SHADE)"""
+    if NOSE_SHADE is None:
+        return Y, Cb, Cr
+    k, size, sig = (float(x_) for x_ in NOSE_SHADE[:3])
+    mf = float(NOSE_SHADE[3]) if len(NOSE_SHADE) > 3 else 0.0
+    if k <= 1e-4:
+        return Y, Cb, Cr
+    hY, wY = Y.shape[:2]
+    hC, wC = Cb.shape[:2]
+    for job in rf.jobs:
+        try:
+            if job.face is None or job.wf_src <= 0:
+                continue
+            wf = job.wf_src * y_per_src
+            if wf < mf * hY:
+                continue
+            lmY = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+            w = _nose_wall(lmY, (hY, wY), wf)
+            if w is None:
+                continue
+            s = max(1.0, sig * wf)
+            kz = max(3, int(round(size * wf)) | 1)
+            r = _roi(w, kz + int(3 * s) + 4)
+            if r is None:
+                continue
+            y0, y1, x0, x1 = r
+            yc = Y[y0:y1, x0:x1].astype(np.float32)
+            yb = cv2.GaussianBlur(yc, (0, 0), max(0.8, 0.25 * s))            # the grain out
+            cl = cv2.morphologyEx(yb, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kz, kz)))
+            sh = cv2.GaussianBlur(np.maximum(cl - yb, 0.0), (0, 0), s)       # broad: a fine line is lifted by a part of its depth only
+            wq = w[y0:y1, x0:x1]
+            Y = Y.astype(np.float32, copy=True)
+            Y[y0:y1, x0:x1] = yc + k * wq * sh
+            # the colour: towards the lit skin's round it (the colour weighed by how little shade there is), by k where there is shade
+            c0, c1 = int(y0 * hC / hY), min(hC, int(np.ceil(y1 * hC / hY)))
+            d0, d1 = int(x0 * wC / wY), min(wC, int(np.ceil(x1 * wC / wY)))
+            if c1 - c0 < 3 or d1 - d0 < 3:
+                continue
+            shc = cv2.resize(sh, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+            wc = cv2.resize(wq, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+            sc = max(1.0, s * (d1 - d0) / max(1, x1 - x0))
+            lit = 1.0 - _ss(0.0, 0.03, shc).astype(np.float32)
+            gs = max(1.0, 0.5 * size * wf * (d1 - d0) / max(1, x1 - x0))
+            den = cv2.GaussianBlur(lit, (0, 0), gs) + 1e-4
+            sel = (k * wc * _ss(0.0, 0.04, shc)).astype(np.float32)
+            out = []
+            for P in (Cb, Cr):
+                pc = P[c0:c1, d0:d1].astype(np.float32)
+                pb = cv2.GaussianBlur(pc, (0, 0), sc)
+                ref = cv2.GaussianBlur(pb * lit, (0, 0), gs) / den
+                Pn = P.astype(np.float32, copy=True)
+                Pn[c0:c1, d0:d1] = pc + sel * (ref - pb)
+                out.append(Pn)
+            Cb, Cr = out
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    return Y, Cb, Cr
+
+
 def _nose_give_back(Y: np.ndarray, Y0: np.ndarray, w: np.ndarray, s: float) -> np.ndarray:
     """Y less w times the change wider than the texture (blur of sigma s) and the part of the finer change beyond FINAL_NOSE_HF."""
     d = Y - Y0
@@ -8343,7 +9237,7 @@ def _nose_give_back(Y: np.ndarray, Y0: np.ndarray, w: np.ndarray, s: float) -> n
     return Y - w * back
 
 
-def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
+def _nose_area(lm: np.ndarray, shape, wf: float, wing: Optional[float] = None, pad: Optional[float] = None) -> Optional[np.ndarray]:
     """0..1: the nose with its side walls (inner eye corners to the wings), its wings and nostrils, grown by FINAL_NOSE_PAD (lm in px of shape)."""
     if lm is None or lm.shape[0] < 48 or not np.isfinite(lm[[27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 42], :2]).all():
         return None
@@ -8359,7 +9253,7 @@ def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
                 d = L[i] - c
                 n = float(np.linalg.norm(d))
                 if n > 1e-6:
-                    pts.append((L[i] + d / n * FINAL_NOSE_WING * bw)[None])
+                    pts.append((L[i] + d / n * (FINAL_NOSE_WING if wing is None else float(wing)) * bw)[None])
         # the nostrils' lower rim: a little below the base
         dn = c - L[27] if ok[27] else c - L[30]
         nd = float(np.linalg.norm(dn))
@@ -8368,7 +9262,7 @@ def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
     P = np.vstack([p_ for p_ in pts if len(p_)])
     if len(P) < 3:
         return None
-    pad = max(2, int(round(FINAL_NOSE_PAD * wf)))
+    pad = max(2, int(round((FINAL_NOSE_PAD if pad is None else float(pad)) * wf)))
     x0, y0 = int(max(0, P[:, 0].min() - 3 * pad)), int(max(0, P[:, 1].min() - 3 * pad))
     x1, y1 = int(min(shape[1], P[:, 0].max() + 3 * pad)), int(min(shape[0], P[:, 1].max() + 3 * pad))
     if x1 - x0 < 4 or y1 - y0 < 4:
@@ -8460,7 +9354,7 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
     roi = Y0[y0:y1, x0:x1].astype(np.float32)
     rb = cv2.GaussianBlur(roi, (0, 0), 0.8)
     base = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.03 * wf)) + 0.02
-    km = max(3, int(round(FINAL_MOLE_SIZE * wf)) | 1)
+    km = max(3, int(round((FINAL_MOLE_SIZE if FINAL_MOLE_K is None else FINAL_MOLE_K) * wf)) | 1)
     bh = cv2.morphologyEx(rb, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km))) / base
     cand = (bh > FINAL_MOLE_DEPTH[0]) & (region[y0:y1, x0:x1] > 0.5)
     if lm is not None:
@@ -8785,6 +9679,39 @@ def _chin_level(Y: np.ndarray, lm: np.ndarray, skin: np.ndarray, wf: float, k: f
     return out
 
 
+NASO_EMPTY_BAND = (0.08, 1.0)   # (11/29, 1129 2nd, c024: both hands laid on the cheeks; the hands' cover took more than FOLD_COVER_SHARE of the band and so all of it,
+                                # 팔자 was not touched at any value, and the user lifted both folds by hand beside the fingers) (share, gate): when the person's nasolabial band
+                                # holds less than share of what the landmarks' fold zone (_naso_zone) holds, the band is the zone itself, on the face's skin only (the skin
+                                # mask, blurred; the hands are no face skin) and gate strong. None = off.
+
+
+SKINX_WIDE = (0.6, 0.95)        # (11/29, 1129 2nd: "뾰루지 추가클린" on c025, c026, c030, c034, c038, c084, and the user's own work on c038 f45: a spot in the middle of a
+                                # shaded cheek was in no blemish mask, the colour model doubts shade) from 잡티 [0] (to [1] in full) the blemish mask is widened by the
+                                # face's skin mask without the features (eyes, brows, lips, nostrils): the spots are looked for and filled there too. None = off.
+NASO_EMPTY_HEAL_FREE = True     # with NASO_EMPTY_BAND: the crease's heal (FOLD_HEAL) is not held near the band (the band is the landmarks' guess there)
+
+
+def _naso_empty_band(job, shape, scale: float, wf: float, M) -> Optional[np.ndarray]:
+    """The nasolabial band a covered face lost, from the landmarks (see NASO_EMPTY_BAND); None when the band is there or nothing can be made."""
+    lmY = np.asarray(job.face, np.float32)[:, :2] * float(scale)
+    z = _naso_zone(lmY, shape, wf)
+    if z is None or float(z.max()) < 0.05:
+        return None
+    have = M(job.masks["naso"], shape) if "naso" in job.masks else None
+    if have is not None and float(have.sum()) >= float(NASO_EMPTY_BAND[0]) * float(z.sum()):
+        return None
+    if len(NASO_EMPTY_BAND) > 2 and not NASO_EMPTY_BAND[2]:
+        g = 1.0
+    else:
+        sk = M(job.masks["skin"], shape).astype(np.float32)
+        g = np.clip(cv2.GaussianBlur((sk > 0.5).astype(np.float32), (0, 0), max(1.0, 0.015 * wf)) * 1.2, 0.0, 1.0)
+        g = cv2.erode(g, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    nb = (z * g * float(NASO_EMPTY_BAND[1])).astype(np.float32)
+    if have is not None:
+        nb = np.maximum(nb, have.astype(np.float32))
+    return nb if float(nb.max()) > 0.05 else None
+
+
 def _naso_zone(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
     """0..1: both nasolabial folds and the mouth's corners, from the landmarks (px of shape): a thick line from beside each nose wing to the mouth's corner
     and on a little below it, without the nose (with its wings) and the lips."""
@@ -8883,12 +9810,24 @@ def _final_naso(Y: np.ndarray, Y0: np.ndarray, lm: np.ndarray, wf: float, k: flo
 # A face whose nose landmarks do not lie as a nose's (_nose_plausible: c006 45:07, the face in the middle, lying on its side) is left to the other stages. 0 = off.
 FOLD_HEAL = 1.0
 FOLD_HEAL_SIG = (0.007, 0.030)                       # fine .. broad scale (of the face width)
-FOLD_HEAL_CAP = (0.06, 0.045, 0.02)                  # most lift / most darkening of the luma, most change of a colour plane
+FOLD_HEAL_CAP = (0.14, 0.01, 0.03)                   # most lift / most darkening of the luma, most change of a colour plane (11/29, the user's own work on c087 f21: the crease up
+                                                     # by as much as 22 levels, nothing darkened beside it; (0.06, 0.045, 0.02) before)
 FOLD_HEAL_ZONE = ((-0.30, 1.12), (-0.005, 0.125))    # along the wing -> corner line (0 the wing, 1 the corner) / out from it towards the cheek (of the face width)
 FOLD_HEAL_FEATHER = 0.03                             # the corridor's soft edge (of the face width)
 FOLD_HEAL_GROW = 0.05                                # only this near the fold's band (of the face width)
 FOLD_HEAL_HOLD = (0.012, 0.012)                      # the nose is held this far past its outline, the lips this far past theirs (of the face width)
 FOLD_HEAL_EDGE = 0.04                                # and the corridor stays this far inside the landmarks' outline of the face
+FOLD_HEAL_GAIN = 1.67                                # (11/29) the heal's strength per 팔자주름 value (clipped at 1): 1.67 = whole from 60 on
+FOLD_HEAL_BIG = 1.0                                  # (11/29, 1129 2nd: the user healed the creases of big faces by hand, c024 f6, c087 f21) the share of the heal a big face keeps (0 = as before)
+FOLD_HEAL_KEEP_DARK = None                           # (11/29, LNGSHOT 1100AM: the user healed c087's and c023's creases whole, a sharp line 0.12..0.26 darker than the skin round it at
+                                                     # the fine scale and with an edge of 0.2..0.65, which the heal kept as a strand or a hard edge) the heal leaves what is darker than
+FOLD_HEAL_KEEP_EDGE = (0.20, 0.35)                   # this (relative, rising to 1.6 times it; None = FINAL_NASO_MAXDARK) or has an edge from [0] to [1] (relative gradient)
+FOLD_HEAL_NOSE_GUARD = None                          # (11/29, with the guards above loosened: c023 f15..f25's and c030's nose wings had their outlines lifted, by up to 23 levels; the
+                                                     # user's own work keeps them) (wing, pad): on the nose and its wings (_nose_area with these, see FINAL_NOSE_WING / _PAD) the guards
+                                                     # keep their first values. None = off
+FOLD_HEAL_DEEP = None                                # (11/29, with the guards above loosened: c023 f13's nostril, seen from below, lay outside the nose landmarks' hull and its rim was
+                                                     # lifted by 32 levels) (lo, hi, k, grow): what is darker than the skin round it by lo .. hi (relative, a black top-hat k of the face
+                                                     # width wide; a nostril 0.6..0.97, the creases 0.29..0.44) is held, with grow of the face width round it. None = off
 
 
 def _nose_plausible(L: np.ndarray, wf: float) -> bool:
@@ -8962,11 +9901,32 @@ def _fold_heal(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, Y0: np.ndarray, ba
     nz = cv2.dilate(nz, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kn, kn)))
     hold = np.maximum(hold, cv2.GaussianBlur(nz.astype(np.float32) / 255.0, (0, 0), max(1.0, 0.02 * wf)))
     f0 = cv2.GaussianBlur(r0, (0, 0), max(2.0, 0.02 * wf))
-    keep = _ss(FINAL_NASO_MAXDARK, 1.6 * FINAL_NASO_MAXDARK, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02))
+    kd_ = float(FINAL_NASO_MAXDARK if FOLD_HEAL_KEEP_DARK is None else FOLD_HEAL_KEEP_DARK)
+    keep = _ss(kd_, 1.6 * kd_, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02))
     rq = cv2.GaussianBlur(r0, (0, 0), 1.0)
     gx_, gy_ = cv2.Sobel(rq, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(rq, cv2.CV_32F, 0, 1, ksize=3)
-    keep = np.maximum(keep, _ss(0.20, 0.35, np.hypot(gx_, gy_) / 8.0 * max(2.0, 0.02 * wf) / (f0 + 0.02)))
+    eg_ = np.hypot(gx_, gy_) / 8.0 * max(2.0, 0.02 * wf) / (f0 + 0.02)
+    keep = np.maximum(keep, _ss(float(FOLD_HEAL_KEEP_EDGE[0]), float(FOLD_HEAL_KEEP_EDGE[1]), eg_))
+    if FOLD_HEAL_NOSE_GUARD is not None:
+        # (FOLD_HEAL_NOSE_GUARD) on the nose and round its wings the guards stay at their first values: a wing's outline is a sharp dark line too
+        try:
+            na_ = _nose_area(np.asarray(L, np.float32), shp, wf, wing=float(FOLD_HEAL_NOSE_GUARD[0]), pad=float(FOLD_HEAL_NOSE_GUARD[1]))
+            if na_ is not None:
+                k0_ = np.maximum(_ss(FINAL_NASO_MAXDARK, 1.6 * FINAL_NASO_MAXDARK, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02)), _ss(0.20, 0.35, eg_))
+                keep = np.maximum(keep, k0_ * np.clip(na_, 0, 1))
+        except Exception:
+            import traceback
+            traceback.print_exc()
     keep = cv2.dilate(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    if FOLD_HEAL_DEEP is not None:
+        lo_, hi_, kk_, gr_ = (float(v_) for v_ in FOLD_HEAL_DEEP)
+        rb_ = cv2.GaussianBlur(r0, (0, 0), 1.5)
+        kq_ = max(5, int(round(kk_ * wf)) | 1)
+        dp_ = _ss(lo_, hi_, cv2.morphologyEx(rb_, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kq_, kq_)))
+                  / (cv2.GaussianBlur(r0, (0, 0), max(2.0, 0.045 * wf)) + 0.02))
+        kg_ = max(3, int(round(gr_ * wf)) * 2 + 1)
+        dp_ = cv2.GaussianBlur(cv2.dilate(dp_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg_, kg_))), (0, 0), max(0.8, 0.25 * gr_ * wf))
+        keep = np.maximum(keep, dp_)
     keep = np.clip(np.maximum(keep, hold), 0, 1).astype(np.float32)
     w = 1.0 - keep
     m = float(k) * z * (1.0 - np.clip(cv2.GaussianBlur(keep, (0, 0), max(0.8, 0.008 * wf)) * 1.5, 0, 1))
@@ -8994,17 +9954,135 @@ def _fold_heal(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, Y0: np.ndarray, ba
     return Y, Cb, Cr
 
 
+# (11/28, LNGSHOT BEEP BEEP c046 f5: one thin strand of hair hanging across the neck, 12 levels darker than the skin beside it, was lifted by 10.7 of them
+# for a frame: 6 by 목주름 (its line filler and its top-hat, which take every thin dark line of the neck for a crease), the rest by the neck's bumps, the
+# texture levelling and the smoothing. The masks cannot hold it: a strand that moves is steadied away. A neck's creases run across it; a thin dark line
+# that runs along the face's own axis (within NECK_STRAND[1] degrees), is long (NECK_STRAND[0] of the face width, NECK_STRAND[2] times longer than wide)
+# and comes out of something dark (the hair it hangs from, a collar: NECK_STRAND_DARK) with the same skin on both its sides (NECK_STRAND_SIDES) is a strand or
+# a cord: its fine detail is given back at the end (the soft light and shade stays the retouch's). None = off.
+NECK_STRAND = (0.15, 35.0, 5.0, 0.03)     # (length, angle to the axis, times longer than wide, how much darker than what lies round it: relative)
+NECK_STRAND_DARK = (0.45, 0.05)           # darker than [0] of the neck's own brightness within [1] of the face width of the line; None: not asked for
+NECK_STRAND_SIDES = 1.2                   # a thing lying on the skin has the same skin on both sides: the two sides differ by at most this many times the line's own
+                                          # depth. A fold of the neck or its contour stands between two differently lit sides (c044 f26's line from the ear to the
+                                          # collarbone: 1.9, a jaw's edge 2.6, c030 f71's fold 1.3; c046 f5's strand 0.8, hair tips and a necklace 0.3 to 1.0). None: not asked for
+NECK_STRAND_SIG = 0.03                    # of the face width: the detail finer than this is given back along the line (0.012 left the strand at 7 of its 12 levels, 0.03 at 10)
+
+
+def _neck_strands(Y0: np.ndarray, m: np.ndarray, axis, wf: float) -> Optional[np.ndarray]:
+    """0..1: the thin dark lines of Y0 inside the neck's mask m that run along axis (a unit vector, picture coordinates) and hang from something
+    dark: strands of hair, cords. None: none."""
+    if NECK_STRAND is None or axis is None or wf <= 1:
+        return None
+    span, ang, elong, thr = NECK_STRAND
+    r = _roi(m, int(span * wf) + 8)
+    if r is None:
+        return None
+    y0, y1, x0, x1 = r
+    roi = Y0[y0:y1, x0:x1].astype(np.float32)
+    mm = m[y0:y1, x0:x1] > 0.3
+    if int(mm.sum()) < 16:
+        return None
+    w = max(1.5, 0.008 * wf)
+    # where a line is looked at: the neck's mask down to its faint rim (the strand of c046 f5 came out of the hair where the mask is 0.1 to 0.4,
+    # and was lifted there too)
+    kz = max(3, int(round(0.02 * wf)) | 1)
+    zone = cv2.dilate((m[y0:y1, x0:x1] > 0.05).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kz, kz))).astype(bool)
+    rb = cv2.GaussianBlur(roi, (0, 0), max(0.7, 0.3 * w))
+    k = max(3, int(round(3.0 * w)) | 1)
+    base = cv2.GaussianBlur(roi, (0, 0), max(2.0, 2.0 * w)) + 0.02
+    bh = cv2.morphologyEx(rb, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) / base
+    # which way a line runs where it is: across its own gradient (the structure tensor at the line's width)
+    gx = cv2.Sobel(rb, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(rb, cv2.CV_32F, 0, 1, ksize=3)
+    sg = max(1.0, 1.2 * w)
+    jxx, jyy, jxy = (cv2.GaussianBlur(a_, (0, 0), sg) for a_ in (gx * gx, gy * gy, gx * gy))
+    phi = 0.5 * np.arctan2(2.0 * jxy, jxx - jyy)                       # the gradient's direction
+    along = np.abs(-np.sin(phi) * float(axis[0]) + np.cos(phi) * float(axis[1]))      # |line direction . axis|
+    coh = np.sqrt((jxx - jyy) ** 2 + 4.0 * jxy ** 2) / (jxx + jyy + 1e-9)
+    cmin = float(np.cos(np.deg2rad(ang)))
+    cand = ((bh > thr) & (along >= cmin) & (coh > 0.3) & zone).astype(np.uint8)
+    n, lab, st, _c = cv2.connectedComponentsWithStats(cand, connectivity=8)
+    if n <= 1:
+        return None
+    dark = None
+    if NECK_STRAND_DARK is not None:
+        med = float(np.median(roi[mm]))
+        dk_ = (roi < NECK_STRAND_DARK[0] * med).astype(np.uint8)
+        kr = max(3, int(round(2.0 * NECK_STRAND_DARK[1] * wf)) | 1)
+        dark = cv2.dilate(dk_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kr, kr))).astype(bool)
+    keep = np.zeros(n, bool)
+    span_min = span * wf
+    for i in range(1, n):
+        if max(st[i, 2], st[i, 3]) < 0.5 * span_min or st[i, 4] < 8:
+            continue
+        sub = lab[st[i, 1]:st[i, 1] + st[i, 3], st[i, 0]:st[i, 0] + st[i, 2]] == i
+        ys, xs = np.nonzero(sub)
+        pts = np.c_[xs, ys].astype(np.float64)
+        ev, evec = np.linalg.eigh(np.cov((pts - pts.mean(0)).T))
+        length, width = 4.0 * float(np.sqrt(max(ev[1], 1e-9))), 4.0 * float(np.sqrt(max(ev[0], 1e-9)))
+        if length < span_min or length < elong * max(width, 1.0):
+            continue
+        if abs(float(evec[0, 1]) * float(axis[0]) + float(evec[1, 1]) * float(axis[1])) < cmin:
+            continue
+        if dark is not None and not (dark[st[i, 1]:st[i, 1] + st[i, 3], st[i, 0]:st[i, 0] + st[i, 2]] & sub).any():
+            continue
+        if NECK_STRAND_SIDES is not None:
+            # the skin either side of the line (2 to 5 line widths off its darkest point, every 3 px along it) against the line's own depth
+            d_ = evec[:, 1]
+            nrm = np.array([-d_[1], d_[0]])
+            pp = pts + np.array([st[i, 0], st[i, 1]], np.float64)
+            tt = (pp - pp.mean(0)) @ d_
+            Ls, Rs, Cs = [], [], []
+            hh, ww = roi.shape
+            for a_ in np.arange(tt.min() + 2.0, tt.max() - 2.0, 3.0):
+                sel = np.abs(tt - a_) < 1.5
+                if int(sel.sum()) < 2:
+                    continue
+                q = pp[sel]
+                vals = rb[q[:, 1].astype(int), q[:, 0].astype(int)]
+                c_ = q[int(vals.argmin())]
+                side = []
+                for sg_ in (-1.0, 1.0):
+                    v_ = []
+                    for o_ in np.arange(2.0 * w, 5.0 * w, 1.0):
+                        xi, yi = int(round(c_[0] + sg_ * nrm[0] * o_)), int(round(c_[1] + sg_ * nrm[1] * o_))
+                        if 0 <= yi < hh and 0 <= xi < ww:
+                            v_.append(float(rb[yi, xi]))
+                    side.append(float(np.mean(v_)) if v_ else np.nan)
+                Ls.append(side[0]); Rs.append(side[1]); Cs.append(float(vals.min()))
+            Ls, Rs, Cs = np.array(Ls), np.array(Rs), np.array(Cs)
+            ok_ = np.isfinite(Ls) & np.isfinite(Rs)
+            if int(ok_.sum()) < 4:
+                continue
+            mid = 0.5 * (Ls[ok_] + Rs[ok_]) + 1e-6
+            depth = float(np.median((mid - Cs[ok_]) / mid))
+            differ = float(np.median(np.abs(Ls[ok_] - Rs[ok_]) / mid))
+            if depth <= 1e-4 or differ > NECK_STRAND_SIDES * depth:
+                continue
+        keep[i] = True
+    if not keep.any():
+        return None
+    H = keep[lab].astype(np.uint8)
+    kd = max(3, int(round(2.0 * w)) | 1)
+    H = cv2.dilate(H, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd))).astype(np.float32)
+    out = np.zeros(Y0.shape, np.float32)
+    out[y0:y1, x0:x1] = np.clip(cv2.GaussianBlur(H, (0, 0), max(1.0, 0.7 * w)) * 1.3, 0, 1)
+    return out
+
+
 def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
     """The last pass (FINAL_*): see the constants. Y0/Cb0/Cr0: the planes as they came in. spots: {id(job): where the blemish stage filled a red
     spot, 0..1 at Y's size} (NOSE_PIMPLE)."""
     slid_ = any(float(getattr(j_, "v", {}).get(k_, 0.0)) > 1e-4 for j_ in rf.jobs for k_ in ("bumps", "chin_lines", "nasolabial"))
+    neck_ = NECK_STRAND is not None and any("neck" in getattr(j_, "masks", {}) for j_ in rf.jobs)
     if not (FINAL_NOSE > 1e-4 or FINAL_MOLE > 1e-4 or FINAL_BUMP > 1e-4 or FINAL_LONG > 1e-4 or FINAL_CHIN > 1e-4 or FINAL_NASO > 1e-4 or FOLD_HEAL > 1e-4
-            or slid_):
+            or slid_ or neck_):
         return Y, Cb, Cr
     hY, wY = Y.shape
     hC, wC = Cb.shape
     Cr0Y = Cr0 if Cr0.shape == Y.shape else cv2.resize(Cr0, (wY, hY), interpolation=cv2.INTER_LINEAR)
     give = np.zeros(Y.shape, np.float32)          # full give-back (luma and colour)
+    mgive = np.zeros(Y.shape, np.float32) if FINAL_MOLE_CAP is not None else None     # (FINAL_MOLE_CAP) the moles' capped give-back
     for job in rf.jobs:
         try:
             wf = job.wf_src * y_per_src if job.wf_src > 0 else 0.11 * max(job.scale, 200.0) * y_per_src
@@ -9054,7 +10132,16 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
             if FINAL_MOLE > 1e-4 and spot_reg is not None and job.wf_src > 0:
                 mm = _final_moles(Y0, Cr0Y, spot_reg, wf, lmY)
                 if mm is not None:
-                    give = np.maximum(give, mm * float(np.clip(FINAL_MOLE, 0, 1)))
+                    kft_ = float(np.clip(job.v.get("forehead_tone", 0.0), 0, 1))
+                    if FOREHEAD_BLOT is not None and kft_ > 1e-4 and job.face is not None:
+                        # (FOREHEAD_BLOT) the forehead's dark spots of a person with 이마 톤 경계 are pimples' marks: none given back there
+                        fz_ = forehead_zone(job.face, (hY, wY), y_per_src, wf)
+                        if fz_ is not None:
+                            mm = mm * (1.0 - min(1.0, kft_ / FOREHEAD_BLOT_FULL) * np.clip(fz_ * 1.5, 0, 1))
+                    if mgive is not None:
+                        mgive = np.maximum(mgive, mm * float(np.clip(FINAL_MOLE, 0, 1)))
+                    else:
+                        give = np.maximum(give, mm * float(np.clip(FINAL_MOLE, 0, 1)))
             if FINAL_LONG > 1e-4:
                 reg = None
                 if "armpit" in job.masks:
@@ -9125,28 +10212,46 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
                         Y = Y_p_ + (1.0 - float(FINAL_NASO_SKIN) * (1.0 - g_)) * (Y - Y_p_)
             if FOLD_HEAL > 1e-4 and lmY is not None and job.wf_src > 0 and "naso" in job.masks:
                 # a small face's crease, healed (after the nose's give-back: the top of the crease lies inside the nose's area)
-                kh_ = float(np.clip(FOLD_HEAL, 0, 1)) * float(np.clip(job.v.get("nasolabial", 0.0), 0, 1)) * (1.0 - _face_big(job.face, wf, y_per_src)) * yaw_gate(job.face, getattr(job, 'turn', None))
+                kh_ = float(np.clip(FOLD_HEAL, 0, 1)) * float(np.clip(float(FOLD_HEAL_GAIN) * job.v.get("nasolabial", 0.0), 0, 1)) * max(1.0 - _face_big(job.face, wf, y_per_src), float(FOLD_HEAL_BIG)) * yaw_gate(job.face, getattr(job, 'turn', None))
                 if kh_ > 1e-4 and FOLD_PRESENT is not None:
                     kh_ *= _naso_pres_job(job, Y0, wf, y_per_src)
                 if kh_ > 1e-4 and FOLD_BIG_AMOUNT is not None:
                     kh_ *= 1.0 - (1.0 - float(FOLD_BIG_AMOUNT)) * float(_ss(FOLD_BIG_WF[0], FOLD_BIG_WF[1], np.array(float(job.wf_src))))
                 if kh_ > 1e-4:
                     kh_ *= 1.0 - (1.0 - MOUTH_OPEN_KEEP) * mouth_open(job.face)
-                    Y, Cb, Cr = _fold_heal(Y, Cb, Cr, Y0, M(job.masks["naso"], (hY, wY)), lmY, wf, kh_)
+                    hb_ = M(job.masks["naso"], (hY, wY))
+                    if getattr(job, "naso_lost", False) and NASO_EMPTY_HEAL_FREE:
+                        # (NASO_EMPTY_BAND) the band was lost under the hands: the heal's corridor alone says where (the corridor keeps off hard edges, the nose, the lips)
+                        hb_ = np.ones_like(hb_)
+                    Y, Cb, Cr = _fold_heal(Y, Cb, Cr, Y0, hb_, lmY, wf, kh_)
             kfc_ = max(float(FINAL_CHIN), float(job.v.get("chin_lines", 0.0)))     # (1.26.2) the 턱주름 slider, or the setting for every face
             if kfc_ > 1e-4 and lmY is not None and skin is not None:
                 Y = _final_chin(Y, lmY, skin, wf, float(np.clip(kfc_, 0, 1)) * _face_big(job.face, wf, y_per_src),
-                                _pebble_share(job.face, job.v, getattr(job, 'turn', None)) if CHIN_PEBBLE_FINAL else 0.0)
-                psh_ = _pebble_share(job.face, job.v, getattr(job, 'turn', None)) if CHIN_LEVEL_ON else 0.0
+                                _pebble_share(job.face, job.v, getattr(job, 'turn', None), getattr(job, 'slip', None)) if CHIN_PEBBLE_FINAL else 0.0)
+                psh_ = _pebble_share(job.face, job.v, getattr(job, 'turn', None), getattr(job, 'slip', None)) if CHIN_LEVEL_ON else 0.0
                 if psh_ > 1e-4:
                     rim_ = None
                     if CHIN_RIM_MASK and getattr(job, "chinrim", False):
                         # (CHIN_RIM_MASK) the rim made with the frame's masks: none where the hand cover took it all
                         rim_ = M(job.masks["chinrim"], (hY, wY)) if "chinrim" in job.masks else 0.0
                     Y = _chin_level(Y, lmY, skin, wf, float(np.clip(kfc_, 0, 1)) * psh_ * _face_big(job.face, wf, y_per_src), rim=rim_)
+            if NECK_STRAND is not None and "neck" in job.masks and lmY is not None and job.wf_src > 0 and _small_face_gate(wf, NECK_SMALL_WF) > 1e-4:
+                # (NECK_STRAND) a strand of hair hanging across the neck keeps its line, whatever stage lifted it
+                ns_ = _neck_strands(Y0, M(job.masks["neck"], (hY, wY)), neck_axis(lmY), wf)
+                if ns_ is not None:
+                    Y = _line_restore(Y, Y0, ns_, max(2.0, NECK_STRAND_SIG * wf))
         except Exception:
             import traceback
             traceback.print_exc()
+    if mgive is not None and mgive.max() > 1e-3:
+        c_ = max(1e-4, float(FINAL_MOLE_CAP))
+        d_ = Y - Y0
+        dc_ = np.where(d_ > 0, c_ * np.tanh(d_ / c_), d_)
+        back_ = np.where(d_ > 1e-4, 1.0 - dc_ / np.maximum(d_, 1e-4), 0.0) * mgive        # the share of the lift taken back
+        Y = Y + mgive * (dc_ - d_)
+        bC_ = M(back_.astype(np.float32), (hC, wC))
+        Cb = Cb + bC_ * (Cb0 - Cb)
+        Cr = Cr + bC_ * (Cr0 - Cr)
     if give.max() > 1e-3:
         Y = Y + give * (Y0 - Y)
         gC = M(give, (hC, wC))
@@ -9210,6 +10315,15 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         v = job.v
         wf = job.wf_src * y_per_src if job.wf_src > 0 else 0.11 * max(job.scale, 200.0) * y_per_src
         hd_ = he_ = None
+        if NASO_EMPTY_BAND is not None and v.get("nasolabial", 0) > 1e-4 and job.face is not None and "skin" in job.masks:
+            try:
+                nb_ = _naso_empty_band(job, (hY, wY), y_per_src, wf, M)
+                if nb_ is not None:
+                    job.masks["naso"] = nb_
+                    job.naso_lost = True
+            except Exception:
+                import traceback
+                traceback.print_exc()
         det = {}
         if DET_ON and _det_wanted(v):
             # where the flaws are: found before anything is changed. With the job when it was prepared with its
@@ -9368,7 +10482,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     lzY_ = lip_zone(np.asarray(job.face, np.float32)[:, :2] * y_per_src, (hY, wY), wf)
                     if lzY_ is not None:
                         lzC_ = cv2.resize(lzY_, (wC, hC), interpolation=cv2.INTER_AREA)
-                        Y, Cr = _lip_flakes(Y, Cr, lzY_, lzC_, wf, cs, float(np.clip(v["lip_flakes"], 0, 1)))
+                        lbY_ = lip_band(np.asarray(job.face, np.float32)[:, :2] * y_per_src, (hY, wY), wf)
+                        Y, Cr = _lip_flakes(Y, Cr, lzY_, lzC_, wf, cs, float(np.clip(v["lip_flakes"], 0, 1)), band=lbY_)
                 except Exception:
                     import traceback
                     traceback.print_exc()
@@ -9788,7 +10903,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mfl, float(np.clip(FACE_LINES, 0, 1)), max(1.5, 0.012 * wf),
                                          None, jaw_hold(job.face, (hY, wY), y_per_src, wf))
             if kchin_ > 1e-4:
-                Y = _chin_dimple(Y, lmY, skY, wf, float(np.clip(kchin_, 0, 1)) * _face_big(job.face, wf, y_per_src), _pebble_share(job.face, v, getattr(job, 'turn', None)))
+                Y = _chin_dimple(Y, lmY, skY, wf, float(np.clip(kchin_, 0, 1)) * _face_big(job.face, wf, y_per_src), _pebble_share(job.face, v, getattr(job, 'turn', None), getattr(job, 'slip', None)))
         # 2a'. frown lines between the brows and across the top of the nose (thin creases only)
         if FROWN_LINES > 1e-4 and "skin" in job.masks and job.face is not None and v["skin"] > 1e-4:
             try:
@@ -9809,6 +10924,14 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                              None, None)
             except Exception:
                 pass
+        # 2a5. (HAIR_SCALP) a bare patch of the scalp in the hair above the face (the parting): filled with the hair round it
+        if HAIR_SCALP is not None and job.face is not None and job.wf_src > 0 and v.get("blemish", 0) >= float(HAIR_SCALP[0]) - 1e-6:
+            try:
+                Y, Cb, Cr = _hair_scalp(Y, Cb, Cr, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, cs,
+                                        M(job.masks["skin"], (hY, wY)) if "skin" in job.masks else None)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         # 2a''. forehead lines (이마주름): the thin horizontal lines above the brows
         if (v.get("forehead_lines", 0) > 1e-4 or v.get("forehead_tone", 0) > 1e-4) and "skin" in job.masks and job.face is not None:
             try:
@@ -9823,6 +10946,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     # (the user, 11/28: the tone's softening may not suit, so it is a value of its own, 이마 톤 경계 (forehead_tone), with the
                     # lines' value it was tied to before; the same strength at 100 as the 11/28 renders had at 이마주름 100)
                     kft_ = float(np.clip(v.get("forehead_tone", 0), 0, 1))
+                    fh0_ = (Y, Cb, Cr)                          # (FOREHEAD_FEATHER) the picture before the forehead's stages
+                    freg_ = mfh
                     if FOREHEAD_STEP is not None and kft_ > 1e-4:
                         try:
                             r_ = _roi(mfh, int(4 * FOREHEAD_STEP[1] * wf) + 4)
@@ -9852,13 +10977,51 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         except Exception:
                             import traceback
                             traceback.print_exc()
+                    if FOREHEAD_BLOT is not None and kft_ > 1e-4:
+                        try:
+                            Y, Cb, Cr = _forehead_blot(Y, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_BLOT) the old pimples' marks
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
+                    if FOREHEAD_HAIRLINE is not None and kft_ > 1e-4:
+                        try:
+                            Y, Cb, Cr = _forehead_hairline(Y, Cb, Cr, fhz_, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), cs)       # (FOREHEAD_HAIRLINE) the foundation's line
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
+                    mln_ = mfh                                  # the lines' mask: the even mask where that is wider (FOREHEAD_EVEN_WIDE)
+                    if FOREHEAD_EVEN is not None and kft_ > 1e-4:
+                        try:
+                            mev_ = mfh
+                            if FOREHEAD_EVEN_WIDE is not None:
+                                try:
+                                    mev_ = _forehead_even_mask(Y, Cb, Cr, fhz_, mfh, None if hd_ is None else np.maximum(hd_, he_), lmY, wf, cs)
+                                except Exception:
+                                    import traceback
+                                    traceback.print_exc()
+                                    mev_ = mfh
+                            Y, Cb, Cr = _forehead_even(Y, mev_, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_EVEN) the blotches
+                            freg_ = np.maximum(freg_, mev_)
+                            if FOREHEAD_EVEN_LINES:
+                                mln_ = mev_
+                            if FOREHEAD_WHITE is not None:
+                                Y, Cb, Cr = _forehead_whites(Y, Cb, Cr, mev_, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), cs)       # (FOREHEAD_WHITE) whiteheads
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
                     if kfh_ <= 1e-4:
                         pass
                     elif FOREHEAD_MODE == "close":
-                        Y = _forehead_close(Y, mfh, job.face, y_per_src, wf, kfh_)
+                        Y = _forehead_close(Y, mln_, job.face, y_per_src, wf, kfh_)
                     else:
-                        Y = _forehead_level(Y, mfh, job.face, y_per_src, wf, kfh_)
-                        Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mfh, kfh_, max(1.5, FOREHEAD_SIG * wf), None, None)
+                        Y = _forehead_level(Y, mln_, job.face, y_per_src, wf, kfh_)
+                        Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mln_, kfh_, max(1.5, FOREHEAD_SIG * wf), None, None)
+                    if FOREHEAD_FEATHER is not None:
+                        try:
+                            Y, Cb, Cr = _feather_change(fh0_, (Y, Cb, Cr), freg_, wf, FOREHEAD_FEATHER)
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -9912,6 +11075,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             mC = M(job.masks["knee"], (hC, wC))
             Cb = _lift(Cb, mC, k, max(1.0, sig * cs), keep=0.0)
             Cr = _lift(Cr, mC, k, max(1.0, sig * cs), keep=0.0)
+        nk0_ = (Y, Cb, Cr) if (NECK_FEATHER is not None and "neck" in job.masks) else None      # (NECK_FEATHER) the picture before the neck's stages
         # 3a'. (client's 1st PV feedback 11/28, c023 "우진이 얼굴-목톤") 목 톤 맞춤 (neck_tone): the neck's colour moved to the face's skin colour (the
         # medians over the lit, unshaded skin of each), its brightness by NECK_TONE[1] of the difference; at most NECK_TONE[0] (of the colour planes'
         # range) and NECK_TONE[2] of white; spread smoothly over the neck's mask, so the jaw's shadow and the neck's texture stay
@@ -10053,6 +11217,17 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 if float(Sb_.max()) > 0.05:
                     Y, Cb, Cr = _spot_fill(Y, Cb, Cr, mN_, Sb_, None, k, spot_size(job, wf), cs)
             Y, Cb, Cr = _bump_soften(Y, Cb, Cr, mNb_, M(mNb_, (hC, wC)), k, wf, cs)
+        if nk0_ is not None:
+            try:
+                tw_ = None
+                if NECK_TOP_HOLD is not None and job.face is not None:
+                    Lf_ = np.asarray(job.face, np.float32)
+                    if Lf_.shape[0] >= 36 and np.isfinite(Lf_[27:36, :2]).all():
+                        tw_ = Lf_[27:36, :2].mean(0) * y_per_src                 # the nose: the face's middle, which a hand on the chin leaves
+                Y, Cb, Cr = _feather_change(nk0_, (Y, Cb, Cr), M(job.masks["neck"], (hY, wY)), wf, NECK_FEATHER, tw_, NECK_TOP_HOLD, NECK_DEEP_HOLD)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         # 3c. redness
         if "tone" in job.masks and v.get("redness", 0) > 1e-4:
             k = float(np.clip(v["redness"], 0, 1))
@@ -10173,6 +11348,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             nc = _grain((c1 - c0, d1 - d0), sizec * 1.3, seed + 7 + ci)
                             Cx[c0:c1, d0:d1] += mC[c0:c1, d0:d1] * nc * (0.016 * cg)
     Y, Cb, Cr = _final_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, red_filled_)
+    if NOSE_SHADE is not None:
+        Y, Cb, Cr = _nose_shade_pass(Y, Cb, Cr, rf, y_per_src)
     if holds:
         # Clip all accumulated retouch, including the last landmark-only passes and source-space lift.
         hold = holds[0].astype(np.float32)
@@ -10501,3 +11678,36 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
     o = ycc_to_rgb(Y, Cb, Cr)
     return [o[..., 1].astype(planes[0].dtype), o[..., 2].astype(planes[1].dtype), o[..., 0].astype(planes[2].dtype)] \
         + list(planes[3:])
+
+
+# (11/29, LNGSHOT BEEP BEEP 1100AM) a project's own constants: CONTOUR_ENGINE_CONST = JSON {"NAME": value, "SK.NAME": value, "DT.NAME": value}, set on the
+# engine (and skin.py / detect.py) when it is imported, so a render's worker processes, which inherit the environment, have them too. For what one
+# client wants and another does not (LNGSHOT: every dark dot goes and the nose's skin is evened; 2611 IWALY: moles stay, the nose is given back),
+# without changing the defaults. A name that is not a constant of the module is left out. ENV_CONSTS: what was set.
+def _env_consts() -> dict:
+    raw = os.environ.get("CONTOUR_ENGINE_CONST", "")
+    if not raw.strip():
+        return {}
+    import json as _json
+    import sys as _sys
+    try:
+        d = _json.loads(raw)
+    except Exception:
+        return {}
+    done = {}
+    for k, v in (d.items() if isinstance(d, dict) else ()):
+        if k.startswith("SK."):
+            mod, key = SK, k[3:]
+        elif k.startswith("DT."):
+            mod, key = DT, k[3:]
+        else:
+            mod, key = _sys.modules[__name__], k
+        if not key.isupper() or not hasattr(mod, key) or callable(getattr(mod, key)):
+            continue
+        old = getattr(mod, key)
+        setattr(mod, key, v if (isinstance(old, list) or not isinstance(v, list)) else tuple(v))
+        done[k] = v
+    return done
+
+
+ENV_CONSTS = _env_consts()

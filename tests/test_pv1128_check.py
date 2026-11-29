@@ -4,7 +4,9 @@
     then) took the whole neck out (LNGSHOT BEEP BEEP c034 f40). Where the parser is sure of the neck it stays (NECK_UP_PARSED).
   - _lip_flakes: with the mouth open, the teeth's tips by the lips' inner edge (inside the lips' zone when the inner lip points sit a few pixels into
     the teeth) were taken down as light flakes (c046 f5 / f8). A light speck that runs on out of the zone, or stands out far more than a flake, stays.
-  - lip_zone: an open mouth's opening is kept LIP_OPEN_MARGIN of the face width out of the zone."""
+  - lip_zone: an open mouth's opening is kept LIP_OPEN_MARGIN of the face width out of the zone.
+  - (11/29, PDF c046 f8 "입술각질") a flake mostly inside the zone that touches its eroded edge on the lip itself is taken whole (LIP_FLAKES_RUNOUT);
+    one that runs on into the skin stays."""
 import numpy as np
 import cv2
 
@@ -103,3 +105,36 @@ def test_lip_zone_keeps_an_open_mouths_opening_out():
     gap = 100 + 12 + int(0.6 * old * wf)                             # inside the margin, below the opening
     assert float(z0[gap, 150]) > 0.5 and float(z1[gap, 150]) < 0.5, "the margin round the opening is out of the zone now"
     assert float(z1[100 + 33, 150]) > 0.5, "the lip itself is still in"
+
+
+def test_a_flake_by_the_zones_edge_on_the_lip_is_taken_and_one_into_the_skin_stays():
+    h, w = 200, 300
+    Y = np.full((h, w), 0.35, np.float32)
+    Y[60:100, 60:240] = 0.10                                       # the mouth's opening (dark)
+    Y[150:200, :] = 0.45                                           # the skin under the lip
+    cv2.ellipse(Y, (110, 114), (4, 3), 0, 0, 360, 0.43, -1)        # a dry flake by the zone's upper edge, on the lip
+    cv2.ellipse(Y, (200, 149), (3, 5), 0, 0, 360, 0.52, -1)        # a light speck on the lip's rim that runs on into the skin
+    Y = cv2.GaussianBlur(Y, (0, 0), 0.8)
+    z = np.zeros((h, w), np.float32)
+    z[112:146, 40:260] = 1                                         # the zone: the opening's margin above, eroded from the rim below
+    z = cv2.GaussianBlur(z, (0, 0), 1.2)
+    band = np.zeros((h, w), np.float32)
+    band[100:151, 40:260] = 1                                      # the lips themselves
+    Cr = np.full((h // 2, w // 2), 0.6, np.float32)
+    zc = cv2.resize(z, (w // 2, h // 2))
+    old = RE.LIP_FLAKES_RUNOUT
+    try:
+        RE.LIP_FLAKES_RUNOUT = None
+        y0, _ = RE._lip_flakes(Y, Cr, z, zc, 600.0, 0.5, 1.0, band=band)
+        RE.LIP_FLAKES_RUNOUT = old
+        y1, _ = RE._lip_flakes(Y, Cr, z, zc, 600.0, 0.5, 1.0, band=band)
+        y2, _ = RE._lip_flakes(Y, Cr, z, zc, 600.0, 0.5, 1.0)
+    finally:
+        RE.LIP_FLAKES_RUNOUT = old
+    d0, d1, d2 = y0 - Y, y1 - Y, y2 - Y
+    assert float(d0[112:117, 107:114].mean()) > -0.01, "before: the flake touching the zone's edge was left"
+    assert float(d1[112:117, 107:114].mean()) < -0.04, "now: it is taken"
+    assert float(d1[111, 107:114].mean()) < -0.02, "whole, its row out of the zone too"
+    assert float(np.abs(d1[143:156, 194:207]).max()) < 0.01, "the speck that runs into the skin stays"
+    assert float(np.abs(d1[150:, :]).max()) < 0.01 and float(np.abs(d1[:100, :]).max()) < 0.01, "nothing off the lips changes"
+    assert float(np.abs(d2 - d0).max()) < 1e-6, "without the lips' band it is as before"
