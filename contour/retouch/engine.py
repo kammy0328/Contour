@@ -6100,6 +6100,9 @@ def _det_place(job, rf, shape) -> dict:
 # the most a found spot's colour is moved. 0.06 left a strong pimple (Cr +0.1) 40 % red (review 6c3dcb3); what is far
 # redder than any pimple is protected (detect.RED_THING) and never reaches this
 SPOT_CHROMA_CAP = 0.12
+SPOT_FULL = None             # (11/29, the user's own work of 1100AM: a pimple the detector was sure of to two thirds, c038 f14, was lifted two thirds of
+                             # the way and stayed a dot) (from, to): a spot's fill reaches all the way from `to` of the detector's score, rising from `from`
+                             # (the score as it is below; None = the score itself, as before)
 
 
 def _spot_fill(Y, Cb, Cr, mY, S, Sred, k: float, size: float, cs: float, plane_h: Optional[int] = None):
@@ -6119,6 +6122,9 @@ def _spot_fill(Y, Cb, Cr, mY, S, Sred, k: float, size: float, cs: float, plane_h
     # a red spot is filled in colour; in brightness only half as far (a pimple is hardly darker than the skin, and
     # what is redder for another reason, skin in shade, must keep its shade)
     spl = sp if Sred is None else np.clip(np.maximum(S[y0:y1, x0:x1], 0.5 * Sred[y0:y1, x0:x1]), 0, 1) * np.clip(mm * 1.5, 0, 1)
+    if SPOT_FULL is not None:
+        sp = np.maximum(sp, _ss(float(SPOT_FULL[0]), float(SPOT_FULL[1]), sp))
+        spl = np.maximum(spl, _ss(float(SPOT_FULL[0]), float(SPOT_FULL[1]), spl))
     sig_f = float(np.clip(DET_FINE[0] * size, DET_FINE[1], DET_FINE[2]))
     # what stays of the picture's fine detail inside a fill: the whole grain band (the one the skin smoothing gives
     # back, _keep_fine) where the flaw is only likely; where it is sure, only what is finer than DET_FINE, because
@@ -8912,6 +8918,12 @@ FINAL_MOLE_DEPTH = (0.09, 0.14)   # a candidate from the first, kept when its da
 FINAL_MOLE_RED = 0.012     # its median Cr over the skin round it at most this (redder: a pimple's mark, which goes)
 FINAL_MOLE_ALONE = 0.06    # of the face width: at most one other candidate this near (pits of rough skin come many together)
 FINAL_MOLE_SIZE = 0.03
+FINAL_MOLE_K = None        # (11/29) of the face width: the black top-hat's size the moles are measured with (None = FINAL_MOLE_SIZE). A mole wider than it measures
+                           # shallower than it is: c038 f9's, 0.04 of the face wide, 0.18 at 0.03 and 0.31 at 0.045, a pimple's mark of 0.025 0.20 and 0.21
+FINAL_MOLE_CAP = None      # (11/29, LNGSHOT 1100AM: the user took c038 f9's mole beside the mouth from 28 levels deep to 19 and kept it, and took pimples' marks the
+                           # mole model takes for moles, c038 f56 17 -> 7, f13 23 -> 8, off whole) a mole found on the picture as it came in is not given back whole: what
+                           # every stage together lightened it by is softly capped at about this (display luma, c tanh(d / c)), its colour given back in the share
+                           # the cap took back. None = given back whole (as before)
 FINAL_BUMP = 0.0           # 0..1: a raised spot (a small bright top with a dark side) on the face's skin is filled from the skin round it
 FINAL_BUMP_SIZE = 0.035    # of the face width: the largest bump
 FINAL_BUMP_LIGHT = (0.06, 0.08)    # relative brightness of its top over the skin round it (candidate, kept)
@@ -9110,7 +9122,7 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
     roi = Y0[y0:y1, x0:x1].astype(np.float32)
     rb = cv2.GaussianBlur(roi, (0, 0), 0.8)
     base = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.03 * wf)) + 0.02
-    km = max(3, int(round(FINAL_MOLE_SIZE * wf)) | 1)
+    km = max(3, int(round((FINAL_MOLE_SIZE if FINAL_MOLE_K is None else FINAL_MOLE_K) * wf)) | 1)
     bh = cv2.morphologyEx(rb, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km))) / base
     cand = (bh > FINAL_MOLE_DEPTH[0]) & (region[y0:y1, x0:x1] > 0.5)
     if lm is not None:
@@ -9575,6 +9587,12 @@ FOLD_HEAL_HOLD = (0.012, 0.012)                      # the nose is held this far
 FOLD_HEAL_EDGE = 0.04                                # and the corridor stays this far inside the landmarks' outline of the face
 FOLD_HEAL_GAIN = 1.67                                # (11/29) the heal's strength per 팔자주름 value (clipped at 1): 1.67 = whole from 60 on
 FOLD_HEAL_BIG = 1.0                                  # (11/29, 1129 2nd: the user healed the creases of big faces by hand, c024 f6, c087 f21) the share of the heal a big face keeps (0 = as before)
+FOLD_HEAL_KEEP_DARK = None                           # (11/29, LNGSHOT 1100AM: the user healed c087's and c023's creases whole, a sharp line 0.12..0.26 darker than the skin round it at
+                                                     # the fine scale and with an edge of 0.2..0.65, which the heal kept as a strand or a hard edge) the heal leaves what is darker than
+FOLD_HEAL_KEEP_EDGE = (0.20, 0.35)                   # this (relative, rising to 1.6 times it; None = FINAL_NASO_MAXDARK) or has an edge from [0] to [1] (relative gradient)
+FOLD_HEAL_DEEP = None                                # (11/29, with the guards above loosened: c023 f13's nostril, seen from below, lay outside the nose landmarks' hull and its rim was
+                                                     # lifted by 32 levels) (lo, hi, k, grow): what is darker than the skin round it by lo .. hi (relative, a black top-hat k of the face
+                                                     # width wide; a nostril 0.6..0.97, the creases 0.29..0.44) is held, with grow of the face width round it. None = off
 
 
 def _nose_plausible(L: np.ndarray, wf: float) -> bool:
@@ -9648,11 +9666,21 @@ def _fold_heal(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, Y0: np.ndarray, ba
     nz = cv2.dilate(nz, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kn, kn)))
     hold = np.maximum(hold, cv2.GaussianBlur(nz.astype(np.float32) / 255.0, (0, 0), max(1.0, 0.02 * wf)))
     f0 = cv2.GaussianBlur(r0, (0, 0), max(2.0, 0.02 * wf))
-    keep = _ss(FINAL_NASO_MAXDARK, 1.6 * FINAL_NASO_MAXDARK, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02))
+    kd_ = float(FINAL_NASO_MAXDARK if FOLD_HEAL_KEEP_DARK is None else FOLD_HEAL_KEEP_DARK)
+    keep = _ss(kd_, 1.6 * kd_, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02))
     rq = cv2.GaussianBlur(r0, (0, 0), 1.0)
     gx_, gy_ = cv2.Sobel(rq, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(rq, cv2.CV_32F, 0, 1, ksize=3)
-    keep = np.maximum(keep, _ss(0.20, 0.35, np.hypot(gx_, gy_) / 8.0 * max(2.0, 0.02 * wf) / (f0 + 0.02)))
+    keep = np.maximum(keep, _ss(float(FOLD_HEAL_KEEP_EDGE[0]), float(FOLD_HEAL_KEEP_EDGE[1]), np.hypot(gx_, gy_) / 8.0 * max(2.0, 0.02 * wf) / (f0 + 0.02)))
     keep = cv2.dilate(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    if FOLD_HEAL_DEEP is not None:
+        lo_, hi_, kk_, gr_ = (float(v_) for v_ in FOLD_HEAL_DEEP)
+        rb_ = cv2.GaussianBlur(r0, (0, 0), 1.5)
+        kq_ = max(5, int(round(kk_ * wf)) | 1)
+        dp_ = _ss(lo_, hi_, cv2.morphologyEx(rb_, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kq_, kq_)))
+                  / (cv2.GaussianBlur(r0, (0, 0), max(2.0, 0.045 * wf)) + 0.02))
+        kg_ = max(3, int(round(gr_ * wf)) * 2 + 1)
+        dp_ = cv2.GaussianBlur(cv2.dilate(dp_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg_, kg_))), (0, 0), max(0.8, 0.25 * gr_ * wf))
+        keep = np.maximum(keep, dp_)
     keep = np.clip(np.maximum(keep, hold), 0, 1).astype(np.float32)
     w = 1.0 - keep
     m = float(k) * z * (1.0 - np.clip(cv2.GaussianBlur(keep, (0, 0), max(0.8, 0.008 * wf)) * 1.5, 0, 1))
@@ -9808,6 +9836,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
     hC, wC = Cb.shape
     Cr0Y = Cr0 if Cr0.shape == Y.shape else cv2.resize(Cr0, (wY, hY), interpolation=cv2.INTER_LINEAR)
     give = np.zeros(Y.shape, np.float32)          # full give-back (luma and colour)
+    mgive = np.zeros(Y.shape, np.float32) if FINAL_MOLE_CAP is not None else None     # (FINAL_MOLE_CAP) the moles' capped give-back
     for job in rf.jobs:
         try:
             wf = job.wf_src * y_per_src if job.wf_src > 0 else 0.11 * max(job.scale, 200.0) * y_per_src
@@ -9863,7 +9892,10 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
                         fz_ = forehead_zone(job.face, (hY, wY), y_per_src, wf)
                         if fz_ is not None:
                             mm = mm * (1.0 - min(1.0, kft_ / FOREHEAD_BLOT_FULL) * np.clip(fz_ * 1.5, 0, 1))
-                    give = np.maximum(give, mm * float(np.clip(FINAL_MOLE, 0, 1)))
+                    if mgive is not None:
+                        mgive = np.maximum(mgive, mm * float(np.clip(FINAL_MOLE, 0, 1)))
+                    else:
+                        give = np.maximum(give, mm * float(np.clip(FINAL_MOLE, 0, 1)))
             if FINAL_LONG > 1e-4:
                 reg = None
                 if "armpit" in job.masks:
@@ -9965,6 +9997,15 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
         except Exception:
             import traceback
             traceback.print_exc()
+    if mgive is not None and mgive.max() > 1e-3:
+        c_ = max(1e-4, float(FINAL_MOLE_CAP))
+        d_ = Y - Y0
+        dc_ = np.where(d_ > 0, c_ * np.tanh(d_ / c_), d_)
+        back_ = np.where(d_ > 1e-4, 1.0 - dc_ / np.maximum(d_, 1e-4), 0.0) * mgive        # the share of the lift taken back
+        Y = Y + mgive * (dc_ - d_)
+        bC_ = M(back_.astype(np.float32), (hC, wC))
+        Cb = Cb + bC_ * (Cb0 - Cb)
+        Cr = Cr + bC_ * (Cr0 - Cr)
     if give.max() > 1e-3:
         Y = Y + give * (Y0 - Y)
         gC = M(give, (hC, wC))
@@ -11368,3 +11409,36 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
     o = ycc_to_rgb(Y, Cb, Cr)
     return [o[..., 1].astype(planes[0].dtype), o[..., 2].astype(planes[1].dtype), o[..., 0].astype(planes[2].dtype)] \
         + list(planes[3:])
+
+
+# (11/29, LNGSHOT BEEP BEEP 1100AM) a project's own constants: CONTOUR_ENGINE_CONST = JSON {"NAME": value, "SK.NAME": value, "DT.NAME": value}, set on the
+# engine (and skin.py / detect.py) when it is imported, so a render's worker processes, which inherit the environment, have them too. For what one
+# client wants and another does not (LNGSHOT: every dark dot goes and the nose's skin is evened; 2611 IWALY: moles stay, the nose is given back),
+# without changing the defaults. A name that is not a constant of the module is left out. ENV_CONSTS: what was set.
+def _env_consts() -> dict:
+    raw = os.environ.get("CONTOUR_ENGINE_CONST", "")
+    if not raw.strip():
+        return {}
+    import json as _json
+    import sys as _sys
+    try:
+        d = _json.loads(raw)
+    except Exception:
+        return {}
+    done = {}
+    for k, v in (d.items() if isinstance(d, dict) else ()):
+        if k.startswith("SK."):
+            mod, key = SK, k[3:]
+        elif k.startswith("DT."):
+            mod, key = DT, k[3:]
+        else:
+            mod, key = _sys.modules[__name__], k
+        if not key.isupper() or not hasattr(mod, key) or callable(getattr(mod, key)):
+            continue
+        old = getattr(mod, key)
+        setattr(mod, key, v if (isinstance(old, list) or not isinstance(v, list)) else tuple(v))
+        done[k] = v
+    return done
+
+
+ENV_CONSTS = _env_consts()
