@@ -158,6 +158,10 @@ def test_cases_file():
             assert k in d["consts"], c
         for vals in c.get("vals", {}).values():
             assert set(vals) <= keys, (c["id"], set(vals) - keys)
+        if c.get("preset"):
+            assert c["preset"] in d["presets"], c
+    for name, pre in d.get("presets", {}).items():
+        assert set(pre.get("amounts", {})) <= keys, (name, set(pre.get("amounts", {})) - keys)
     for name, cs in d["consts"].items():
         for k in cs:
             assert hasattr(EN, k), (name, k)

@@ -218,6 +218,24 @@ def one(case_id: str, tag: str, run: str):
         sp = SNAP / case["project"] / Path(pdef["path"]).name
         prj = Project.load(str(sp))
         cut = next(c for c in prj.cuts if c.name == case["cut"])
+        pre = cases.get("presets", {}).get(case.get("preset", "")) if case.get("preset") else None
+        if pre:            # a batch's values that were only in memory (2611 IWALY: iwaly_cut.py over every target of the cut)
+            from contour.core.params import default as _default, skin_basic_values
+            for person in cut.targets():
+                pp = cut.params_for(person.id)
+                if pre.get("reset", True):
+                    for k in list(pp.amounts):
+                        pp.amounts[k] = Curve(base=float(_default(k)))
+                if pre.get("skin_basic"):
+                    lvl, rem = pre["skin_basic"]
+                    for k, v in skin_basic_values(lvl, rem).items():
+                        pp.amounts[k] = Curve(base=float(v))
+                    pp.skin_basic = {"level": lvl, "remove": list(rem)}
+                for k, v in (pre.get("amounts") or {}).items():
+                    pp.amounts[k] = Curve(base=float(v))
+                for k, v in (pre.get("attrs") or {}).items():
+                    setattr(pp, k, v)
+        meta["targets"] = [int(p_.id) for p_ in cut.targets()]
         for pid, vals in (case.get("vals") or {}).items():
             pp = cut.params_for(int(pid))
             for k, v in vals.items():

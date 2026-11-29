@@ -88,6 +88,96 @@
     0.07
    ],
    "LIP_OPEN_MARGIN": 0.006
+  },
+  "IWALY": {
+   "ARMPIT": 0.0,
+   "ARMPIT_PIDS": null,
+   "ARMPIT_RAISE": null,
+   "ARMPIT_FOLD": 0.0,
+   "ARMPIT_THIN": [
+    0.15,
+    0.35
+   ],
+   "ARMPIT_BAND": 1.0,
+   "ARMPIT_FOLD_INSET": 0.0,
+   "ARMPIT_LIFT_INSET": 0.0,
+   "ARMPIT_LINES_MAX_BIG": 0.02,
+   "ARMPIT_FLAT_EPS": 8.0,
+   "ARMPIT_FLAT_R": 1.5,
+   "ARMPIT_LIFT_GAIN": 2.0,
+   "ARMPIT_PIT_W": 0.04,
+   "ARMPIT_OPEN": [
+    18.0,
+    26.0
+   ],
+   "ARMPIT_RADIAL": [
+    0.62,
+    0.9
+   ],
+   "ARMPIT_NEAR_CLOTH": [
+    0.32,
+    0.6
+   ],
+   "ARMPIT_CLOSE": 0.035,
+   "ARMPIT_ONE_SHOULDER": true,
+   "ARMPIT_LINE_HOLD": 1.0,
+   "ARMPIT_LINE_HANG": [
+    24.0,
+    30.0
+   ],
+   "ARMPIT_LINE_TOL": 20.0,
+   "ARMPIT_LINE_LEN": 0.2,
+   "ARMPIT_LINE_THR": [
+    0.03,
+    0.08
+   ],
+   "ARMPIT_LINE_EXT": 0.25,
+   "ARMPIT_LINE_SIG": 6.0,
+   "NOSE_SIDES": true,
+   "NOSE_SIDES_WING": 0.35,
+   "ALA_KEEP": 1.0,
+   "NASO_DEEP_NOSE": 1.0,
+   "NASO_DEEP_REACH": 0.15,
+   "NASO_REACH": 0.12,
+   "FOLD_BASE": {
+    "nasolabial": 0.35,
+    "mouth_lines": 0.35
+   },
+   "NASO_FOLD": {
+    "broad": 2.0,
+    "broad_cap": 0.15,
+    "level": 2.5,
+    "excl": [
+     0.05,
+     0.02
+    ],
+    "edge": [
+     0.012,
+     0.02
+    ],
+    "cap": [
+     0.15,
+     0.004
+    ]
+   },
+   "MOLE_KEEP": 1.0,
+   "HOLD_MOLE": [
+    0.15,
+    0.25
+   ],
+   "ARMPIT_LONG_KEEP": 0.0,
+   "ARMPIT_LONG_SPAN": 0.3,
+   "ARMPIT_LONG_ELONG": 4.0,
+   "CHIN_DIMPLE": 1.0,
+   "CHIN_LO": 0.02,
+   "CHIN_HI": 0.045,
+   "FINAL_NOSE": 1.0,
+   "FINAL_MOLE": 1.0,
+   "FINAL_BUMP": 1.0,
+   "FINAL_LONG": 0.0,
+   "FINAL_CHIN": 1.0,
+   "FINAL_NASO": 1.0,
+   "MOUTH_OPEN_KEEP": 0.75
   }
  },
  "projects": {
@@ -613,9 +703,12 @@
     50
    ],
    "issue": "작은 얼굴 팔자 미제거, 왼쪽 볼 마스크 경계 (11/23 피드백 f47)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c036",
@@ -626,9 +719,12 @@
     17
    ],
    "issue": "팔자 마스크가 콧방울 위로 올라가 코까지 보정 (f14)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c033_neck",
@@ -639,9 +735,12 @@
     4
    ],
    "issue": "목·어깨 쪽 잘못된 보정 (f0)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c033_nose",
@@ -652,9 +751,12 @@
     51
    ],
    "issue": "코 보정됨, 팔자 미제거, 얼굴 2개 (f48)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c045_fist",
@@ -665,9 +767,12 @@
     4
    ],
    "issue": "턱을 괸 주먹에 보정 (f0)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c057_jump",
@@ -678,9 +783,12 @@
     63
    ],
    "issue": "마스크 오류, 갑자기 튐 (f52, f61)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c057_off",
@@ -691,9 +799,12 @@
     164
    ],
    "issue": "보정 풀림 (f161)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c057_slide",
@@ -704,9 +815,12 @@
     176
    ],
    "issue": "마스크 흘러내림 (f173)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c057_edge",
@@ -717,9 +831,12 @@
     194
    ],
    "issue": "경계 보임, 보정 없음, 원 안의 원 (f184, f192, f193)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c021_lip",
@@ -730,9 +847,12 @@
     44
    ],
    "issue": "팔자 미제거, 입술 일부 지워짐 (f41)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c051_a",
@@ -743,9 +863,12 @@
     3
    ],
    "issue": "팔자 미제거 (f0)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c051_b",
@@ -756,9 +879,12 @@
     24
    ],
    "issue": "보정 풀림 (f21)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c043_hair",
@@ -769,9 +895,12 @@
     164
    ],
    "issue": "머리카락에 보정 (f161)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "iwaly_c004_six",
@@ -782,9 +911,12 @@
     23
    ],
    "issue": "6명 몸 보정 컷: 메모리, 속도 (FrameGate)",
-   "consts": [],
+   "consts": [
+    "IWALY"
+   ],
    "vals": {},
-   "spots": []
+   "spots": [],
+   "preset": "iwaly"
   },
   {
    "id": "wannago_t000",
@@ -831,5 +963,31 @@
    "vals": {},
    "spots": []
   }
- ]
+ ],
+ "presets": {
+  "iwaly": {
+   "about": "2611 IWALY 배치(iwaly_cut.py + iwaly_cfg.py)가 메모리에서만 넣은 값: 기본 보정 표준 + 입가·팔자·여드름 제거, 팔자·입가 100, 몸·무릎 끔",
+   "reset": true,
+   "skin_basic": [
+    "std",
+    [
+     "mouth",
+     "naso",
+     "acne"
+    ]
+   ],
+   "amounts": {
+    "nasolabial": 100,
+    "mouth_lines": 100,
+    "body_skin": 0,
+    "body_blemish": 0,
+    "knee_tone": 0
+   },
+   "attrs": {
+    "body_scope": "all",
+    "body_detail": 60.0,
+    "body_blemish_size": 40.0
+   }
+  }
+ }
 }
