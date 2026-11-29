@@ -75,6 +75,33 @@ def body_scope_set(v) -> set:
 BODY_MARK_KINDS = ("remove", "exclude")      # 몸 잡티 marks by hand: this spot goes / nothing is removed here
 
 
+def norm_face_marks(v) -> list:
+    """Face spot marks by hand (11/30, LNGSHOT WANNA GO teaser, the user: "뾰루지 확실하게 지워"): a spot the detector does not take on a small or
+    soft face, anchored to the face's landmarks so it follows the face through the cut: [{id, kind "remove", tri [i, j, k] (landmark indices),
+    bary [a, b, c] (the spot's centre = a L[i] + b L[j] + c L[k], a + b + c = 1; outside the triangle too), r (radius, share of the face width),
+    t0, t1 (the frames it is on, t1 -1: to the end), note, turn and area (optional: the face's turn and the triangle's area over the face width squared
+    where it was made; a frame whose face differs far from that has the mark faded out)}]. Marks that cannot be read are left out."""
+    out = []
+    for m in v or []:
+        try:
+            if m.get("kind", "remove") != "remove":
+                continue
+            tri = [int(x) for x in m["tri"]]
+            bary = [float(x) for x in m["bary"]]
+            if len(tri) != 3 or len(bary) != 3 or not all(0 <= x < 68 for x in tri) or abs(sum(bary) - 1.0) > 1e-3:
+                continue
+            d = dict(id=str(m.get("id") or uuid.uuid4().hex[:8]), kind="remove", tri=tri, bary=bary,
+                     r=min(0.08, max(0.003, float(m.get("r", 0.015)))), t0=int(m.get("t0", 0)), t1=int(m.get("t1", -1)),
+                     note=str(m.get("note") or ""))
+            for k in ("turn", "area"):             # the face as it was where the mark was made (its turn, the triangle's area / wf²)
+                if m.get(k) is not None:
+                    d[k] = float(m[k])
+            out.append(d)
+        except Exception:
+            continue
+    return out
+
+
 def norm_body_marks(v) -> list:
     """Body blemish marks as saved: [{id, kind, t, pts [[x, y], ...] and r in source pixels of frame t, part,
     uv [[u, v], ...], ru}] (retouch.bodyskin anchors them to a body part; a mark without a part stays where it
@@ -178,6 +205,7 @@ class PartParams:
     body_scope: str = "all"          # 'all' (전신) or body regions: neck, arm, torso, leg (norm_body_scope)
     body_memo: Dict[str, dict] = field(default_factory=dict)   # an effect switched off: its curve, to come back as it was
     body_marks: List[dict] = field(default_factory=list)       # 몸 잡티 marks by hand (norm_body_marks)
+    face_marks: List[dict] = field(default_factory=list)       # 얼굴 잡티 marks by hand, on the face's landmarks (norm_face_marks)
     cloth: str = "include"           # body edits and clothes: include | skirt (skirt, dress below the waist kept) | all
     feather: float = 50.0            # 0..100 how softly shape changes fade into their surroundings
     sculpt: Dict[int, List[float]] = field(default_factory=dict)   # dense face point index -> [du, dv]
@@ -282,6 +310,8 @@ class PartParams:
             out["body_memo"] = {k: dict(v) for k, v in self.body_memo.items()}
         if self.body_marks:
             out["body_marks"] = norm_body_marks(self.body_marks)
+        if self.face_marks:
+            out["face_marks"] = norm_face_marks(self.face_marks)
         return out
 
     @classmethod
@@ -316,6 +346,7 @@ class PartParams:
         from .params import BODY_SKIN_KEYS
         p.body_memo = {k: dict(v) for k, v in (d.get("body_memo") or {}).items() if k in BODY_SKIN_KEYS and isinstance(v, dict)}
         p.body_marks = norm_body_marks(d.get("body_marks"))
+        p.face_marks = norm_face_marks(d.get("face_marks"))
         p.cloth = d.get("cloth", "include") if d.get("cloth") in ("include", "skirt", "all") else "include"
         p.feather = float(d.get("feather", 50.0))
         p.sculpt = {int(k): [float(v[0]), float(v[1])] for k, v in (d.get("sculpt") or {}).items()}

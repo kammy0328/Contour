@@ -88,4 +88,4 @@ def test_the_stage_tells_the_last_pass_where_it_filled():
     import inspect
     from contour.retouch import engine as RE
     src = inspect.getsource(RE._process_ycc)
-    assert "red_filled_[id(job)]" in src and "_final_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, red_filled_)" in src
+    assert "red_filled_[id(job)]" in src and "_final_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, red_filled_" in src
