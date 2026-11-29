@@ -187,3 +187,29 @@ def test_a_sharp_crease_is_healed_when_the_guards_are_loosened():
         assert float((Yn - Y)[y - 3:y + 4, x - 3:x + 4].max()) > 0.5 * depth, "the crease still healed"
     finally:
         RE.FOLD_HEAL_KEEP_DARK, RE.FOLD_HEAL_KEEP_EDGE, RE.FOLD_HEAL_DEEP = keep
+
+
+def test_the_nose_wings_outline_keeps_its_guard():
+    """(FOLD_HEAL_NOSE_GUARD) with the guards loosened, a sharp dark line round the wing is lifted like a crease; on the nose's area the first guards hold it"""
+    w, n = 240.0, 560
+    lm = _lm(280.0, 220.0, w)
+    Y = np.full((n, n), 0.62, np.float32)
+    wx, wy = int(lm[31, 0]), int(lm[31, 1])
+    cv2.ellipse(Y, (wx + 4, wy - 4), (14, 12), 0, 100, 260, 0.44, 3, cv2.LINE_AA)       # the wing's outline, just outside landmark 31
+    Y = cv2.GaussianBlur(Y, (0, 0), 0.8)
+    band = np.zeros((n, n), np.float32)
+    cv2.line(band, (wx - 10, wy - 10), (int(lm[48, 0]) - 10, int(lm[48, 1])), 1.0, int(0.08 * w), cv2.LINE_AA)
+    band = cv2.GaussianBlur(band, (0, 0), 4)
+    out = np.zeros((n, n), np.uint8)
+    cv2.ellipse(out, (wx + 4, wy - 4), (14, 12), 0, 100, 260, 255, 3)
+    on = out > 0
+    keep = (RE.FOLD_HEAL_KEEP_DARK, RE.FOLD_HEAL_KEEP_EDGE, RE.FOLD_HEAL_NOSE_GUARD, RE.FOLD_HEAL_GROW)
+    try:
+        RE.FOLD_HEAL_KEEP_DARK, RE.FOLD_HEAL_KEEP_EDGE, RE.FOLD_HEAL_GROW = 0.32, (0.7, 1.0), 0.10
+        lift_loose = float((_heal(Y, band, lm) - Y)[on].max())
+        RE.FOLD_HEAL_NOSE_GUARD = (0.38, 0.025)
+        lift_guard = float((_heal(Y, band, lm) - Y)[on].max())
+        assert lift_loose > 0.04, "(loosened, the outline was lifted: %.3f)" % lift_loose
+        assert lift_guard < 0.5 * lift_loose, "guarded: %.3f against %.3f" % (lift_guard, lift_loose)
+    finally:
+        RE.FOLD_HEAL_KEEP_DARK, RE.FOLD_HEAL_KEEP_EDGE, RE.FOLD_HEAL_NOSE_GUARD, RE.FOLD_HEAL_GROW = keep

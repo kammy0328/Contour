@@ -9005,7 +9005,7 @@ def _nose_give_back(Y: np.ndarray, Y0: np.ndarray, w: np.ndarray, s: float) -> n
     return Y - w * back
 
 
-def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
+def _nose_area(lm: np.ndarray, shape, wf: float, wing: Optional[float] = None, pad: Optional[float] = None) -> Optional[np.ndarray]:
     """0..1: the nose with its side walls (inner eye corners to the wings), its wings and nostrils, grown by FINAL_NOSE_PAD (lm in px of shape)."""
     if lm is None or lm.shape[0] < 48 or not np.isfinite(lm[[27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 42], :2]).all():
         return None
@@ -9021,7 +9021,7 @@ def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
                 d = L[i] - c
                 n = float(np.linalg.norm(d))
                 if n > 1e-6:
-                    pts.append((L[i] + d / n * FINAL_NOSE_WING * bw)[None])
+                    pts.append((L[i] + d / n * (FINAL_NOSE_WING if wing is None else float(wing)) * bw)[None])
         # the nostrils' lower rim: a little below the base
         dn = c - L[27] if ok[27] else c - L[30]
         nd = float(np.linalg.norm(dn))
@@ -9030,7 +9030,7 @@ def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
     P = np.vstack([p_ for p_ in pts if len(p_)])
     if len(P) < 3:
         return None
-    pad = max(2, int(round(FINAL_NOSE_PAD * wf)))
+    pad = max(2, int(round((FINAL_NOSE_PAD if pad is None else float(pad)) * wf)))
     x0, y0 = int(max(0, P[:, 0].min() - 3 * pad)), int(max(0, P[:, 1].min() - 3 * pad))
     x1, y1 = int(min(shape[1], P[:, 0].max() + 3 * pad)), int(min(shape[0], P[:, 1].max() + 3 * pad))
     if x1 - x0 < 4 or y1 - y0 < 4:
@@ -9590,6 +9590,9 @@ FOLD_HEAL_BIG = 1.0                                  # (11/29, 1129 2nd: the use
 FOLD_HEAL_KEEP_DARK = None                           # (11/29, LNGSHOT 1100AM: the user healed c087's and c023's creases whole, a sharp line 0.12..0.26 darker than the skin round it at
                                                      # the fine scale and with an edge of 0.2..0.65, which the heal kept as a strand or a hard edge) the heal leaves what is darker than
 FOLD_HEAL_KEEP_EDGE = (0.20, 0.35)                   # this (relative, rising to 1.6 times it; None = FINAL_NASO_MAXDARK) or has an edge from [0] to [1] (relative gradient)
+FOLD_HEAL_NOSE_GUARD = None                          # (11/29, with the guards above loosened: c023 f15..f25's and c030's nose wings had their outlines lifted, by up to 23 levels; the
+                                                     # user's own work keeps them) (wing, pad): on the nose and its wings (_nose_area with these, see FINAL_NOSE_WING / _PAD) the guards
+                                                     # keep their first values. None = off
 FOLD_HEAL_DEEP = None                                # (11/29, with the guards above loosened: c023 f13's nostril, seen from below, lay outside the nose landmarks' hull and its rim was
                                                      # lifted by 32 levels) (lo, hi, k, grow): what is darker than the skin round it by lo .. hi (relative, a black top-hat k of the face
                                                      # width wide; a nostril 0.6..0.97, the creases 0.29..0.44) is held, with grow of the face width round it. None = off
@@ -9670,7 +9673,18 @@ def _fold_heal(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, Y0: np.ndarray, ba
     keep = _ss(kd_, 1.6 * kd_, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02))
     rq = cv2.GaussianBlur(r0, (0, 0), 1.0)
     gx_, gy_ = cv2.Sobel(rq, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(rq, cv2.CV_32F, 0, 1, ksize=3)
-    keep = np.maximum(keep, _ss(float(FOLD_HEAL_KEEP_EDGE[0]), float(FOLD_HEAL_KEEP_EDGE[1]), np.hypot(gx_, gy_) / 8.0 * max(2.0, 0.02 * wf) / (f0 + 0.02)))
+    eg_ = np.hypot(gx_, gy_) / 8.0 * max(2.0, 0.02 * wf) / (f0 + 0.02)
+    keep = np.maximum(keep, _ss(float(FOLD_HEAL_KEEP_EDGE[0]), float(FOLD_HEAL_KEEP_EDGE[1]), eg_))
+    if FOLD_HEAL_NOSE_GUARD is not None:
+        # (FOLD_HEAL_NOSE_GUARD) on the nose and round its wings the guards stay at their first values: a wing's outline is a sharp dark line too
+        try:
+            na_ = _nose_area(np.asarray(L, np.float32), shp, wf, wing=float(FOLD_HEAL_NOSE_GUARD[0]), pad=float(FOLD_HEAL_NOSE_GUARD[1]))
+            if na_ is not None:
+                k0_ = np.maximum(_ss(FINAL_NASO_MAXDARK, 1.6 * FINAL_NASO_MAXDARK, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02)), _ss(0.20, 0.35, eg_))
+                keep = np.maximum(keep, k0_ * np.clip(na_, 0, 1))
+        except Exception:
+            import traceback
+            traceback.print_exc()
     keep = cv2.dilate(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
     if FOLD_HEAL_DEEP is not None:
         lo_, hi_, kk_, gr_ = (float(v_) for v_ in FOLD_HEAL_DEEP)
