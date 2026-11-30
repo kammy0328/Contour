@@ -20,5 +20,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "엔진 상수 프로젝트 저장, 초점 밖 늦은 판정, 709 시트. IWALY c057 4케이스 변화(초점 밖 양옆 인물 보정 안 함) 사용자 승인 (11/30)"
+ },
+ {
+  "tree": "a237c3fa6166",
+  "code": "bf398e26f9b3",
+  "run": "R5_release",
+  "at": "2026-11-30 13:51:39",
+  "cases": 37,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.29.0 릴리스 후보: 37 동일"
  }
 ]
