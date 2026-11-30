@@ -258,7 +258,7 @@ def one(case_id: str, tag: str, run: str):
         # the people's faces on these frames (from the cut's tracks): the boxes the compare looks in
         boxes = {}
         st = TrackStore.load(prj.cut_dir(cut) / "tracks.npz")
-        pids = case.get("persons") or [p.id for p in cut.targets()]
+        pids = case.get("persons") or [p.id for p in cut.persons]      # (every person: one the render protects shows on the sheet too)
         for pid in pids:
             try:
                 ix = st.index(int(pid))
@@ -271,6 +271,7 @@ def one(case_id: str, tag: str, run: str):
                 wf = float(np.hypot(*(L[16] - L[0])))
                 c = L.mean(0)
                 boxes.setdefault(str(pid), {})[str(t - a)] = [float(c[0]), float(c[1]), wf]
+        meta["roles"] = {str(q.id): [q.role, getattr(q, "hold", "")] for q in cut.persons}     # (after the render: a late focus check may protect)
         snapj = json.loads((sp / "snap.json").read_text(encoding="utf-8"))
         meta.update(ok=True, seconds=round(el, 1), frames=int(rep.frames), s_per_frame=round(el / max(1, b - a), 2),
                     warnings=[str(w)[:200] for w in (rep.warnings or [])][:10], accel=getattr(rep, "accel", ""),
@@ -422,13 +423,30 @@ def compare_case(ff, case_id: str, run: str, base: str) -> dict:
     res["spill"] = {"new": spill_new, "base": spill_base}
     # verdict
     hard = []
+    # a person the code under test does not retouch (protected: out of focus, ...) while the approved result did is named, not a regression:
+    # the sheet shows it and the user approves it or not
+    off = set()
+    for pid, (role, hold) in (m.get("roles") or {}).items():
+        if role == "target":
+            continue
+        key = "p" + pid
+        off.add(key)
+        if "roles" in bm:
+            was = (bm["roles"].get(pid) or ["target"])[0] == "target"
+        else:                                   # (an approved result from before roles were written: did it retouch the person?)
+            was = any(fr.get("persons", {}).get(key, {}).get("amount_base", 0) >= PRESENT_FLOOR
+                      and fr["persons"][key]["amount"] < PRESENT_MIN * fr["persons"][key]["amount_base"] for fr in per)
+        if was:
+            res["notes"].append("%s: 이번 코드에서 보정 안 함 (%s%s)" % (key, role, ", " + hold if hold else ""))
     for fr in per:
         for key, q in fr.get("persons", {}).items():
+            if key in off:
+                continue
             if q["amount_base"] >= PRESENT_FLOOR and q["amount"] < PRESENT_MIN * q["amount_base"]:
                 hard.append("f%d %s 보정이 빠지거나 약해짐 (%.2f → %.2f 레벨)" % (fr["t"], key, q["amount_base"], q["amount"]))
     # through time, robust to the face moving: (1) the retouch's strength may not swing from frame to frame more than the approved one's;
     # (2) a single frame may not stand out from the approved result far more than the frames round it (a patch on one frame: 튐)
-    for key in sorted({k for fr in per for k in fr.get("persons", {})}):
+    for key in sorted({k for fr in per for k in fr.get("persons", {})} - off):
         ser = [(fr["t"], fr["persons"][key]) for fr in per if key in fr.get("persons", {})]
         for (t0, q0), (t1, q1) in zip(ser, ser[1:]):
             dn, db = abs(q1["amount"] - q0["amount"]), abs(q1["amount_base"] - q0["amount_base"])
@@ -452,7 +470,7 @@ def compare_case(ff, case_id: str, run: str, base: str) -> dict:
     if hard:
         res["verdict"] = "회귀"
         res["notes"] = hard + res["notes"]
-    elif mx <= SAME_LEVEL and len(per) == n:
+    elif mx <= SAME_LEVEL and len(per) == n and not any("보정 안 함" in x for x in res["notes"]):
         res["verdict"] = "동일"
     else:
         res["verdict"] = "변화"

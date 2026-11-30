@@ -214,3 +214,25 @@ def test_sheet(rg, tmp_path):
     finally:
         CO.manager = real
     assert seen and seen[0] == "ARRI LogC4"
+
+
+def test_person_protected_now(rg, tmp_path):
+    """A person the new code protects (a late focus check) while the approved result retouched it: 변화 with a note, not 회귀."""
+    m0 = _case(rg, rg.BASE / "c1", _approved(rg), tmp_path / "src.mov", run="r0")
+    m0["roles"] = {"0": ["target", ""]}
+    (rg.BASE / "c1" / "meta.json").write_text(json.dumps(m0), encoding="utf-8")
+    m1 = _case(rg, rg.RUNS / "r1" / "c1", [f.copy() for f in rg._src[A:B]], tmp_path / "src.mov")     # no retouch at all
+    m1["roles"] = {"0": ["protect", "defocus"]}
+    (rg.RUNS / "r1" / "c1" / "meta.json").write_text(json.dumps(m1), encoding="utf-8")
+    r = rg.compare_case(rg._ffmpeg(), "c1", "r1", "baseline")
+    assert r["verdict"] == "변화", r
+    assert any("p0" in n and "defocus" in n for n in r["notes"]), r["notes"]
+
+
+def test_protected_in_both_is_same(rg, tmp_path):
+    """A person protected in the approved result too (no roles written then) does not make a same result a change."""
+    _case(rg, rg.BASE / "c1", _approved(rg), tmp_path / "src.mov", run="r0")
+    m1 = _case(rg, rg.RUNS / "r1" / "c1", _approved(rg), tmp_path / "src.mov")
+    m1["roles"] = {"0": ["target", ""], "1": ["protect", ""]}
+    (rg.RUNS / "r1" / "c1" / "meta.json").write_text(json.dumps(m1), encoding="utf-8")
+    assert rg.compare_case(rg._ffmpeg(), "c1", "r1", "baseline")["verdict"] == "동일"
