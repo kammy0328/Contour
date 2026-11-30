@@ -98,6 +98,7 @@ class Job:
     body_size: float = 0.4                 # 0..1 largest spot taken by the body blemish removal
     bdet: Optional[dict] = None            # the body's spot candidates of this frame (retouch.bodyspots)
     bmarks: Optional[list] = None          # the operator's body spot marks as they lie on this frame
+    fmarks: Optional[list] = None          # the operator's face spot marks on this frame (FACE_MARKS: norm_face_marks entries)
     forehead_hold: Optional[float] = None  # the forehead's hold from the skin stage of this frame (SKIN_FOREHEAD_HOLD / SKIN_FOREHEAD_AUTO); None = SKIN_FOREHEAD_HOLD
     forehead_cover: Optional[float] = None # how much of the lower forehead hair covers on this frame (SKIN_FOREHEAD_AUTO), for the record
     tone: Optional[dict] = None            # where the knees and the belly are (retouch.bodytone.person_geometry), source px
@@ -2768,6 +2769,7 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
             jj.body_keep = float(np.clip(getattr(pp, "body_detail", 60.0) / 100.0, 0, 1))
             jj.body_size = float(np.clip(getattr(pp, "body_blemish_size", 40.0) / 100.0, 0, 1))
             jj.bmarks = _body_marks(st, j.p, t, pp, jj.v)
+            jj.fmarks = _face_marks_on(pp, t)
             if j.skin is not None:
                 jj.skin = _copy.copy(j.skin)
                 jj.skin.strength = float(np.clip(jj.v["skin"], 0, 1))
@@ -3187,6 +3189,139 @@ BODY_STEADY_HOLD = 2.5      # a neighbour's skin counts where this frame's own m
 
 def _gray(px, t: int) -> np.ndarray:
     return cv2.cvtColor(np.asarray(px.frame(t)), cv2.COLOR_RGB2GRAY)
+
+
+# (11/30, LNGSHOT WANNA GO teaser, the user: "뾰루지 있는 부분만 자연스럽게 제거" and "뾰루지 확실하게 지워 인식 안되면 엔진을 개선하고") on a face
+# 170 px wide in a 4K wide shot the pimples are 3 to 5 px, soft, and hardly redder than the skin round them (Cr +2..3 of 255 at the nose's scab): the
+# detector's thresholds take none of them, and on the nose a dark spot is the nose's own (FINAL_NOSE gives it back). A spot marked by hand on the face
+# (PartParams.face_marks, core.project.norm_face_marks) is anchored to three landmarks (barycentric) and follows the face; on every frame of its range
+# where those landmarks are there it is filled from the skin round it as a found spot is (_spot_fill, sure: brightness and colour, the finest grain
+# band kept), and the last pass gives nothing of it back (not the nose's shape, not a mole). FACE_MARKS 0 = off.
+FACE_MARKS = 1.0
+FACE_MARK_SOFT = 0.45      # the mark's edge: soft over this share of its radius beyond it
+FACE_MARK_RING = 3.0       # the skin it is filled from: within this many radii (the face's skin there, the mark's own disk out)
+FACE_MARK_TURN = (0.12, 0.27)    # the face turned this much further than where the mark was made: the mark fades out (on a turned face the anchor
+                                 # triangle no longer holds the spot's place: a mark on the forehead slid onto the cap's shade, 11/30 f60)
+FACE_MARK_AREA = (0.55, 0.35)    # the anchor triangle's area (over the face width squared) under this share of where the mark was made: fades out by the second
+
+
+def _face_marks_on(pp, t: int) -> Optional[list]:
+    """The person's face spot marks that are on frame t (None: none)."""
+    ms = getattr(pp, "face_marks", None)
+    if not ms or FACE_MARKS <= 0:
+        return None
+    out = [m for m in ms if int(m.get("t0", 0)) <= int(t) and (int(m.get("t1", -1)) < 0 or int(t) <= int(m.get("t1", -1)))]
+    return out or None
+
+
+def face_mark_disks(job, shape, y_per_src: float, wf: float) -> Optional[np.ndarray]:
+    """0..1 at `shape` (the Y plane): the job's face marks on this frame, soft disks; None when there are none or the face is not there."""
+    if not getattr(job, "fmarks", None) or job.face is None or wf <= 0:
+        return None
+    L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+    hY, wY = shape
+    out = None
+    for m in job.fmarks:
+        try:
+            tri = [int(x) for x in m["tri"]]
+            P = L[tri]
+            if not np.isfinite(P).all():
+                continue
+            c = (np.asarray(m["bary"], np.float32)[:, None] * P).sum(0)
+            r = max(1.0, float(m["r"]) * wf)
+            g = 1.0
+            if m.get("turn") is not None:
+                dt_ = face_turn(L) - float(m["turn"])
+                g *= float(1.0 - np.clip((abs(dt_) - FACE_MARK_TURN[0]) / max(1e-3, FACE_MARK_TURN[1] - FACE_MARK_TURN[0]), 0.0, 1.0))
+            if m.get("area"):
+                ar_ = 0.5 * abs(float((P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) - (P[1][1] - P[0][1]) * (P[2][0] - P[0][0]))) / (wf * wf)
+                q_ = ar_ / max(1e-9, float(m["area"]))
+                q_ = min(q_, 1.0 / max(q_, 1e-6))
+                g *= float(np.clip((q_ - FACE_MARK_AREA[1]) / max(1e-3, FACE_MARK_AREA[0] - FACE_MARK_AREA[1]), 0.0, 1.0))
+            if g < 0.02:
+                continue
+            if not (-2 * r <= c[0] < wY + 2 * r and -2 * r <= c[1] < hY + 2 * r):
+                continue
+            R = int(np.ceil(r * (1 + 2 * FACE_MARK_SOFT))) + 2
+            x0, y0 = max(0, int(c[0]) - R), max(0, int(c[1]) - R)
+            x1, y1 = min(wY, int(c[0]) + R + 1), min(hY, int(c[1]) + R + 1)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+            d = np.hypot(xx - c[0], yy - c[1])
+            disk = np.clip(1.0 - (d - r) / max(0.5, FACE_MARK_SOFT * r), 0.0, 1.0)
+            disk = g * disk * disk * (3.0 - 2.0 * disk)
+            if out is None:
+                out = np.zeros(shape, np.float32)
+            out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], disk)
+        except Exception:
+            continue
+    return out
+
+
+def _harmonic_fill(P: np.ndarray, hole: np.ndarray, soft: np.ndarray, valid: np.ndarray, sig: float, iters: int = 0) -> np.ndarray:
+    """P with what lies in `hole` (bool) replaced by the smooth surface its surround gives (a membrane: Laplace's equation with the surround's
+    values at its edge, so a gradient across it, the light of a nose's bridge running down to its tip, goes on through it); only the surround
+    that is `valid` (skin) is listened to. What is finer than `sig` of P stays (the grain), the change is laid on by `soft` (0..1)."""
+    low = cv2.GaussianBlur(P.astype(np.float32), (0, 0), max(0.5, sig))
+    Hm = low.copy()
+    if hole.any():
+        ring = cv2.dilate(hole.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & ~hole & valid
+        Hm[hole] = float(low[ring].mean()) if ring.any() else float(low[hole].mean())
+    w = (valid | hole).astype(np.float32)
+    n = iters or int(max(60, 2.5 * hole.sum() ** 0.5 * 10))
+    for _ in range(min(n, 600)):
+        num = np.zeros_like(Hm)
+        den = np.zeros_like(Hm)
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            num += np.roll(Hm * w, (dy, dx), (0, 1))
+            den += np.roll(w, (dy, dx), (0, 1))
+        upd = num / np.maximum(den, 1e-6)
+        Hm = np.where(hole & (den > 0), upd, Hm)
+    return P + soft * (Hm - low)
+
+
+def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
+    """FACE_MARKS: the job's marked spots filled from the face's skin round them (_harmonic_fill: brightness and colour, the light's run across
+    them kept, the finest grain kept). Returns (Y, Cb, Cr, disks or None)."""
+    disks = face_mark_disks(job, Y.shape, y_per_src, wf)
+    if disks is None or float(disks.max()) < 0.05:
+        return Y, Cb, Cr, None
+    hY, wY = Y.shape
+    hC, wC = Cb.shape
+    rmax = max(float(m["r"]) for m in job.fmarks) * wf
+    skin_ = None
+    for nm_ in ("skinx", "skin", "neck"):          # (not the tone's area: it reaches over a cap's brim, whose grey was filled with the forehead's dark)
+        if nm_ in job.masks:
+            a_ = M(job.masks[nm_], (hY, wY))
+            skin_ = a_ if skin_ is None else np.maximum(skin_, a_)
+    if skin_ is not None:
+        disks = disks * np.clip(skin_ * 1.5, 0, 1)         # what of a mark lies off the skin (a brim, a brow, hair) stays as it is
+        if float(disks.max()) < 0.05:
+            return Y, Cb, Cr, None
+    r_ = _roi(disks, int(FACE_MARK_RING * rmax) + 4)
+    if r_ is None:
+        return Y, Cb, Cr, None
+    y0, y1, x0, x1 = r_
+    k = float(np.clip(FACE_MARKS, 0, 1))
+    d_ = disks[y0:y1, x0:x1]
+    hole = d_ > 0.08
+    valid = np.ones_like(hole) if skin_ is None else (skin_[y0:y1, x0:x1] > 0.35)
+    sig = float(np.clip(GRAIN_SIGMA * _ph(hY) / 1080.0 * 0.5, 0.6, 1.2))     # (what is finer than about half the grain band stays)
+    Y = Y.astype(np.float32, copy=True)
+    Y[y0:y1, x0:x1] = _harmonic_fill(Y[y0:y1, x0:x1], hole, k * d_, valid, sig)
+    if Cb.shape == Y.shape:
+        c0, c1, e0, e1, dc_, hc_, vc_ = y0, y1, x0, x1, d_, hole, valid
+    else:
+        c0, c1, e0, e1 = _croi(y0, y1, x0, x1, Y.shape, Cb.shape)
+        dc_ = cv2.resize(d_, (e1 - e0, c1 - c0), interpolation=cv2.INTER_AREA)
+        hc_ = dc_ > 0.08
+        vc_ = cv2.resize(valid.astype(np.uint8), (e1 - e0, c1 - c0), interpolation=cv2.INTER_NEAREST).astype(bool)
+    Cb = Cb.astype(np.float32, copy=True)
+    Cr = Cr.astype(np.float32, copy=True)
+    Cb[c0:c1, e0:e1] = _harmonic_fill(Cb[c0:c1, e0:e1], hc_, k * dc_, vc_, max(0.6, sig * cs))
+    Cr[c0:c1, e0:e1] = _harmonic_fill(Cr[c0:c1, e0:e1], hc_, k * dc_, vc_, max(0.6, sig * cs))
+    return Y, Cb, Cr, disks
 
 
 def _body_marks(st, p: int, t: int, pp, v) -> Optional[list]:
@@ -4788,6 +4923,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         else:
                             job.bdet = get("bdet", mk_bdet, bkey, btok)
                         job.bmarks = _body_marks(st, p, t, pp, v)
+                        job.fmarks = _face_marks_on(pp, t)
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -8793,8 +8929,22 @@ def _thin_fine(before: np.ndarray, after: np.ndarray, m: np.ndarray, amount: flo
     return out
 
 
-def _redness(Cb, Cr, Y, mC, mY, k: float, wf: float, cs: float):
-    """Bring red patches (cheeks, around the nose) back to the face's own skin colour."""
+# (11/30, LNGSHOT WANNA GO teaser, the client: "우진이 볼이 발그스레한데 좀 덜어낼 수 있을까요?", "오율 코 끝이 빨개서 빨간 느낌 덜어낼 수 있을까요?")
+# REDNESS_BROAD keeps a colour spread wider than a spot (the user of 11/17: the blush is part of the look), so a flushed cheek and a red nose tip stayed
+# at any 홍조. 홍조 넓게 ("redness_wide", a person's share 0..1) lowers the reference from the patch's surroundings to the face's own skin colour
+# (REDNESS_WIDE_PCT), so a broad red is evened out as well, and (as it is the face's colour that is asked to change) the face is no longer held to its
+# old mean colour by the same share. The ceiling of the change grows to REDNESS_WIDE_CAP.
+REDNESS_WIDE_CAP = 0.16
+REDNESS_WIDE_PCT = 50       # the face's own skin colour a broad red is taken down to: this percentile of the smoothed Cr on the face (what is redder
+                            # than the face's middle goes, what is not stays: the face does not turn sallow)
+# the nose keeps its shape in the last pass (FINAL_NOSE gives back every stage's change there, its colour whole), which took a red nose tip's evening back:
+# with 홍조 넓게, this share of what the redness stage did to the colour on the nose stays (its light is still given back; nothing else of the nose moves)
+REDNESS_WIDE_NOSE = 1.0
+
+
+def _redness(Cb, Cr, Y, mC, mY, k: float, wf: float, cs: float, kw: float = 0.0):
+    """Bring red patches (cheeks, around the nose) back to the face's own skin colour. kw (홍조 넓게): how far a broad red (a flushed cheek, a red nose
+    tip) is taken down too."""
     r = _roi(mC, 4)
     if r is None or k < 1e-4:
         return Y, Cb, Cr
@@ -8811,11 +8961,17 @@ def _redness(Cb, Cr, Y, mC, mY, k: float, wf: float, cs: float):
     cr_ref = float(np.percentile(crs[sel], 35))
     low = sel & (crs <= cr_ref)
     cb_ref = float(np.median(cbs[low])) if low.sum() > 10 else float(np.median(cbs[sel]))
+    kw = float(np.clip(kw, 0.0, 1.0))
+    cap = 0.12 + kw * (REDNESS_WIDE_CAP - 0.12)
     if REDNESS_BROAD > 0:
         broad = _gm(crs, mm, max(2.0, REDNESS_BROAD * wf * cs))
-        ex = np.clip(crs - np.maximum(broad, cr_ref), 0, 0.12)
+        ref = np.maximum(broad, cr_ref)
+        if kw > 1e-4:
+            cr_mid = float(np.percentile(crs[sel], REDNESS_WIDE_PCT))
+            ref = ref - kw * np.clip(ref - cr_mid, 0, None)
+        ex = np.clip(crs - ref, 0, cap)
     else:
-        ex = np.clip(crs - cr_ref, 0, 0.12)
+        ex = np.clip(crs - cr_ref, 0, cap)
     on = _ss(0.0, 0.025, ex)
     Cro, Cbo = Cr.astype(np.float32, copy=True), Cb.astype(np.float32, copy=True)
     dcr = -k * 0.85 * mm * ex
@@ -8824,8 +8980,8 @@ def _redness(Cb, Cr, Y, mC, mY, k: float, wf: float, cs: float):
         # the face keeps its own average colour: only the patches are evened out (cut 009, user 16:46: at 강하게 the
         # skin read paler and cooler, the redness step alone took dE 0.6-0.7 off the face's mean colour)
         wsum = float((mm * mm).sum()) + 1e-6
-        dcr = dcr - mm * (float((dcr * mm).sum()) / wsum)
-        dcb = dcb - mm * (float((dcb * mm).sum()) / wsum)
+        dcr = dcr - (1.0 - kw) * mm * (float((dcr * mm).sum()) / wsum)
+        dcb = dcb - (1.0 - kw) * mm * (float((dcb * mm).sum()) / wsum)
     Cro[c0:c1, d0:d1] = cr + dcr
     Cbo[c0:c1, d0:d1] = cb + dcb
     # red patches also read a little dark
@@ -10070,9 +10226,10 @@ def _neck_strands(Y0: np.ndarray, m: np.ndarray, axis, wf: float) -> Optional[np
     return out
 
 
-def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
+def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=None, marks=None):
     """The last pass (FINAL_*): see the constants. Y0/Cb0/Cr0: the planes as they came in. spots: {id(job): where the blemish stage filled a red
-    spot, 0..1 at Y's size} (NOSE_PIMPLE)."""
+    spot, 0..1 at Y's size} (NOSE_PIMPLE). red_wide: {id(job): (dCb, dCr) of the redness stage with 홍조 넓게} (REDNESS_WIDE_NOSE). marks: {id(job):
+    the face marks filled, 0..1 at Y's size} (FACE_MARKS: neither the nose's give-back nor a mole's reaches them)."""
     slid_ = any(float(getattr(j_, "v", {}).get(k_, 0.0)) > 1e-4 for j_ in rf.jobs for k_ in ("bumps", "chin_lines", "nasolabial"))
     neck_ = NECK_STRAND is not None and any("neck" in getattr(j_, "masks", {}) for j_ in rf.jobs)
     if not (FINAL_NOSE > 1e-4 or FINAL_MOLE > 1e-4 or FINAL_BUMP > 1e-4 or FINAL_LONG > 1e-4 or FINAL_CHIN > 1e-4 or FINAL_NASO > 1e-4 or FOLD_HEAL > 1e-4
@@ -10092,6 +10249,9 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
                 nm = _nose_area(lmY, (hY, wY), wf)
                 if nm is not None:
                     nm = nm * float(np.clip(FINAL_NOSE, 0, 1))
+                    fk_ = marks.get(id(job)) if marks else None
+                    if fk_ is not None and fk_.shape == nm.shape:
+                        nm = nm * (1.0 - np.clip(cv2.dilate(fk_, np.ones((3, 3), np.uint8)) * 1.5, 0.0, 1.0))
                     rs_ = spots.get(id(job)) if spots else None
                     if rs_ is not None and NOSE_PIMPLE > 1e-4 and rs_.shape == nm.shape:
                         # (NOSE_PIMPLE) a red spot filled on the nose stays filled: out of the give-back, with the fill's own reach
@@ -10121,6 +10281,11 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
                     nC = M(nm, (hC, wC))
                     Cb = Cb + nC * (Cb0 - Cb)
                     Cr = Cr + nC * (Cr0 - Cr)
+                    rw_ = red_wide.get(id(job)) if red_wide else None
+                    if rw_ is not None and rw_[0].shape == Cb.shape:
+                        kn_ = float(np.clip(REDNESS_WIDE_NOSE, 0, 1)) * nC
+                        Cb = Cb + kn_ * rw_[0]
+                        Cr = Cr + kn_ * rw_[1]
             # where moles and bumps are looked for: the skin, and the landmarks' outline of the face (the skin mask leaves out spots of a strong
             # colour or a hard edge as "things": c029 f4's bump lay outside it)
             spot_reg = skin
@@ -10131,6 +10296,9 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None):
                 spot_reg = hull_ if skin is None else np.maximum(skin, hull_)
             if FINAL_MOLE > 1e-4 and spot_reg is not None and job.wf_src > 0:
                 mm = _final_moles(Y0, Cr0Y, spot_reg, wf, lmY)
+                fk_ = marks.get(id(job)) if marks else None
+                if mm is not None and fk_ is not None and fk_.shape == mm.shape:
+                    mm = mm * (1.0 - np.clip(cv2.dilate(fk_, np.ones((3, 3), np.uint8)) * 1.5, 0.0, 1.0))
                 if mm is not None:
                     kft_ = float(np.clip(job.v.get("forehead_tone", 0.0), 0, 1))
                     if FOREHEAD_BLOT is not None and kft_ > 1e-4 and job.face is not None:
@@ -10297,6 +10465,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
     Cr = Cr.astype(np.float32, copy=True)
     Y_in, Cb_in, Cr_in = Y.copy(), Cb.copy(), Cr.copy()
     red_filled_: dict = {}                         # id(job) -> where the blemish stage filled a red spot (NOSE_PIMPLE)
+    red_wide_: dict = {}                           # id(job) -> (dCb, dCr) of the redness stage with 홍조 넓게 (REDNESS_WIDE_NOSE)
+    marks_filled_: dict = {}                       # id(job) -> the face marks filled (FACE_MARKS), 0..1 at Y's size: nothing given back there
 
     def M(m, shape):
         if m.shape == shape:
@@ -10439,6 +10609,15 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             try:
                 with _tm("apply.belly_fold"):
                     Y, Cb, Cr = BTN.belly_fold(Y, Cb, Cr, bmY, job.tone["belly"], float(np.clip(v["belly_fold"], 0, 1)), y_per_src)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        # 0a. face spots marked by hand (FACE_MARKS): filled first, as found spots are
+        if getattr(job, "fmarks", None) and FACE_MARKS > 0 and job.face is not None:
+            try:
+                Y, Cb, Cr, fmd_ = _face_marks_fill(Y, Cb, Cr, job, y_per_src, wf, cs, M)
+                if fmd_ is not None:
+                    marks_filled_[id(job)] = fmd_
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -11231,7 +11410,11 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         # 3c. redness
         if "tone" in job.masks and v.get("redness", 0) > 1e-4:
             k = float(np.clip(v["redness"], 0, 1))
-            Y, Cb, Cr = _redness(Cb, Cr, Y, M(job.masks["tone"], (hC, wC)), None, k, wf, cs)
+            kw_ = float(v.get("redness_wide", 0.0) or 0.0)
+            Cb_r0, Cr_r0 = Cb, Cr
+            Y, Cb, Cr = _redness(Cb, Cr, Y, M(job.masks["tone"], (hC, wC)), None, k, wf, cs, kw_)
+            if kw_ > 1e-4 and REDNESS_WIDE_NOSE > 1e-4:
+                red_wide_[id(job)] = ((Cb - Cb_r0).astype(np.float32), (Cr - Cr_r0).astype(np.float32))
         # 4. skin tone
         if "tone" in job.masks and any(abs(v[k]) > 1e-4 for k in ("skin_bright", "skin_warm", "skin_sat")):
             mY = M(job.masks["tone"], (hY, wY))
@@ -11347,7 +11530,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         for ci, Cx in enumerate((Cb, Cr)):
                             nc = _grain((c1 - c0, d1 - d0), sizec * 1.3, seed + 7 + ci)
                             Cx[c0:c1, d0:d1] += mC[c0:c1, d0:d1] * nc * (0.016 * cg)
-    Y, Cb, Cr = _final_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, red_filled_)
+    Y, Cb, Cr = _final_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, red_filled_, red_wide_, marks_filled_)
     if NOSE_SHADE is not None:
         Y, Cb, Cr = _nose_shade_pass(Y, Cb, Cr, rf, y_per_src)
     if holds:
@@ -11711,3 +11894,48 @@ def _env_consts() -> dict:
 
 
 ENV_CONSTS = _env_consts()
+
+# (11/30) a project's / cut's constants saved with the project (Project.engine_const, Cut.engine_const): use_consts puts them on the modules for
+# the cut being rendered or looked at, over the defaults and the environment's, and gives back what an earlier call set and this one does not.
+# The environment's CONTOUR_ENGINE_CONST is set to the same, so processes a render starts have them too. APPLIED: what is set now.
+APPLIED: dict = {}
+_CONST_BASE: dict = {}       # name -> its value before any use_consts (the default or the environment's)
+
+
+def _const_target(k: str):
+    import sys as _sys
+    if k.startswith("SK."):
+        return SK, k[3:]
+    if k.startswith("DT."):
+        return DT, k[3:]
+    return _sys.modules[__name__], k
+
+
+def use_consts(d: Optional[dict]) -> dict:
+    global APPLIED
+    import json as _json
+    d = dict(d or {})
+    if d == APPLIED:
+        return APPLIED
+    for k in list(APPLIED):
+        if k not in d and k in _CONST_BASE:
+            mod, key = _const_target(k)
+            setattr(mod, key, _CONST_BASE[k])
+    done = {}
+    for k, v in d.items():
+        mod, key = _const_target(str(k))
+        if not key.isupper() or not hasattr(mod, key) or callable(getattr(mod, key)):
+            continue
+        if k not in _CONST_BASE:
+            _CONST_BASE[k] = getattr(mod, key)
+        old = _CONST_BASE[k]
+        setattr(mod, key, v if (isinstance(old, list) or not isinstance(v, list)) else tuple(v))
+        done[k] = v
+    APPLIED = done
+    env = dict(ENV_CONSTS)
+    env.update(done)
+    if env:
+        os.environ["CONTOUR_ENGINE_CONST"] = _json.dumps(env)
+    else:
+        os.environ.pop("CONTOUR_ENGINE_CONST", None)
+    return APPLIED

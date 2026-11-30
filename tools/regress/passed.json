@@ -1,0 +1,35 @@
+[
+ {
+  "tree": "2d13167fa9d6",
+  "code": "f9096b629c9b",
+  "run": "R2_wannago",
+  "at": "2026-11-30 10:59:24",
+  "cases": 37,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "첫 기준: 사용자 승인 (11/30). R1(1.28.1) 대비 34 동일, WANNAGO 3 변화(병합 의도)"
+ },
+ {
+  "tree": "b0ff055cfeaa",
+  "code": "50909482b90b",
+  "run": "R4_consts",
+  "at": "2026-11-30 12:57:06",
+  "cases": 37,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "엔진 상수 프로젝트 저장, 초점 밖 늦은 판정, 709 시트. IWALY c057 4케이스 변화(초점 밖 양옆 인물 보정 안 함) 사용자 승인 (11/30)"
+ },
+ {
+  "tree": "a237c3fa6166",
+  "code": "bf398e26f9b3",
+  "run": "R5_release",
+  "at": "2026-11-30 13:51:39",
+  "cases": 37,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.29.0 릴리스 후보: 37 동일"
+ }
+]

@@ -139,7 +139,18 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
     from ..core import perf as PF
     keep_ = (M.READER_THREADS, M.ENCODE_THREADS)
     M.READER_THREADS, M.ENCODE_THREADS = PF.ff_decode_threads(), PF.ff_encode_threads()
+    consts_before = dict(RE.APPLIED)
     try:
+        if project is not None and cut is not None:
+            RE.use_consts(project.engine_consts(cut))   # (11/30) the project's and the cut's own constants, saved with the project
+        try:
+            from ..track import focus as FCS
+            # (11/30) a cut analysed before the focus check: its soft people protected. A render writes nothing into the project
+            # (the project is saved with the user's next change, or by whoever rendered it)
+            FCS.late_check(cut, tracker)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         try:
             if tracker is not None and progress is not None:
                 progress(0.0, "피부색 모델 준비 중")
@@ -157,6 +168,7 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         return rep
     finally:
         M.READER_THREADS, M.ENCODE_THREADS = keep_
+        RE.use_consts(consts_before)
 
 
 def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progress: Progress = None,

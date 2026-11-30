@@ -97,6 +97,12 @@ def values_sig(cut) -> str:
     """What the prepared frames depend on besides the pictures and the tracks: every target's values (and the analysis' version)."""
     d = {str(p.id): cut.params_for(p.id).to_dict() for p in cut.targets()}
     d["__analysis__"] = getattr(cut, "analysis_version", 0)
+    try:
+        from . import engine as _EN
+        if _EN.APPLIED:
+            d["__const__"] = dict(_EN.APPLIED)       # (11/30) the project's / cut's constants the frames were prepared with
+    except Exception:
+        pass
     return hashlib.sha1(json.dumps(d, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:16]
 
 

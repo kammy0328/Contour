@@ -27,8 +27,20 @@ jobs:
     if: github.event_name != 'push' || github.ref_type == 'tag' || contains(github.event.head_commit.message, '[release]')
     uses: ./.github/workflows/tests.yml
 
+  regress-gate:
+    # the PC's regression set (tools/regress) must have passed with this contour/ code; [regress-skip] in the commit message lets an urgent
+    # release through (the user's call, each time)
+    if: github.event_name != 'push' || github.ref_type == 'tag' || contains(github.event.head_commit.message, '[release]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0              # (the passed trees, for a release whose only change is the version line)
+      - name: Regression set passed with this code
+        run: python3 tools/regress/gate.py
+
   build:
-    needs: tests
+    needs: [tests, regress-gate]
     # a push to main builds only when its commit message has [release]
     if: github.event_name != 'push' || github.ref_type == 'tag' || contains(github.event.head_commit.message, '[release]')
     runs-on: windows-latest

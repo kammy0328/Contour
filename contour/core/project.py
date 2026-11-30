@@ -75,6 +75,33 @@ def body_scope_set(v) -> set:
 BODY_MARK_KINDS = ("remove", "exclude")      # 몸 잡티 marks by hand: this spot goes / nothing is removed here
 
 
+def norm_face_marks(v) -> list:
+    """Face spot marks by hand (11/30, LNGSHOT WANNA GO teaser, the user: "뾰루지 확실하게 지워"): a spot the detector does not take on a small or
+    soft face, anchored to the face's landmarks so it follows the face through the cut: [{id, kind "remove", tri [i, j, k] (landmark indices),
+    bary [a, b, c] (the spot's centre = a L[i] + b L[j] + c L[k], a + b + c = 1; outside the triangle too), r (radius, share of the face width),
+    t0, t1 (the frames it is on, t1 -1: to the end), note, turn and area (optional: the face's turn and the triangle's area over the face width squared
+    where it was made; a frame whose face differs far from that has the mark faded out)}]. Marks that cannot be read are left out."""
+    out = []
+    for m in v or []:
+        try:
+            if m.get("kind", "remove") != "remove":
+                continue
+            tri = [int(x) for x in m["tri"]]
+            bary = [float(x) for x in m["bary"]]
+            if len(tri) != 3 or len(bary) != 3 or not all(0 <= x < 68 for x in tri) or abs(sum(bary) - 1.0) > 1e-3:
+                continue
+            d = dict(id=str(m.get("id") or uuid.uuid4().hex[:8]), kind="remove", tri=tri, bary=bary,
+                     r=min(0.08, max(0.003, float(m.get("r", 0.015)))), t0=int(m.get("t0", 0)), t1=int(m.get("t1", -1)),
+                     note=str(m.get("note") or ""))
+            for k in ("turn", "area"):             # the face as it was where the mark was made (its turn, the triangle's area / wf²)
+                if m.get(k) is not None:
+                    d[k] = float(m[k])
+            out.append(d)
+        except Exception:
+            continue
+    return out
+
+
 def norm_body_marks(v) -> list:
     """Body blemish marks as saved: [{id, kind, t, pts [[x, y], ...] and r in source pixels of frame t, part,
     uv [[u, v], ...], ru}] (retouch.bodyskin anchors them to a body part; a mark without a part stays where it
@@ -178,6 +205,7 @@ class PartParams:
     body_scope: str = "all"          # 'all' (전신) or body regions: neck, arm, torso, leg (norm_body_scope)
     body_memo: Dict[str, dict] = field(default_factory=dict)   # an effect switched off: its curve, to come back as it was
     body_marks: List[dict] = field(default_factory=list)       # 몸 잡티 marks by hand (norm_body_marks)
+    face_marks: List[dict] = field(default_factory=list)       # 얼굴 잡티 marks by hand, on the face's landmarks (norm_face_marks)
     cloth: str = "include"           # body edits and clothes: include | skirt (skirt, dress below the waist kept) | all
     feather: float = 50.0            # 0..100 how softly shape changes fade into their surroundings
     sculpt: Dict[int, List[float]] = field(default_factory=dict)   # dense face point index -> [du, dv]
@@ -282,6 +310,8 @@ class PartParams:
             out["body_memo"] = {k: dict(v) for k, v in self.body_memo.items()}
         if self.body_marks:
             out["body_marks"] = norm_body_marks(self.body_marks)
+        if self.face_marks:
+            out["face_marks"] = norm_face_marks(self.face_marks)
         return out
 
     @classmethod
@@ -316,6 +346,7 @@ class PartParams:
         from .params import BODY_SKIN_KEYS
         p.body_memo = {k: dict(v) for k, v in (d.get("body_memo") or {}).items() if k in BODY_SKIN_KEYS and isinstance(v, dict)}
         p.body_marks = norm_body_marks(d.get("body_marks"))
+        p.face_marks = norm_face_marks(d.get("face_marks"))
         p.cloth = d.get("cloth", "include") if d.get("cloth") in ("include", "skirt", "all") else "include"
         p.feather = float(d.get("feather", 50.0))
         p.sculpt = {int(k): [float(v[0]), float(v[1])] for k, v in (d.get("sculpt") or {}).items()}
@@ -594,6 +625,10 @@ class Cut:
     version: int = 1                              # work version (renders are named _v<version>)
     versions: dict = field(default_factory=dict)  # str(version) -> snapshot of the work at that version
     replaced: dict = field(default_factory=dict)  # (1.27) the source before the last 소스 교체: {source, info, at, how} (core/replace.py)
+    # (11/30) the engine's constants for this cut, over the project's (engine_consts): saved with the project, so the cut renders again as it was
+    # delivered (they were only ever in the renders' environment, CONTOUR_ENGINE_CONST: LNGSHOT BEEP BEEP c023, c034, c047)
+    engine_const: dict = field(default_factory=dict)
+    focus_checked: bool = False   # (11/30) the people out of focus were looked for (analysis, or late_check for a cut analysed before track/focus.py)
 
     @property
     def n_frames(self) -> int:
@@ -641,6 +676,10 @@ class Cut:
             d["model_versions"] = dict(self.model_versions)
         if self.replaced:
             d["replaced"] = dict(self.replaced)
+        if self.engine_const:
+            d["engine_const"] = dict(self.engine_const)
+        if self.focus_checked:
+            d["focus_checked"] = True
         return d
 
     @classmethod
@@ -683,6 +722,8 @@ class Cut:
         c.version = max(1, int(d.get("version", 1)))
         c.versions = dict(d.get("versions") or {})
         c.replaced = dict(d.get("replaced") or {})
+        c.engine_const = dict(d.get("engine_const") or {})
+        c.focus_checked = bool(d.get("focus_checked", False))
         return c
 
 
@@ -736,6 +777,9 @@ class Project:
     timeline: dict = field(default_factory=dict)   # an edited timeline the cuts come from (see core/timeline.py)
     members: dict = field(default_factory=dict)    # people across cuts: id -> {name, color, user, links}
     member_cannot: list = field(default_factory=list)   # [[cut, pid], [cut, pid]] the user said are different people
+    # (11/30) the engine's constants for this project's every cut ({"NAME": value, "SK.NAME": ..., "DT.NAME": ...}, see engine.use_consts): what one
+    # client wants and another does not (LNGSHOT: every dark dot goes; 2611 IWALY: moles stay), saved so a cut renders as it was delivered
+    engine_const: dict = field(default_factory=dict)
 
     @property
     def folder(self) -> Path:
@@ -818,7 +862,8 @@ class Project:
         return {"format": 1, "name": self.name, "cuts": [c.to_dict() for c in self.cuts], "input_cs": self.input_cs,
                 "created": self.created, "modified": self.modified, "learn": bool(self.learn and self.learn_set),
                 "learn_set": bool(self.learn_set), "client": self.client, "timeline": self.timeline,
-                "members": self.members, "member_cannot": self.member_cannot}
+                "members": self.members, "member_cannot": self.member_cannot,
+                **({"engine_const": dict(self.engine_const)} if self.engine_const else {})}
 
     def save(self) -> None:
         self.modified = time.time()
@@ -852,7 +897,15 @@ class Project:
         prj.timeline = dict(d.get("timeline") or {})
         prj.members = dict(d.get("members") or {})
         prj.member_cannot = list(d.get("member_cannot") or [])
+        prj.engine_const = dict(d.get("engine_const") or {})
         return prj
+
+    def engine_consts(self, cut: Optional[Cut]) -> dict:
+        """The engine's constants a cut of this project renders with: the project's, the cut's over them."""
+        d = dict(self.engine_const or {})
+        if cut is not None:
+            d.update(cut.engine_const or {})
+        return d
 
     def timeline_cuts(self) -> List[Cut]:
         """Cuts of the edited timeline, in edit order."""

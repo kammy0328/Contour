@@ -103,6 +103,9 @@ PARAMS: List[ParamDef] = [
              tip="이마·코·볼의 하얗게 번들거리는 유분 광만 눌러 줍니다", hidden=True),
     ParamDef("redness", "홍조", "skin", 0, 100, unit="pct", kind="skin",
              tip="볼·코 주변의 붉은 기를 얼굴 피부톤으로 가라앉힙니다 (입술은 그대로)"),
+    ParamDef("redness_wide", "홍조 넓게", "skin", 0, 100, unit="pct", kind="skin",
+             tip="홍조를 올려도 볼 전체의 발그스레함이나 코끝의 붉은 기가 남을 때만 올리세요. 홍조는 넓게 퍼진 볼 색(볼터치)을 남기지만, "
+                 "이 값만큼 얼굴 피부톤 기준으로 넓은 붉은 기까지 가라앉힙니다. 세기는 홍조 값을 따릅니다 (입술은 그대로)"),
     ParamDef("forehead_lines", "이마주름", "skin", 0, 100, unit="pct", kind="skin", tip="이마의 가는 가로 주름을 메웁니다 (눈썹 위부터 이마 가운데까지, 머리카락은 그대로)"),
     ParamDef("forehead_tone", "이마 톤 경계", "skin", 0, 100, unit="pct", kind="skin",
              tip="이마의 급한 톤 경계(파운데이션이 끝나는 선, 햇빛 받은 부분의 테두리)를 완만하게 풉니다. 밝기와 색. 완만한 음영과 결은 그대로"),

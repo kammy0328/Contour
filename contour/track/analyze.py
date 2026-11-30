@@ -755,6 +755,8 @@ class CutTracker:
                 if q.id in getattr(st, "defocus", ()) and q.id in new and not getattr(q, "still", False) and not getattr(q, "hold", ""):
                     q.role, q.hold = "protect", "defocus"
                     q.name = f"{q.name} (초점밖)"
+            if DEFOCUS_SKIP and getattr(self, "_focus_info", None) is not None:
+                self.cut.focus_checked = True        # (looked at here: focus.late_check has nothing to do)
         except Exception:
             import traceback
             traceback.print_exc()
