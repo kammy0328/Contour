@@ -121,13 +121,15 @@ class EditSession:
             if px is not None:
                 self.proxy = px
                 self.tracker = CutTracker(self.project, cut, px)
-                try:
-                    from ..track import focus as FCS
-                    # (11/30) a cut analysed before the focus check: its soft people protected, in the project the next time it is saved
-                    # (opening writes nothing into the project)
-                    FCS.late_check(cut, self.tracker)
-                except Exception:
-                    traceback.print_exc()
+                if getattr(px, "kind", "") == "proxy":
+                    try:
+                        from ..track import focus as FCS
+                        # (11/30) a cut analysed before the focus check: its soft people protected, in the project the next time it is saved
+                        # (opening writes nothing into the project). Only from a proxy file (16 frames read at once); a cut read from its
+                        # original is looked at when it is rendered
+                        FCS.late_check(cut, self.tracker)
+                    except Exception:
+                        traceback.print_exc()
             t2 = time.perf_counter()
             self._enter(cut, px)
             # seconds, for the project-open timing: the frames source, the tracker (with tracks.npz), the state
