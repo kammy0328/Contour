@@ -200,16 +200,17 @@ def test_sheet(rg, tmp_path):
     assert img is not None and img.shape[0] == 480 and img.shape[1] >= 4 * 400
     seen = []
     from contour.core import colour as CO
-    real = CO.ColourManager.to_display
 
-    def spy(self, rgb, vs):
-        seen.append(vs.input_cs)
-        return real(self, rgb, vs)
+    class Stub:
+        def to_display(self, rgb, vs):
+            seen.append(vs.input_cs)
+            return rgb
     m["view"] = {"input_cs": "ARRI LogC4", "display": "", "view": ""}
     (rg.RUNS / "r1" / "c1" / "meta.json").write_text(json.dumps(m), encoding="utf-8")
-    CO.ColourManager.to_display = spy
+    real = CO.manager
+    CO.manager = lambda *a, **k: Stub()
     try:
         rg.sheet(rg._ffmpeg(), "c1", "r1", "baseline", 1, out)
     finally:
-        CO.ColourManager.to_display = real
+        CO.manager = real
     assert seen and seen[0] == "ARRI LogC4"

@@ -123,8 +123,9 @@ class EditSession:
                 self.tracker = CutTracker(self.project, cut, px)
                 try:
                     from ..track import focus as FCS
-                    if FCS.late_check(cut, self.tracker) is not None:   # (11/30) a cut analysed before the focus check
-                        self.project.save()
+                    # (11/30) a cut analysed before the focus check: its soft people protected, in the project the next time it is saved
+                    # (opening writes nothing into the project)
+                    FCS.late_check(cut, self.tracker)
                 except Exception:
                     traceback.print_exc()
             t2 = time.perf_counter()
