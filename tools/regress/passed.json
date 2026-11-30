@@ -1,1 +1,13 @@
-[]
+[
+ {
+  "tree": "2d13167fa9d6",
+  "code": "f9096b629c9b",
+  "run": "R2_wannago",
+  "at": "2026-11-30 10:59:24",
+  "cases": 37,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "첫 기준: 사용자 승인 (11/30). R1(1.28.1) 대비 34 동일, WANNAGO 3 변화(병합 의도)"
+ }
+]
