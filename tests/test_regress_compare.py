@@ -187,3 +187,29 @@ def test_strength_swing(rg, tmp_path):
     r = rg.compare_case(rg._ffmpeg(), "c1", "r1", "baseline")
     assert r["verdict"] == "회귀", r
     assert any("세기" in n for n in r["notes"]), r["notes"]
+
+
+def test_sheet(rg, tmp_path):
+    """A sheet: a row a person (원본 | 승인 | 새 결과 | 차이 x8); a source of the cut's own colour space (log) goes through its view."""
+    import cv2
+    _case(rg, rg.BASE / "c1", _approved(rg), tmp_path / "src.mov", run="r0")
+    m = _case(rg, rg.RUNS / "r1" / "c1", [_retouch(f, amount=0.9) for f in rg._src[A:B]], tmp_path / "src.mov")
+    out = tmp_path / "s.jpg"
+    rg.sheet(rg._ffmpeg(), "c1", "r1", "baseline", 1, out)
+    img = cv2.imread(str(out))
+    assert img is not None and img.shape[0] == 480 and img.shape[1] >= 4 * 400
+    seen = []
+    from contour.core import colour as CO
+    real = CO.ColourManager.to_display
+
+    def spy(self, rgb, vs):
+        seen.append(vs.input_cs)
+        return real(self, rgb, vs)
+    m["view"] = {"input_cs": "ARRI LogC4", "display": "", "view": ""}
+    (rg.RUNS / "r1" / "c1" / "meta.json").write_text(json.dumps(m), encoding="utf-8")
+    CO.ColourManager.to_display = spy
+    try:
+        rg.sheet(rg._ffmpeg(), "c1", "r1", "baseline", 1, out)
+    finally:
+        CO.ColourManager.to_display = real
+    assert seen and seen[0] == "ARRI LogC4"

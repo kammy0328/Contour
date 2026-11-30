@@ -625,6 +625,10 @@ class Cut:
     version: int = 1                              # work version (renders are named _v<version>)
     versions: dict = field(default_factory=dict)  # str(version) -> snapshot of the work at that version
     replaced: dict = field(default_factory=dict)  # (1.27) the source before the last 소스 교체: {source, info, at, how} (core/replace.py)
+    # (11/30) the engine's constants for this cut, over the project's (engine_consts): saved with the project, so the cut renders again as it was
+    # delivered (they were only ever in the renders' environment, CONTOUR_ENGINE_CONST: LNGSHOT BEEP BEEP c023, c034, c047)
+    engine_const: dict = field(default_factory=dict)
+    focus_checked: bool = False   # (11/30) the people out of focus were looked for (analysis, or late_check for a cut analysed before track/focus.py)
 
     @property
     def n_frames(self) -> int:
@@ -672,6 +676,10 @@ class Cut:
             d["model_versions"] = dict(self.model_versions)
         if self.replaced:
             d["replaced"] = dict(self.replaced)
+        if self.engine_const:
+            d["engine_const"] = dict(self.engine_const)
+        if self.focus_checked:
+            d["focus_checked"] = True
         return d
 
     @classmethod
@@ -714,6 +722,8 @@ class Cut:
         c.version = max(1, int(d.get("version", 1)))
         c.versions = dict(d.get("versions") or {})
         c.replaced = dict(d.get("replaced") or {})
+        c.engine_const = dict(d.get("engine_const") or {})
+        c.focus_checked = bool(d.get("focus_checked", False))
         return c
 
 
@@ -767,6 +777,9 @@ class Project:
     timeline: dict = field(default_factory=dict)   # an edited timeline the cuts come from (see core/timeline.py)
     members: dict = field(default_factory=dict)    # people across cuts: id -> {name, color, user, links}
     member_cannot: list = field(default_factory=list)   # [[cut, pid], [cut, pid]] the user said are different people
+    # (11/30) the engine's constants for this project's every cut ({"NAME": value, "SK.NAME": ..., "DT.NAME": ...}, see engine.use_consts): what one
+    # client wants and another does not (LNGSHOT: every dark dot goes; 2611 IWALY: moles stay), saved so a cut renders as it was delivered
+    engine_const: dict = field(default_factory=dict)
 
     @property
     def folder(self) -> Path:
@@ -849,7 +862,8 @@ class Project:
         return {"format": 1, "name": self.name, "cuts": [c.to_dict() for c in self.cuts], "input_cs": self.input_cs,
                 "created": self.created, "modified": self.modified, "learn": bool(self.learn and self.learn_set),
                 "learn_set": bool(self.learn_set), "client": self.client, "timeline": self.timeline,
-                "members": self.members, "member_cannot": self.member_cannot}
+                "members": self.members, "member_cannot": self.member_cannot,
+                **({"engine_const": dict(self.engine_const)} if self.engine_const else {})}
 
     def save(self) -> None:
         self.modified = time.time()
@@ -883,7 +897,15 @@ class Project:
         prj.timeline = dict(d.get("timeline") or {})
         prj.members = dict(d.get("members") or {})
         prj.member_cannot = list(d.get("member_cannot") or [])
+        prj.engine_const = dict(d.get("engine_const") or {})
         return prj
+
+    def engine_consts(self, cut: Optional[Cut]) -> dict:
+        """The engine's constants a cut of this project renders with: the project's, the cut's over them."""
+        d = dict(self.engine_const or {})
+        if cut is not None:
+            d.update(cut.engine_const or {})
+        return d
 
     def timeline_cuts(self) -> List[Cut]:
         """Cuts of the edited timeline, in edit order."""

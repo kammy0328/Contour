@@ -11894,3 +11894,48 @@ def _env_consts() -> dict:
 
 
 ENV_CONSTS = _env_consts()
+
+# (11/30) a project's / cut's constants saved with the project (Project.engine_const, Cut.engine_const): use_consts puts them on the modules for
+# the cut being rendered or looked at, over the defaults and the environment's, and gives back what an earlier call set and this one does not.
+# The environment's CONTOUR_ENGINE_CONST is set to the same, so processes a render starts have them too. APPLIED: what is set now.
+APPLIED: dict = {}
+_CONST_BASE: dict = {}       # name -> its value before any use_consts (the default or the environment's)
+
+
+def _const_target(k: str):
+    import sys as _sys
+    if k.startswith("SK."):
+        return SK, k[3:]
+    if k.startswith("DT."):
+        return DT, k[3:]
+    return _sys.modules[__name__], k
+
+
+def use_consts(d: Optional[dict]) -> dict:
+    global APPLIED
+    import json as _json
+    d = dict(d or {})
+    if d == APPLIED:
+        return APPLIED
+    for k in list(APPLIED):
+        if k not in d and k in _CONST_BASE:
+            mod, key = _const_target(k)
+            setattr(mod, key, _CONST_BASE[k])
+    done = {}
+    for k, v in d.items():
+        mod, key = _const_target(str(k))
+        if not key.isupper() or not hasattr(mod, key) or callable(getattr(mod, key)):
+            continue
+        if k not in _CONST_BASE:
+            _CONST_BASE[k] = getattr(mod, key)
+        old = _CONST_BASE[k]
+        setattr(mod, key, v if (isinstance(old, list) or not isinstance(v, list)) else tuple(v))
+        done[k] = v
+    APPLIED = done
+    env = dict(ENV_CONSTS)
+    env.update(done)
+    if env:
+        os.environ["CONTOUR_ENGINE_CONST"] = _json.dumps(env)
+    else:
+        os.environ.pop("CONTOUR_ENGINE_CONST", None)
+    return APPLIED

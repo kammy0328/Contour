@@ -109,15 +109,24 @@ class EditSession:
             self._last_field = None
             self.cut_key, self.src_key, self._origin = ("", ""), "", ()
             self.version += 1
+            from ..retouch import engine as RE
             if cut is None or self.project is None:
+                RE.use_consts({})
                 self.vers = PC.new_revisions()
                 return
+            RE.use_consts(self.project.engine_consts(cut))     # (11/30) the project's and the cut's own constants (saved with the project)
             t0 = time.perf_counter()
             px = self.make_frames(cut)
             t1 = time.perf_counter()
             if px is not None:
                 self.proxy = px
                 self.tracker = CutTracker(self.project, cut, px)
+                try:
+                    from ..track import focus as FCS
+                    if FCS.late_check(cut, self.tracker) is not None:   # (11/30) a cut analysed before the focus check
+                        self.project.save()
+                except Exception:
+                    traceback.print_exc()
             t2 = time.perf_counter()
             self._enter(cut, px)
             # seconds, for the project-open timing: the frames source, the tracker (with tracks.npz), the state

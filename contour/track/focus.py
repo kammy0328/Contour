@@ -139,3 +139,30 @@ def defocused(sc: Dict[int, list]) -> Tuple[set, dict]:
         if len(rows) >= MIN_SEEN and best >= SHARP_REF and ref >= SHARP_REF and own < ABS and relq < REL:
             out.add(p)
     return out, info
+
+
+def late_check(cut, tracker) -> Optional[List[int]]:
+    """(11/30) The people out of focus for a cut analysed before this module was there (2611 IWALY c057: the batch looked at render time and kept
+    the answer in memory only, so the app's renders retouched the soft dancers at the sides). Once per cut (cut.focus_checked, saved with the
+    project): a person the analysis left as a target with no hold is protected with hold "defocus", as the analysis does for people it finds.
+    Returns the ids protected now (None: nothing looked at: checked already, not analysed, no tracks)."""
+    if getattr(cut, "focus_checked", False) or not getattr(cut, "analyzed", False) or tracker is None:
+        return None
+    st = getattr(tracker, "store", None)
+    px = getattr(tracker, "proxy", None)
+    if st is None or px is None or not len(getattr(st, "pids", ())):
+        return None
+    out: List[int] = []
+    if any(getattr(q, "hold", "") == "defocus" for q in cut.persons) or len(st.pids) < 2:
+        cut.focus_checked = True
+        return out
+    sc_ = scores(st, px.gray, px.sx, px.sy, cut.work_range)
+    soft, _ = defocused(sc_)
+    ids = {int(st.pids[p]) for p in soft}
+    for q in cut.persons:
+        if int(q.id) in ids and q.role == "target" and not getattr(q, "hold", "") and not getattr(q, "still", False):
+            q.role, q.hold = "protect", "defocus"
+            q.name = f"{q.name} (초점밖)"
+            out.append(int(q.id))
+    cut.focus_checked = True
+    return out

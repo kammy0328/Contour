@@ -276,7 +276,8 @@ def one(case_id: str, tag: str, run: str):
                     warnings=[str(w)[:200] for w in (rep.warnings or [])][:10], accel=getattr(rep, "accel", ""),
                     source=cut.info.path, offset=int(cut.info.offset or 0), a=a, b=b, fps=[cut.info.fps_num, cut.info.fps_den],
                     width=int(cut.info.width), height=int(cut.info.height), boxes=boxes, spots=case.get("spots", []),
-                    source_sig=snapj["cuts"][cut.name]["source"], vals=case.get("vals") or {})
+                    source_sig=snapj["cuts"][cut.name]["source"], vals=case.get("vals") or {}, view=s.view_settings(cut).to_dict(),
+                    project_consts=prj.engine_consts(cut) if hasattr(prj, "engine_consts") else {})
         s.open_cut(None)
     except Exception:
         meta.update(ok=False, error=traceback.format_exc()[-4000:])
@@ -460,7 +461,8 @@ def compare_case(ff, case_id: str, run: str, base: str) -> dict:
 
 
 def sheet(ff, case_id: str, run: str, base: str | None, t_rel: int, out: Path):
-    """원본 | 승인 결과 | 새 결과 | 새 − 승인 x8 (or 원본 | 결과 | 결과 − 원본 x8 with no approved one), a row a person and a noted spot."""
+    """원본 | 승인 결과 | 새 결과 | 새 − 승인 x8 (or 원본 | 결과 | 결과 − 원본 x8 with no approved one), a row a person and a noted spot. A log source
+    is shown through the cut's view (its input colour space to the display, as the app's viewer), the difference taken there."""
     import numpy as np
     import cv2
     rd = RUNS / run / case_id
@@ -483,8 +485,24 @@ def sheet(ff, case_id: str, run: str, base: str | None, t_rel: int, out: Path):
     except Exception:
         pass
     sf = nth(m["source"], 0, ss=max(0.0, (m["offset"] + a + t_rel + sh) / fps), n=1)
-    to8 = lambda f: None if f is None else np.ascontiguousarray((f[[2, 0, 1]].transpose(1, 2, 0) >> 8).astype(np.uint8))   # gbrp -> rgb
-    S, N, B = to8(sf), to8(nf), to8(bf)
+    vs = None
+    try:
+        from contour.core.colour import PASSTHROUGH, ViewSettings, manager
+        v_ = ViewSettings.from_dict(m.get("view"))
+        if v_.input_cs and v_.input_cs != PASSTHROUGH:
+            vs = (manager(), v_)           # a log source: the sheet shows it as the app's viewer does (Rec.709), not its code values
+    except Exception:
+        vs = None
+
+    def to8(f, box):
+        if f is None:
+            return None
+        x0, y0, x1, y1 = box
+        c = f[[2, 0, 1], y0:y1, x0:x1].transpose(1, 2, 0)          # gbrp -> rgb
+        if vs is None:
+            return np.ascontiguousarray((c >> 8).astype(np.uint8))
+        d = vs[0].to_display(c.astype(np.float32) / 65535.0, vs[1])
+        return np.ascontiguousarray((np.clip(d, 0, 1) * 255 + 0.5).astype(np.uint8))
     rows = []
     regions = []
     for pid, bx in m.get("boxes", {}).items():
@@ -496,7 +514,8 @@ def sheet(ff, case_id: str, run: str, base: str | None, t_rel: int, out: Path):
             regions.append(("spot", _box((sp[1], sp[2]), sp[3] / 2.0, 1.0, w, h)))
     if not regions:
         regions.append(("frame", (0, 0, w, h)))
-    for name, (x0, y0, x1, y1) in regions:
+    for name, box in regions:
+        S, N, B = to8(sf, box), to8(nf, box), to8(bf, box)
         tiles = [("원본", S), ("승인", B), ("새 결과", N)] if B is not None else [("원본", S), ("결과", N)]
         ref = B if B is not None else S
         diff = None
@@ -505,9 +524,10 @@ def sheet(ff, case_id: str, run: str, base: str | None, t_rel: int, out: Path):
         tiles.append(("차이 x8", diff))
         row = []
         for lab, img in tiles:
-            t = np.zeros((y1 - y0, x1 - x0, 3), np.uint8) if img is None else img[y0:y1, x0:x1]
+            t = np.zeros((box[3] - box[1], box[2] - box[0], 3), np.uint8) if img is None else img
             t = cv2.resize(t, (int(480 * t.shape[1] / max(1, t.shape[0])), 480), interpolation=cv2.INTER_AREA)
-            cv2.putText(t, "%s %s f%d" % (lab, name, a + t_rel), (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+            cv2.putText(t, "%s %s f%d%s" % (lab, name, a + t_rel, " 709" if vs is not None else ""), (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                        (255, 255, 0), 2)
             row.append(t)
         rows.append(np.hstack(row))
     wmax = max(r.shape[1] for r in rows)

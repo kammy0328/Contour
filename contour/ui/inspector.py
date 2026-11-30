@@ -1191,6 +1191,12 @@ class OutputTab(_Tab):
         self.add(Wd.FieldRow("뷰 LUT", self.lut))
         self.range_lbl = Wd.label("", "Faint", 11)
         self.add(Wd.FieldRow("작업 구간", self.range_lbl, "I / O 키로 현재 프레임을 시작·끝으로 지정합니다"))
+        # (11/30) the engine's own constants of this project and cut (saved with the project): shown, so a render that differs from the
+        # defaults says why
+        self.const_lbl = Wd.label("", "Faint", 11)
+        self.const_lbl.setWordWrap(True)
+        self.const_row = Wd.FieldRow("엔진 상수", self.const_lbl, "이 프로젝트와 컷에 저장된 엔진 상수입니다. 렌더와 미리보기에 그대로 쓰입니다")
+        self.add(self.const_row)
         self.add(Wd.Section("출력"))
         self.fmt = QComboBox()
         for k, t in OUTPUT_FORMATS:
@@ -1287,6 +1293,13 @@ class OutputTab(_Tab):
         self.lut.setText(cut.lut_path.split("/")[-1].split("\\")[-1] if cut.lut_path else "뷰 LUT 없음")
         a, b = cut.work_range
         self.range_lbl.setText(f"{a} ~ {b - 1}  ({b - a}f)")
+        pc_ = dict(getattr(s.project, "engine_const", None) or {}) if s.project is not None else {}
+        cc_ = dict(getattr(cut, "engine_const", None) or {})
+        self.const_row.setVisible(bool(pc_ or cc_))
+        if pc_ or cc_:
+            self.const_lbl.setText(" · ".join(x for x in (f"프로젝트 {len(pc_)}개" if pc_ else "", f"이 컷 {len(cc_)}개" if cc_ else "") if x))
+            self.const_lbl.setToolTip("\n".join([f"{k} = {v}" for k, v in sorted(pc_.items())]
+                                                 + ([""] if pc_ and cc_ else []) + [f"(컷) {k} = {v}" for k, v in sorted(cc_.items())]))
         o = cut.output
         self.fmt.setCurrentIndex(max(0, self.fmt.findData(o.format)))
         self.ocs.setCurrentIndex(max(0, self.ocs.findData(o.output_cs or "")))
