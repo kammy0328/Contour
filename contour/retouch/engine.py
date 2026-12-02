@@ -3271,6 +3271,9 @@ FACE_MARK_RED_RUNS = 0.0                  # > 0: only runs this red at their red
 FACE_MARK_LONG_RUN = 3.0                  # x the mark's radius: a run longer than this and thin is a line of the face
 FACE_MARK_CREASE = 0.0                    # > 0: a dark run this many radii long (and thin) keeps its brightness (see _face_marks_fill)
 FACE_MARK_BASE_CUT = (0.04, 0.06)         # (see _face_marks_fill) None: no cut under the nose
+FACE_MARK_FAR_MARGIN = 0.8               # x the mark's radius: the margin round what is far too dark (FACE_MARK_TOO_FAR) that no run reaches into
+# (12/02 SUNRISE 017: the pimple sits 5 px off the jaw's shadow edge and a mark of radius 14 px kept 11 px off it) 0.8 as the eye's corner wants
+FACE_MARK_BASE_ZONE = None                # (across, feather, below the lip) x the face's width: the cut only under the nose (see _face_marks_fill)
 FACE_MARK_Y_FLOOR = True
 FACE_MARK_Y_RED = 1.0                     # > 0: the brightness lifted only as far as the pixel is red (1 at this many gates)
 FACE_MARK_FEATHER = 0.5                   # x the mark's radius
@@ -3539,7 +3542,23 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
                 yy_, xx_ = np.mgrid[y0:y1, x0:x1].astype(np.float32)
                 dn = (xx_ - a_[0]) * n_[0] + (yy_ - a_[1]) * n_[1] + FACE_MARK_BASE_CUT[0] * wf * y_per_src / max(y_per_src, 1e-6)
                 fw = max(1.0, FACE_MARK_BASE_CUT[1] * wf)
-                d_ = d_ * np.clip(1.0 - dn / fw, 0.0, 1.0)
+                cut_ = np.clip(1.0 - dn / fw, 0.0, 1.0)
+                if FACE_MARK_BASE_ZONE is not None:
+                    # (12/02 MG SUNRISE BTv3, the marks on 007/009/011/014/017 left their pimples: every one lies below the nose's base -
+                    # the cheek's lower half, the jaw, the neck - and the cut above took them all) the cut holds only under the nose: across
+                    # the nose's base (its width plus ZONE[0] x the face's width each side) and down to the upper lip (landmark 51) plus
+                    # ZONE[2]; it fades out over ZONE[1] x the face's width beyond both
+                    zw_, zf_, zl_ = (float(v_) for v_ in FACE_MARK_BASE_ZONE)
+                    tu_ = t_ / nt
+                    mid_ = 0.5 * (a_ + b_)
+                    lat_ = np.abs((xx_ - mid_[0]) * tu_[0] + (yy_ - mid_[1]) * tu_[1])
+                    half_ = 0.5 * nt + zw_ * wf
+                    zone_ = 1.0 - _ss(half_, half_ + max(1.0, zf_ * wf), lat_)
+                    dl_ = float(n_ @ (Lf[51] - a_)) if np.isfinite(Lf[51]).all() else nt
+                    dn0_ = (xx_ - a_[0]) * n_[0] + (yy_ - a_[1]) * n_[1]
+                    zone_ = zone_ * (1.0 - _ss(dl_ + zl_ * wf, dl_ + (zl_ + zf_) * wf + 1.0, dn0_))
+                    cut_ = 1.0 - zone_ * (1.0 - cut_)
+                d_ = d_ * cut_
                 hole = d_ > 0.08
     sig = float(np.clip(GRAIN_SIGMA * _ph(hY) / 1080.0 * 0.5, 0.6, 1.2))     # (what is finer than about half the grain band stays)
     # (11/30 BTv1 f128, the user: the spot gone but "a grey round mask" there) the whole disk was laid on the membrane: the skin in it that was
@@ -3585,7 +3604,7 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
     hi1 = np.clip(FACE_MARK_TOO_FAR[2] * lev, FACE_MARK_TOO_FAR[0], FACE_MARK_TOO_FAR[1])
     # (12/01 BTv4 f69..72: the scab by the eye's inner corner ran into the eye's dark and went out whole with it) what is far too dark (an eye,
     # a nostril, a gap) and a margin round it are taken out of the runs before they are judged, not the runs that touch it
-    far_ = cv2.dilate((-rY > hi1).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * max(2, int(round(0.8 * r_px))) + 1,) * 2)) > 0
+    far_ = cv2.dilate((-rY > hi1).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * max(2, int(round(FACE_MARK_FAR_MARGIN * r_px))) + 1,) * 2)) > 0
     # (in the margin a red pixel is still taken: the scab by the eye's corner is red, the shade there is not, f69)
     far_ = far_ & ~((rC > gc) & ~(-rY > hi1))
     m = m & ~far_
@@ -10953,11 +10972,15 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
         return Y, Cb, Cr
     G = np.clip(G * kk, 0, 1)
     gY = cv2.resize(G, (wY, hY), interpolation=cv2.INTER_LINEAR) if (hC, wC) != (hY, wY) else G
+    gL = gY
     if marks:
         for m_ in marks.values():
             if m_ is not None and m_.shape == gY.shape:
                 gY = gY * (1.0 - np.clip(m_, 0, 1))
         G = cv2.resize(gY, (wC, hC), interpolation=cv2.INTER_AREA) if (hC, wC) != (hY, wY) else gY
+        # (12/02 SUNRISE 017 f255: a mark on the jaw's shadow edge kept the smoothing round it, which drew the shade 5 levels into the skin
+        # above the spot) a mark lifts only: what it holds off the gate is the brightness raised, not the smoothing's darkening
+        gY = np.where(Y > Y0, gY, gL)
     Y = Y + gY * (Y0 - Y)
     Cb = Cb + G * (Cb0 - Cb)
     Cr = Cr + G * (Cr0 - Cr)
