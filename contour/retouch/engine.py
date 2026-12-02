@@ -10921,10 +10921,11 @@ def _neck_apply_mask(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, skin: np.nda
 #   the fold bands (naso, mouthl) and the under-eye band stay where the landmarks put them, inside that skin only;
 #   at the end every change outside that skin is given back ("takeback": lips, teeth and eye-white stages keep theirs);
 #   HAIR_GATE's colour and forehead gates are not used on such a face ("hair_gate" 1: they are); its gate of fine oriented structure is, on the
-#   face (not on the neck, whose lines the neck's stages are asked to take: slides 16, 23).
+#   face; on the neck (whose lines the neck's stages are asked to take: slides 16, 23) only by "neck_edges" (energy from, to; coherence from, to:
+#   what is far stronger than a neck line, a cast shadow's edge, a collar's).
 # A frame or a person the layer does not hold is worked as before. None = off (nothing reads the layer).
 PART_MASKS = None
-PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, hair_gate=0, takeback=1.0)
+PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, hair_gate=0, neck_edges=(5.0, 8.0, 0.5, 0.75), takeback=1.0)
 _PART_DEF = dict(PART_MASKS_ON, own=0.02)
 
 
@@ -11141,9 +11142,9 @@ def _part_takeback(Y, Cb, Cr, Y0, Cb0, Cr0, rf, M, src=None, dY0=None):
     return Y, Cb, Cr
 
 
-def _edge_gate(Y: np.ndarray, skin: np.ndarray, wf: float) -> Optional[np.ndarray]:
-    """0..1: oriented fine structure much stronger than the skin's own texture (HAIR_GATE_EDGES); None: cannot tell."""
-    e0, e1, k0, k1 = HAIR_GATE_EDGES
+def _edge_gate(Y: np.ndarray, skin: np.ndarray, wf: float, rng=None) -> Optional[np.ndarray]:
+    """0..1: oriented fine structure much stronger than the skin's own texture (HAIR_GATE_EDGES; rng: its four values); None: cannot tell."""
+    e0, e1, k0, k1 = HAIR_GATE_EDGES if rng is None else rng
     s1 = max(0.8, 0.006 * wf)
     hp = (Y - cv2.GaussianBlur(Y, (0, 0), s1 * 2.5)) / (cv2.GaussianBlur(Y, (0, 0), max(2.0, 0.03 * wf)) + 0.02)
     gx = cv2.Sobel(hp, cv2.CV_32F, 1, 0, ksize=3)
@@ -11198,9 +11199,14 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                             fz_ = cv2.GaussianBlur(cv2.dilate(fz_, np.ones((5, 5), np.uint8)), (0, 0), 2.0)
                             eg_ = eg_ * (1.0 - np.clip(fz_ * 2.0, 0, 1))
                     if parts_ and job.masks.get("p_face") is not None:
-                        # (on the neck the lines are what the neck's stages are asked to take: the structure's gate holds on the face only)
+                        # (on the neck the lines are what the neck's stages are asked to take: there the structure's gate holds only what is
+                        # far stronger than a neck line: a cast shadow's edge, a collar's ("neck_edges"))
                         pf_ = np.clip(M(job.masks["p_face"], (hC, wC))[c0:c1, d0:d1].astype(np.float32), 0, 1)
-                        eg_ = eg_ * np.clip(cv2.GaussianBlur(pf_, (0, 0), max(1.0, 0.02 * wf * wC / wY)) * 1.5 - 0.25, 0, 1)
+                        pf_ = np.clip(cv2.GaussianBlur(pf_, (0, 0), max(1.0, 0.02 * wf * wC / wY)) * 1.5 - 0.25, 0, 1)
+                        en_ = None
+                        if _part_cfg().get("neck_edges"):
+                            en_ = _edge_gate(Ys[c0:c1, d0:d1].astype(np.float32), mC[c0:c1, d0:d1], wf * wC / wY, tuple(_part_cfg()["neck_edges"]))
+                        eg_ = eg_ * pf_ if en_ is None else np.maximum(eg_ * pf_, en_ * (1.0 - pf_))
                     g = np.maximum(g, eg_)
             except Exception:
                 import traceback
