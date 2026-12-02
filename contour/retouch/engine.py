@@ -10919,10 +10919,12 @@ def _neck_apply_mask(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, skin: np.nda
 #   the chin's stages (chin lines, the chin's level), the fold bands and the under-eye band keep "rim" away from the silhouette (the edge of the
 #   skin as a whole): they took the jaw's rim against the sky, a dog's nose against the cheek for a crease and lifted it (slides 7, 9, 13, 19);
 #   the fold bands (naso, mouthl) and the under-eye band stay where the landmarks put them, inside that skin only;
-#   at the end every change outside that skin is given back ("takeback": lips, teeth and eye-white stages keep theirs).
+#   at the end every change outside that skin is given back ("takeback": lips, teeth and eye-white stages keep theirs);
+#   HAIR_GATE's colour and forehead gates are not used on such a face ("hair_gate" 1: they are); its gate of fine oriented structure is, on the
+#   face (not on the neck, whose lines the neck's stages are asked to take: slides 16, 23).
 # A frame or a person the layer does not hold is worked as before. None = off (nothing reads the layer).
 PART_MASKS = None
-PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, takeback=1.0)
+PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, hair_gate=0, takeback=1.0)
 _PART_DEF = dict(PART_MASKS_ON, own=0.02)
 
 
@@ -11176,8 +11178,14 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
             continue
         c0, c1, d0, d1 = r
         Ys = cv2.resize(Y0, (wC, hC), interpolation=cv2.INTER_AREA) if (hC, wC) != (hY, wY) else Y0
-        g = _hair_gate_map(Ys[c0:c1, d0:d1].astype(np.float32), Cb0[c0:c1, d0:d1].astype(np.float32), Cr0[c0:c1, d0:d1].astype(np.float32),
-                           mC[c0:c1, d0:d1], wf * wC / wY)
+        # (PART_MASKS) a face whose skin the part layer gave: the hair is out of its masks already, and the colour's gate took the neck's shaded side
+        # and the forehead for hair (slide 23: the neck retouched on its lit side only); only the gate of the fine oriented structure is kept
+        parts_ = getattr(job, "_part_ok", None) is not None and not bool(_part_cfg().get("hair_gate", 0))
+        if parts_:
+            g = np.zeros((c1 - c0, d1 - d0), np.float32)
+        else:
+            g = _hair_gate_map(Ys[c0:c1, d0:d1].astype(np.float32), Cb0[c0:c1, d0:d1].astype(np.float32), Cr0[c0:c1, d0:d1].astype(np.float32),
+                               mC[c0:c1, d0:d1], wf * wC / wY)
         if g is None:
             continue
         if HAIR_GATE_EDGES is not None:
@@ -11189,6 +11197,10 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                             fz_ = M(job.masks[fk_], (hC, wC))[c0:c1, d0:d1].astype(np.float32)
                             fz_ = cv2.GaussianBlur(cv2.dilate(fz_, np.ones((5, 5), np.uint8)), (0, 0), 2.0)
                             eg_ = eg_ * (1.0 - np.clip(fz_ * 2.0, 0, 1))
+                    if parts_ and job.masks.get("p_face") is not None:
+                        # (on the neck the lines are what the neck's stages are asked to take: the structure's gate holds on the face only)
+                        pf_ = np.clip(M(job.masks["p_face"], (hC, wC))[c0:c1, d0:d1].astype(np.float32), 0, 1)
+                        eg_ = eg_ * np.clip(cv2.GaussianBlur(pf_, (0, 0), max(1.0, 0.02 * wf * wC / wY)) * 1.5 - 0.25, 0, 1)
                     g = np.maximum(g, eg_)
             except Exception:
                 import traceback
@@ -11211,7 +11223,7 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
         g = cv2.GaussianBlur(g, (0, 0), max(1.0, fe * wf * wC / wY))
         full = np.zeros((hC, wC), np.float32)
         full[c0:c1, d0:d1] = g
-        if HAIR_GATE_FOREHEAD is not None:
+        if HAIR_GATE_FOREHEAD is not None and not parts_:
             try:
                 L_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src * (wC / wY)
                 if np.isfinite(L_[[8, 27]]).all() and np.isfinite(L_[17:27]).all():
