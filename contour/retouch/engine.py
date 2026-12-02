@@ -12686,6 +12686,58 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
 FRAME_SPOTS = None
 
 
+FRAME_SPOTS_BLOB = (0.3, 0.6)
+
+
+def _spot_blobs(P, x: float, y: float, r: float, R: float, lev: float) -> None:
+    """FRAME_SPOTS [x, y, r, R] on the float planes P (Y, Cb, Cr), in place (see frame_spots)."""
+    thr, peak = (float(v) for v in FRAME_SPOTS_BLOB)
+    hY, wY = P[0].shape
+    mY = None
+    for ci in (0, 2):
+        Pl = P[ci]
+        h_, w_ = Pl.shape
+        sx_, sy_ = w_ / float(wY), h_ / float(hY)
+        sc = max(sx_, sy_)
+        cx, cy, rr, RR = x * sx_, y * sy_, max(1.5, r * sc), R * sc
+        xa, xb = max(0, int(cx - RR - 4 * rr)), min(w_, int(cx + RR + 4 * rr) + 1)
+        ya, yb = max(0, int(cy - RR - 4 * rr)), min(h_, int(cy + RR + 4 * rr) + 1)
+        if xb - xa < 8 or yb - ya < 8:
+            return
+        roi = Pl[ya:yb, xa:xb]
+        kr = max(1, int(round(2.0 * rr)))
+        se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr + 1, 2 * kr + 1))
+        if ci == 0:
+            low = cv2.GaussianBlur(roi, (0, 0), max(1.0, rr / 3.0))
+            th = np.maximum(cv2.GaussianBlur(cv2.morphologyEx(low, cv2.MORPH_CLOSE, se), (0, 0), rr / 2.0) - low, 0.0)
+            n, lab, _st, _ = cv2.connectedComponentsWithStats((th > thr * lev).astype(np.uint8), connectivity=8)
+            yy, xx = np.mgrid[ya:yb, xa:xb].astype(np.float32)
+            dd = np.hypot(xx - cx, yy - cy)
+            keep = np.zeros(n, bool)
+            for i in range(1, n):
+                sel = lab == i
+                keep[i] = float(th[sel].max()) >= peak * lev and float(dd[sel].min()) <= RR
+            if not keep.any():
+                return
+            mk = keep[lab].astype(np.float32)
+            ke = max(1, int(rr * 0.8))
+            mk = cv2.GaussianBlur(cv2.dilate(mk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ke + 1, 2 * ke + 1))), (0, 0), max(1.5, rr * 0.5))
+            mk = np.clip(mk * 1.3, 0, 1) * np.clip((RR + rr - dd) / max(rr, 1.0), 0, 1)
+            Pl[ya:yb, xa:xb] = roi + mk * th
+            mY = (mk, (ya, yb, xa, xb))
+        else:
+            mk, (a0, a1, b0, b1) = mY
+            if (h_, w_) != (hY, wY):
+                full = np.zeros((hY, wY), np.float32)
+                full[a0:a1, b0:b1] = mk
+                mk = cv2.resize(full, (w_, h_), interpolation=cv2.INTER_AREA)[ya:yb, xa:xb]
+            elif (ya, yb, xa, xb) != (a0, a1, b0, b1):
+                continue
+            lc = cv2.GaussianBlur(roi, (0, 0), max(1.0, rr / 2.0))
+            op = cv2.GaussianBlur(cv2.morphologyEx(lc, cv2.MORPH_OPEN, se), (0, 0), rr / 2.0)
+            Pl[ya:yb, xa:xb] = roi - mk * np.maximum(lc - op, 0.0)
+
+
 def frame_spots(planes: List[np.ndarray], subsample, max_value: float, pix_fmt: str, t: int, rng: Optional[str] = "tv") -> List[np.ndarray]:
     """FRAME_SPOTS of frame t filled on YUV planes; anything else is given back as it came."""
     sp = (FRAME_SPOTS or {}).get(str(int(t))) if isinstance(FRAME_SPOTS, dict) else None
@@ -12696,7 +12748,16 @@ def frame_spots(planes: List[np.ndarray], subsample, max_value: float, pix_fmt: 
         out = list(planes)
         P = [planes[0].astype(np.float32), planes[1].astype(np.float32), planes[2].astype(np.float32)]
         hY, wY = P[0].shape
-        for x, y, r in sp:
+        lev_ = ys_ / 219.0
+        for e_ in sp:
+            if len(e_) >= 4:
+                # (12/03 SUNRISE: a disk filled where the tracked point said left the pimple when the point was a few px off, and a pale
+                # disk where there was none) [x, y, r, R]: within R of (x, y) the dark blobs of about r across are found on this frame
+                # (what a closing at 2 r lifts by FRAME_SPOTS_BLOB[0] 8-bit levels, a blob's deepest FRAME_SPOTS_BLOB[1]) and lifted by
+                # just that, their red taken down the same way (an opening of Cr); feathered. No blob there: nothing is done
+                _spot_blobs(P, float(e_[0]), float(e_[1]), max(2.0, float(e_[2])), float(e_[3]), lev_)
+                continue
+            x, y, r = e_
             x, y, r = float(x), float(y), max(2.0, float(r))
             R = int(np.ceil(3.0 * r)) + 4
             for ci in range(3):
