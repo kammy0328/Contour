@@ -444,6 +444,8 @@ def sculpt_vectors(face: FaceGeom, sculpt: Dict[int, List[float]]) -> np.ndarray
 # 이상한"). JAW_KEEP_CONVEX: after the jaw / cheekbone / chin width moves, no jaw point lies deeper inside the moved outline's convex hull than it lay
 # inside the original's (plus this share of the face width); the difference is pushed back out, smoothed along the jaw. None / 0 = off.
 JAW_KEEP_CONVEX = None      # (a share of the face width: the dent the edit may add; 0 = none)
+FACE_GAP_BRIDGE = 0           # frames: a face lost this long between frames that have it is warped from their landmarks (as the retouch's
+                              # FACE_GAP_BRIDGE); 0 = off
 
 
 def _hull_depth(P: np.ndarray) -> np.ndarray:

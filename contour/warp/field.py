@@ -971,6 +971,21 @@ def build_input(cut: Cut, tracker, t: int, which: str = "final") -> FieldInput:
             fw = float(st.face_vis[p, t])
             if any(abs(amounts.get(k, 0.0)) > 1e-6 for k in FACE_KEYS + HEAD_KEYS):
                 fg = tracker.face_geom(p, t) if hasattr(tracker, "face_geom") else FW.FaceGeom.from_landmarks(face)
+        elif st.has_face and FW.FACE_GAP_BRIDGE > 0 and any(abs(amounts.get(k, 0.0)) > 1e-6 for k in FACE_KEYS):
+            # (12/02 MG SUNRISE BTv4 008 f138..140: the retouch bridged the face lost for three frames, the face line warp did not - the jaw
+            # came back wide for those frames) the landmarks from the frames round the gap, as the retouch takes them (FACE_GAP_BRIDGE)
+            try:
+                from ..retouch import engine as _RE
+                n_ = int(FW.FACE_GAP_BRIDGE)
+                br_ = _RE._face_bridge(st, p, t, n_)
+            except Exception:
+                br_ = None
+            if br_ is not None and np.isfinite(br_[0][:, :2]).all():
+                face = br_[0]
+                vs_ = [float(st.face_vis[p, u]) for u in range(max(0, t - n_), min(st.face.shape[1], t + n_ + 1))
+                       if np.isfinite(st.face[p, u, :, :2]).all() and np.isfinite(st.face_vis[p, u])]
+                fw = min(vs_) if vs_ else 1.0
+                fg = FW.FaceGeom.from_landmarks(face)
         if head_on and st.has_face and hasattr(tracker, "head_face") and fw < 0.5:
             # turned away (or turning): head edits go on with the face carried over from where it was seen
             fgh = tracker.head_face(p, t)
