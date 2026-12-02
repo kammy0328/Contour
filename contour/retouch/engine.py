@@ -10918,7 +10918,7 @@ def _neck_apply_mask(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, skin: np.nda
 #   the skin = the part "skin" joined to this face, without hair, clothing, hands, lips and the ear (grown by "non" of the face width), eyes and
 #   eyebrows (grown by "feat"); its edge fades in from inside over "edge" (the silhouette's rim is out of every stage);
 #   the neck = that skin outside the part "face"; a band of "jaw" either side of the face's border (the jaw's line, the neck's own contour) is out of the
-#   neck's stages;
+#   neck's stages, and so is a cast shadow on the neck ("shade": the ear's, the jaw's on a sunlit neck: the line stage lifted it whole);
 #   on the nose (the part "nose" grown by "nose_grow": the nostrils, the tip's highlight) no fold is lifted and the smoothing is held to "nose_smooth"
 #   of itself; no spot is filled on the nose and within "hold_nose" of it, nor within "hold_lips" of the lips or "hold_ear" of the ear (the shade
 #   pockets at the nose's wing, the mouth's corner and under the ear's lobe are dark blobs to the spot finder: slides 22, 26);
@@ -10931,7 +10931,7 @@ def _neck_apply_mask(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, skin: np.nda
 #   what is far stronger than a neck line, a cast shadow's edge, a collar's).
 # A frame or a person the layer does not hold is worked as before. None = off (nothing reads the layer).
 PART_MASKS = None
-PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, hair_gate=0, neck_edges=(5.0, 8.0, 0.5, 0.75), takeback=1.0)
+PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, hair_gate=0, neck_edges=(5.0, 8.0, 0.5, 0.75), shade=(0.80, 0.90, 0.02, 0.15), takeback=1.0)
 _PART_DEF = dict(PART_MASKS_ON, own=0.02)
 
 
@@ -11089,7 +11089,7 @@ def _free_dedupe(jobs: list) -> list:
     return out
 
 
-def _part_apply(job, M, hY: int, wY: int, wf: float) -> bool:
+def _part_apply(job, M, hY: int, wY: int, wf: float, Y: Optional[np.ndarray] = None) -> bool:
     """PART_MASKS at the apply: the job's masks made from the part layer's (p_ok, p_face, p_nose). True when done."""
     c = _part_cfg()
     ok = np.clip(M(job.masks["p_ok"], (hY, wY)).astype(np.float32), 0, 1)
@@ -11120,7 +11120,28 @@ def _part_apply(job, M, hY: int, wY: int, wf: float) -> bool:
         # the neck: the skin outside the face; the face's border (the jaw's line) and a band either side of it stay as they are
         fb = cv2.GaussianBlur(face, (0, 0), max(1.0, 0.5 * c["jaw"] * wf))
         band = _ss(0.08, 0.5, fb)               # 0 well outside the face .. 1 from its border in
-        job.masks["neck"] = _feather_in((okf * (1.0 - band)).astype(np.float32), 0.5 * c["edge"] * wf)
+        nk_ = okf * (1.0 - band)
+        sh_ = c.get("shade")
+        if sh_ and Y is not None and Y.shape == (hY, wY):
+            # a cast shadow on the neck (the ear's, the jaw's on a sunlit neck) is a dark valley to the neck's line stage, which lifted it whole
+            # (017 f262: the ear's shadow 9 levels up): what is darker than the skin round it ("shade": to [0] .. from [1] of the level within
+            # [3] of the face width, seen at [2]) is out of the neck's stages; a neck line is too thin to be that dark at [2]
+            try:
+                r_ = _roi(nk_, int(float(sh_[3]) * wf) + 4)
+                if r_ is not None:
+                    a0, a1, b0, b1 = r_
+                    Yr = np.clip(Y[a0:a1, b0:b1].astype(np.float32), 0, None)
+                    wr = (ok[a0:a1, b0:b1] > 0.5).astype(np.float32)
+                    near_ = cv2.GaussianBlur(Yr * wr, (0, 0), max(1.0, float(sh_[2]) * wf)) / np.maximum(cv2.GaussianBlur(wr, (0, 0), max(1.0, float(sh_[2]) * wf)), 1e-3)
+                    wide_ = cv2.GaussianBlur(Yr * wr, (0, 0), max(2.0, float(sh_[3]) * wf)) / np.maximum(cv2.GaussianBlur(wr, (0, 0), max(2.0, float(sh_[3]) * wf)), 1e-3)
+                    dk_ = (1.0 - _ss(float(sh_[0]), float(sh_[1]), near_ / np.maximum(wide_, 1e-4))) * wr
+                    dk_ = cv2.GaussianBlur(_grow(dk_.astype(np.float32), 0.015 * wf), (0, 0), max(1.0, 0.01 * wf))
+                    nk_ = nk_.copy()
+                    nk_[a0:a1, b0:b1] *= 1.0 - np.clip(dk_ * 1.3, 0, 1)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        job.masks["neck"] = _feather_in(nk_.astype(np.float32), 0.5 * c["edge"] * wf)
     # well inside the skin as a whole (the folds' and the chin's stages took the silhouette's own shade, a dog's nose against the cheek for a crease)
     outm = np.clip(M(job.masks["p_out"], (hY, wY)).astype(np.float32), 0, 1) if "p_out" in job.masks else ok
     deep = _feather_in(outm, 2.0 * c["rim"] * wf)
@@ -11569,7 +11590,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         if PART_MASKS is not None and job.masks.get("p_ok") is not None and wf > 0 and not getattr(job, "_part_done", False):
             try:
                 job._part_done = True
-                if _part_apply(job, M, hY, wY, wf):
+                if _part_apply(job, M, hY, wY, wf, Y):
                     job._part_wf = wf
                     job._neck_applied = True        # (the layer's neck in place of NECK_APPLY's and of the feathering of the band)
                     job._neck_soft = True
