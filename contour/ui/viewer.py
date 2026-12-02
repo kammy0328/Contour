@@ -34,7 +34,7 @@ DET_LEGEND = (("dark", "어두운 잡티"), ("red", "붉은 여드름"), ("bump"
               ("fold", "목주름 (넓은 접힘)"), ("protect", "보호 (털·장신구·경계)"),
               ("body", "몸 피부 영역"), ("bspot", "몸 잡티: 제거"), ("bheld", "몸 잡티: 남겨 둠 (점·문신·경계 등)"))
 DET_COLOURS.update({"body": (40, 200, 190), "bspot": (255, 70, 70), "bheld": (170, 170, 170)})
-MARK_COLOURS = {"remove": (255, 80, 80), "exclude": (90, 220, 120)}
+MARK_COLOURS = {"remove": (255, 80, 80), "exclude": (90, 220, 120), "face": (255, 170, 60)}
 HAND_BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (0, 9), (9, 10), (10, 11), (11, 12),
               (0, 13), (13, 14), (14, 15), (15, 16), (0, 17), (17, 18), (18, 19), (19, 20), (5, 9), (9, 13), (13, 17)]
 
@@ -697,16 +697,31 @@ class Viewer(QWidget):
         cut, tr = self.s.cut, self.s.tracker
         if cut is None or tr is None or tr.store is None or self.sel_pid is None or not tr.store.has(self.sel_pid):
             return []
-        marks = cut.params_for(self.sel_pid).body_marks
-        if not marks:
+        pp_ = cut.params_for(self.sel_pid)
+        marks = pp_.body_marks
+        fmarks = getattr(pp_, "face_marks", None) or []
+        if not marks and not fmarks:
             return []
         from ..retouch import bodyskin as BS
         out = []
         p_ = tr.store.index(self.sel_pid)
-        for m in marks:
+        for m in marks or []:
             got = BS.marks_at(tr.store, p_, self.t, [m])
             if got:
                 out.append((m, got[0][1], got[0][2]))
+        if fmarks and getattr(tr.store, "face", None) is not None:
+            # (11/30) the face's hand marks (얼굴 잡티 표시): where their landmarks put them on this frame
+            from ..retouch import engine as RE
+            try:
+                L_ = tr.store.face[p_, self.t]
+            except Exception:
+                L_ = None
+            if L_ is not None:
+                for m in fmarks:
+                    if int(m.get("t0", 0)) <= self.t and (int(m.get("t1", -1)) < 0 or self.t <= int(m.get("t1", -1))):
+                        at = RE.face_mark_place(L_, m)
+                        if at is not None:
+                            out.append((dict(m, kind="face"), np.array([[at[0], at[1]]], np.float64), at[2]))
         return out
 
     def _hit_mark(self, pos: QPointF) -> Optional[str]:

@@ -102,9 +102,22 @@ def bad_regions(lm: np.ndarray) -> set:
     return out
 
 
+# (11/30, LNGSHOT WANNA GO teaser p3, the face at the back: frames 0..19) the 106-point model's crop held another face (its points a whole face
+# width, 0.8..1.07, from the whole-body model's, scored a third of what it scores this face elsewhere) while the whole-body model was sure of
+# this face (0.9 of its usual): fused, the points sat between two faces, the eyes came out a third too close for a frontal face and the face
+# was dropped as turned away (f0..4) or kept at a sixth of its strength (f5..19); the client's note was a forehead pimple left on f0. Where the
+# two sources lie this far apart (SRC_APART face sizes, the eyes, nose and mouth) and one is this much less sure of itself than usual than
+# the other (SRC_UNSURE, SRC_SURE: the median score of the eyes, nose and mouth over the source's 90th percentile), the unsure one is left out
+# on that frame.
+SRC_APART = 0.35
+SRC_UNSURE = 0.6
+SRC_SURE = 0.8
+
+
 def clean_sources(a: Optional[np.ndarray], b: Optional[np.ndarray]):
     """Two landmark sources (P,T,68,3): where a part of one is a tangle (bad_regions) and the same part of the
-    other is a face, the good one stands in for it, so the fused landmarks follow it alone. Copies."""
+    other is a face, the good one stands in for it, so the fused landmarks follow it alone; where one lies on
+    another face altogether and is unsure of itself while the other is sure (SRC_APART), it is left out. Copies."""
     if a is None or b is None:
         return a, b
     a = a.copy()
@@ -116,12 +129,26 @@ def clean_sources(a: Optional[np.ndarray], b: Optional[np.ndarray]):
         fin = np.isfinite(sc) & (sc > 0)
         return float(np.percentile(sc[fin], 90)) if fin.sum() > 50 else 1.0
     # the two models score on different scales: a stand-in point carries its score in the other's scale
-    ab = q90(a) / max(q90(b), 1e-6)
+    qa, qb = q90(a), q90(b)
+    ab = qa / max(qb, 1e-6)
     for p in range(P):
         for t in range(T):
             fa, fb = np.isfinite(a[p, t, :, :2]).all(), np.isfinite(b[p, t, :, :2]).all()
             if not (fa and fb):
                 continue
+            if SRC_APART > 0:
+                fsz = face_size(a[p, t])
+                if np.isfinite(fsz) and fsz > 0:
+                    apart = float(np.median(np.hypot(*(a[p, t, 27:68, :2] - b[p, t, 27:68, :2]).T))) / fsz
+                    if apart > SRC_APART:
+                        ra = float(np.median(np.nan_to_num(a[p, t, 27:68, 2]))) / max(qa, 1e-6)
+                        rb = float(np.median(np.nan_to_num(b[p, t, 27:68, 2]))) / max(qb, 1e-6)
+                        if rb < SRC_UNSURE and ra >= SRC_SURE:
+                            b[p, t] = np.nan
+                            continue
+                        if ra < SRC_UNSURE and rb >= SRC_SURE:
+                            a[p, t] = np.nan
+                            continue
             ba, bb = bad_regions(a[p, t]), bad_regions(b[p, t])
             if not ba and not bb:
                 continue
@@ -266,15 +293,197 @@ def gate_outliers(z: np.ndarray, ok: np.ndarray, size: np.ndarray, nose: Optiona
     return out
 
 
+# (11/30, LNGSHOT WANNA GO teaser p3: f20..28, f189..214, f280..298) a face in plain view behind someone, its body hidden: the whole-body
+# model gave no face points and the 106-point model was given no crop, while the face detector (YuNet, its eyes and nose kept per person in
+# raw["face_yunet"]) saw the face on every one of those frames; the face edits left it bare for up to 26 frames. Such a frame takes the
+# landmarks of the nearest frame (within YUNET_BRIDGE frames) that has them, moved, turned and scaled onto the detector's eyes and nose, at
+# YUNET_BRIDGE_SCORE of that frame's scores (the tracker leans on its neighbours more). Not across a cut break, not when the eyes' spacing
+# differs from the donor's by more than YUNET_BRIDGE_SCALE (another face, a head turned far round).
+YUNET_BRIDGE = 30
+YUNET_BRIDGE_SCORE = 0.8
+YUNET_BRIDGE_SCALE = (0.7, 1.4)
+YUNET_BRIDGE_MIN = 0.6     # the detector's score
+YUNET_BRIDGE_FLOOR = 0.6   # the drawn face's scores at least this (fused scale, 0..1)
+YUNET_BRIDGE_REDRAW = 0.12  # a tangled frame is redrawn when its eyes and nose are this far (face sizes) from where the detector puts them
+YUNET_BRIDGE_ANY = 0.2    # no donor in reach: a clean frame anywhere in the shot whose eyes-and-nose shape is within this (0: none)
+
+
+# (11/30, the same face, f0..19, as the analysis left it) neither landmark model was on the face: the whole-body model drew it, sure of itself,
+# on the collar a face height below (eyes 190 px under the detector's), the 106-point model on nothing. The face detector (YuNet) had it right.
+# A landmark source whose eyes and nose lie further than YUNET_CHECK face sizes from the detector's on a frame is left out there (the bridge
+# below then draws the face from a frame where they agree).
+YUNET_CHECK = 0.35
+
+
+def yunet_check(store: TrackStore, src: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    """src (P,N,68,3) with the frames left out where its eyes and nose are far from the face detector's (YUNET_CHECK). A copy when anything
+    was left out."""
+    yn = getattr(store, "raw", {}).get("face_yunet")
+    if yn is None or src is None:
+        return src
+    out = None
+    P, N = src.shape[:2]
+    for p in range(min(P, yn.shape[0])):
+        for t in range(min(N, yn.shape[1])):
+            y = yn[p, t]
+            if not (np.isfinite(y[:3, :2]).all() and float(np.nanmin(y[:3, 2])) >= YUNET_BRIDGE_MIN):
+                continue
+            L = src[p, t, :, :2]
+            if not np.isfinite(L).all():
+                continue
+            ey = float(np.hypot(*(y[1, :2] - y[2, :2])))
+            if ey < 4:
+                continue
+            fsz = face_size(src[p, t])
+            ref = max(ey * 2.2, fsz if np.isfinite(fsz) else 0.0)      # (the face's size: eye spacing x 2.2 when turned, the landmarks' own)
+            got = np.array([L[42:48].mean(0), L[36:42].mean(0), L[30]])
+            want = np.array([y[1, :2], y[2, :2], y[0, :2]])
+            off = float(np.median(np.hypot(*(got - want).T))) / max(ref, 1e-6)
+            if off > YUNET_CHECK:
+                if out is None:
+                    out = src.copy()
+                out[p, t] = np.nan
+    return src if out is None else out
+
+
+def yunet_bridge(store: TrackStore, raw: np.ndarray, frame_range: Tuple[int, int]) -> np.ndarray:
+    """raw (P,N,68,3) fused landmarks with the frames that have none but a detected face (raw["face_yunet"]) filled from their nearest
+    neighbour with landmarks (YUNET_BRIDGE). A copy when anything was filled."""
+    yn = getattr(store, "raw", {}).get("face_yunet")
+    if yn is None or raw is None:
+        return raw
+    a, b = frame_range
+    out = None
+    brk = set()
+    try:
+        brk = set(int(x) for x in store.breaks())
+    except Exception:
+        pass
+    P = raw.shape[0]
+    for p in range(P):
+        have = np.isfinite(raw[p, :, :, :2]).all((1, 2))
+        if not have[a:b].any():
+            continue
+        # donors: frames whose landmarks are a clean face (no tangled part: a donor whose mouth and jaw were a tangle drew them so everywhere)
+        idx = np.array([t for t in np.where(have)[0] if not bad_regions(raw[p, t, :, :2])], int)
+        if not len(idx):
+            continue
+        # where the landmarks' eye centres and nose tip sit against the detector's points on this face (its eyes 15..25 px higher here),
+        # in the eye line's own frame (along it, below it; eye spacings), the median over the clean frames with both
+        offs = []
+        for d in idx:
+            yd = yn[p, d]
+            if not (np.isfinite(yd[:3, :2]).all() and float(np.nanmin(yd[:3, 2])) >= YUNET_BRIDGE_MIN):
+                continue
+            Ld = raw[p, d, :, :2].astype(np.float64)
+            got = np.array([Ld[42:48].mean(0), Ld[36:42].mean(0), Ld[30]])
+            ref = np.array([yd[1, :2], yd[2, :2], yd[0, :2]], np.float64)
+            u = ref[1] - ref[0]
+            sp = float(np.hypot(*u))
+            if sp < 4:
+                continue
+            u = u / sp
+            nrm = np.array([-u[1], u[0]])
+            dlt = got - ref
+            offs.append(np.stack([dlt @ u, dlt @ nrm], 1) / sp)
+        off = np.median(np.array(offs), 0) if len(offs) >= 5 else np.zeros((3, 2))
+        clean = set(int(x) for x in idx)
+        for t in range(a, b):
+            # a frame with no landmarks, or with a tangle (the models lost on this face: f16 of the same face had its eyes and mouth in a knot)
+            if t in clean or not bool(store.present[p, t]):
+                continue
+            y = yn[p, t]
+            if not (np.isfinite(y[:3, :2]).all() and float(np.nanmin(y[:3, 2])) >= YUNET_BRIDGE_MIN):
+                continue
+            dst = np.array([y[1, :2], y[2, :2], y[0, :2]], np.float64)               # (COCO order: nose, left eye, right eye)
+            dd = float(np.hypot(*(dst[0] - dst[1])))
+            if dd < 4:
+                continue
+            u_ = (dst[1] - dst[0]) / dd
+            dst = dst + dd * (off[:, :1] * u_[None] + off[:, 1:] * np.array([-u_[1], u_[0]])[None])     # where the landmarks would be
+            if have[t]:
+                # a tangled frame is redrawn only where its eyes and nose lie off where the detector puts them by YUNET_BRIDGE_REDRAW of the
+                # face's size (a tangle of the mouth or the jaw on a turned face whose eyes and nose are right stays as the models left it)
+                Lt = raw[p, t, :, :2].astype(np.float64)
+                gt = np.array([Lt[42:48].mean(0), Lt[36:42].mean(0), Lt[30]])
+                fsz_t = face_size(raw[p, t])
+                ref_t = max(2.2 * dd, fsz_t if np.isfinite(fsz_t) else 0.0)
+                if float(np.median(np.hypot(*(gt - dst).T))) < YUNET_BRIDGE_REDRAW * ref_t:
+                    continue
+            # the donor: of the frames with landmarks within reach (no cut break between), the one whose eye spacing and eyes-to-nose shape
+            # are nearest the detector's (the face turned the same way: a frontal smile is not drawn from a three-quarter view), then the
+            # nearest; when none in reach fits, the best fitting clean frame of the shot (YUNET_BRIDGE_ANY: a face looking up for 20 frames
+            # before its first clean frame, which is turned away)
+            def _shape(e1, e2, n):
+                v = e2 - e1
+                vv = max(float(np.dot(v, v)), 1e-9)
+                w = n - e1
+                return float(np.dot(w, v) / vv), float((v[0] * w[1] - v[1] * w[0]) / vv)     # along the eye line, below it
+
+            sd = _shape(dst[0], dst[1], dst[2])
+            best, bkey = None, None
+            for near in (True, False):
+                if not near and (best is not None or not YUNET_BRIDGE_ANY):
+                    break
+                for d in (idx[np.abs(idx - t) <= YUNET_BRIDGE] if near else idx):
+                    d = int(d)
+                    lo, hi = min(d, t), max(d, t)
+                    if any(lo < k <= hi for k in brk):
+                        continue
+                    L_ = raw[p, d, :, :2].astype(np.float64)
+                    src_ = np.array([L_[42:48].mean(0), L_[36:42].mean(0), L_[30]])     # the person's left eye, right eye, nose tip
+                    ds_ = float(np.hypot(*(src_[0] - src_[1])))
+                    if ds_ < 1e-3 or (near and not (YUNET_BRIDGE_SCALE[0] <= dd / ds_ <= YUNET_BRIDGE_SCALE[1])):
+                        continue
+                    sh = _shape(src_[0], src_[1], src_[2])
+                    key = abs(sh[0] - sd[0]) + abs(sh[1] - sd[1]) + (0.004 * abs(d - t) if near else 0.0005 * abs(d - t))
+                    if not near and key > YUNET_BRIDGE_ANY:
+                        continue
+                    if bkey is None or key < bkey:
+                        best, bkey = (d, src_), key
+            if best is None:
+                continue
+            d, src = best
+            L = raw[p, d, :, :2].astype(np.float64)
+            # similarity transform (least squares) of the three points
+            ms, md = src.mean(0), dst.mean(0)
+            S0, D0 = src - ms, dst - md
+            den = float((S0 ** 2).sum())
+            aa = float((S0[:, 0] * D0[:, 0] + S0[:, 1] * D0[:, 1]).sum()) / den
+            bb = float((S0[:, 0] * D0[:, 1] - S0[:, 1] * D0[:, 0]).sum()) / den
+            R = np.array([[aa, -bb], [bb, aa]])
+            Ln = (L - ms) @ R.T + md
+            if out is None:
+                out = raw.copy()
+            out[p, t, :, :2] = Ln
+            # (the detector is sure of this face: a donor its models were unsure of does not make it a face to drop)
+            out[p, t, :, 2] = np.maximum(np.nan_to_num(raw[p, d, :, 2]) * YUNET_BRIDGE_SCORE, YUNET_BRIDGE_FLOOR)
+    return raw if out is None else out
+
+
 def solve_face(store: TrackStore, fs: Optional[SV.FrameSource], frame_range: Tuple[int, int],
                smoothing: float = 0.35, progress: Optional[Callable[[float, str], None]] = None) -> None:
     a, b = frame_range
-    fr, f106 = clean_sources(store.face_raw, getattr(store, "face106_raw", None))
+    fr, f106 = store.face_raw, getattr(store, "face106_raw", None)
+    if YUNET_CHECK > 0:
+        try:
+            fr = yunet_check(store, fr)
+            f106 = yunet_check(store, f106)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    fr, f106 = clean_sources(fr, f106)
     fused = fuse_sources([(fr, 1.0), (f106, 2.0)])
     if fused is None or not np.isfinite(fused[..., :2]).any():
         store.has_face = False
         return
     raw = fused
+    if YUNET_BRIDGE > 0:
+        try:
+            raw = yunet_bridge(store, raw, (a, b))
+        except Exception:
+            import traceback
+            traceback.print_exc()
     P = raw.shape[0]
     frames = np.arange(a, b)
     T = len(frames)
