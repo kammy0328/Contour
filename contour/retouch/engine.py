@@ -12656,6 +12656,61 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
         + list(planes[3:])
 
 
+# (12/02, MG SUNRISE feedback slide 22: 009 f74..108, the man's cheek seen past a dog's head: no face landmarks on those frames (the tracker lost
+# the face, the person's track switched), so no retouch and no face mark could hold a pimple there) FRAME_SPOTS: spots placed by hand on single
+# frames, without a face: {"<frame>": [[x, y, r], ...]} in source px (a cut's own constant). Each is filled like a face mark: the spot's darker and
+# redder pixels taken to the skin round it (a low-pass membrane from its ring), the grain kept, the disk's edge feathered. None = off.
+FRAME_SPOTS = None
+
+
+def frame_spots(planes: List[np.ndarray], subsample, max_value: float, pix_fmt: str, t: int, rng: Optional[str] = "tv") -> List[np.ndarray]:
+    """FRAME_SPOTS of frame t filled on YUV planes; anything else is given back as it came."""
+    sp = (FRAME_SPOTS or {}).get(str(int(t))) if isinstance(FRAME_SPOTS, dict) else None
+    if not sp or not pix_fmt.startswith("yuv"):
+        return planes
+    try:
+        y0_, ys_, c0_, cs_ = yuv_scale(max_value, rng)
+        out = list(planes)
+        P = [planes[0].astype(np.float32), planes[1].astype(np.float32), planes[2].astype(np.float32)]
+        hY, wY = P[0].shape
+        for x, y, r in sp:
+            x, y, r = float(x), float(y), max(2.0, float(r))
+            R = int(np.ceil(3.0 * r)) + 4
+            for ci in range(3):
+                Pl = P[ci]
+                h_, w_ = Pl.shape
+                sx_, sy_ = w_ / float(wY), h_ / float(hY)
+                cx, cy, rr = x * sx_, y * sy_, r * max(sx_, sy_)
+                Rc = int(np.ceil(R * max(sx_, sy_)))
+                xa, xb = max(0, int(cx) - Rc), min(w_, int(cx) + Rc + 1)
+                ya, yb = max(0, int(cy) - Rc), min(h_, int(cy) + Rc + 1)
+                if xb - xa < 4 or yb - ya < 4:
+                    continue
+                roi = Pl[ya:yb, xa:xb]
+                yy, xx = np.mgrid[ya:yb, xa:xb].astype(np.float32)
+                dd = np.hypot(xx - cx, yy - cy)
+                disk = np.clip((1.25 * rr - dd) / max(0.5 * rr, 1.0), 0, 1).astype(np.float32)
+                hole = (dd <= 1.3 * rr).astype(np.uint8)
+                low = cv2.GaussianBlur(roi, (0, 0), max(0.8, rr / 3.0))
+                fill = cv2.inpaint(low, hole, max(2.0, rr), cv2.INPAINT_TELEA)
+                dlt = fill - low
+                if ci == 0:
+                    dlt = np.maximum(dlt, 0.0)          # a spot is darker: it is lifted, never darkened
+                elif ci == 2:
+                    dlt = np.minimum(dlt, 0.0)          # and redder: its red taken down, never added
+                else:
+                    dlt = 0.6 * dlt
+                Pl[ya:yb, xa:xb] = roi + disk * dlt
+        for ci in range(3):
+            pl = planes[ci]
+            out[ci] = np.clip(np.rint(P[ci]), 0, max_value).astype(pl.dtype) if np.issubdtype(pl.dtype, np.integer) else P[ci].astype(pl.dtype)
+        return out
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return planes
+
+
 # (11/29, LNGSHOT BEEP BEEP 1100AM) a project's own constants: CONTOUR_ENGINE_CONST = JSON {"NAME": value, "SK.NAME": value, "DT.NAME": value}, set on the
 # engine (and skin.py / detect.py) when it is imported, so a render's worker processes, which inherit the environment, have them too. For what one
 # client wants and another does not (LNGSHOT: every dark dot goes and the nose's skin is evened; 2611 IWALY: moles stay, the nose is given back),
@@ -12676,6 +12731,9 @@ def _env_consts() -> dict:
             mod, key = SK, k[3:]
         elif k.startswith("DT."):
             mod, key = DT, k[3:]
+        elif k.startswith("FW."):
+            from ..warp import face as _FW
+            mod, key = _FW, k[3:]
         else:
             mod, key = _sys.modules[__name__], k
         if not key.isupper() or not hasattr(mod, key) or callable(getattr(mod, key)):
@@ -12701,6 +12759,9 @@ def _const_target(k: str):
         return SK, k[3:]
     if k.startswith("DT."):
         return DT, k[3:]
+    if k.startswith("FW."):
+        from ..warp import face as _FW      # (12/02) the face shape warp's constants (JAW_WEIGHT_LINEAR, JAW_KEEP_CONVEX)
+        return _FW, k[3:]
     return _sys.modules[__name__], k
 
 

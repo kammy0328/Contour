@@ -342,6 +342,21 @@ def _jaw_weight(n: int) -> np.ndarray:
     return np.sin(np.pi * np.clip(s, 0, 1)) ** 1.15 * (1 - 0.25 * s)
 
 
+# (12/02, the same dent) JAW_WEIGHT_LINEAR: the jaw's pull grows in a straight line from the ear to the jaw's angle (this share of the way from the ear to
+# the chin) and eases out to the chin, instead of the sine that is strongest half way: a straight cheek outline stays straight (it leans in) and the
+# change of slope falls on the jaw's angle, which is a corner anyway. None = the sine (as before).
+JAW_WEIGHT_LINEAR = None
+
+
+def _jaw_weight_linear(n: int, peak: float) -> np.ndarray:
+    q = np.linspace(0, 1, n)
+    s = np.minimum(q, 1 - q) * 2            # 0 at the ears, 1 at the chin
+    pk = float(np.clip(peak, 0.3, 0.9))
+    up = np.clip(s / pk, 0, 1)
+    down = np.where(s > pk, 0.5 * (1 + np.cos(np.pi * np.clip((s - pk) / (1 - pk), 0, 1))), 1.0)
+    return 0.875 * up * down
+
+
 def jaw_targets(face: FaceGeom) -> np.ndarray:
     """Jaw line for 'jaw correction': the square corners and bumps shaved down to a smooth curve.
 
@@ -424,6 +439,56 @@ def sculpt_vectors(face: FaceGeom, sculpt: Dict[int, List[float]]) -> np.ndarray
     return out
 
 
+# (12/02, MG SUNRISE face line W2 on turned faces, 008 f352 / 017 f160: the jaw's pull is strongest half way between the ear and the chin, so on a
+# cheek seen at three quarters the outline at the mouth's height was pulled in more than above and below it and came out dented (the user: "볼쪽 보정이
+# 이상한"). JAW_KEEP_CONVEX: after the jaw / cheekbone / chin width moves, no jaw point lies deeper inside the moved outline's convex hull than it lay
+# inside the original's (plus this share of the face width); the difference is pushed back out, smoothed along the jaw. None / 0 = off.
+JAW_KEEP_CONVEX = None      # (a share of the face width: the dent the edit may add; 0 = none)
+
+
+def _hull_depth(P: np.ndarray) -> np.ndarray:
+    """How far each point of P lies inside the convex hull of P (0 on the hull), px."""
+    h = cv2.convexHull(P.astype(np.float32)).reshape(-1, 2).astype(np.float64)
+    n = len(h)
+    out = np.zeros(len(P))
+    if n < 3:
+        return out
+    for i, q in enumerate(P):
+        best = np.inf
+        for k in range(n):
+            a, b = h[k], h[(k + 1) % n]
+            ab = b - a
+            t = float(np.clip(((q - a) @ ab) / max(ab @ ab, 1e-9), 0, 1))
+            best = min(best, float(np.hypot(*(q - a - t * ab))))
+        out[i] = best
+    return out
+
+
+def _keep_convex(cont: np.ndarray, disp: np.ndarray, nj: int, Wf: float, tol: float) -> np.ndarray:
+    """disp (the contour's displacement) with the jaw's dents the edit made taken back (JAW_KEEP_CONVEX)."""
+    P0 = np.asarray(cont, np.float64)
+    P1 = P0 + disp
+    d0 = _hull_depth(P0)[:nj]
+    d1 = _hull_depth(P1)[:nj]
+    ex = np.clip(d1 - d0 - tol * Wf, 0, None)
+    if ex.max() <= 1e-6:
+        return disp
+    # outward: away from the moved outline's centre, along the jaw's outward normal
+    tang = np.gradient(P1[:nj], axis=0)
+    nrm = np.stack([tang[:, 1], -tang[:, 0]], -1)
+    nrm /= np.maximum(np.hypot(*nrm.T), 1e-9)[:, None]
+    cen = P1.mean(0)
+    flip = ((P1[:nj] - cen) * nrm).sum(1) < 0
+    nrm[flip] *= -1
+    # smoothed along the jaw so the fix makes no corner of its own
+    k = np.exp(-0.5 * (np.arange(-6, 7) / 2.5) ** 2)
+    k /= k.sum()
+    ex_s = np.maximum(ex, np.convolve(np.pad(ex, 6, mode="edge"), k, mode="valid"))
+    out = disp.copy()
+    out[:nj] += nrm * ex_s[:, None]
+    return out
+
+
 def face_forward(grid: _Grid, face: FaceGeom, head: Optional[HeadGeom], A: Dict[str, float],
                  sculpt: Dict[int, List[float]], w: float, feather: float = 1.0, parts=None) -> np.ndarray:
     """Forward displacement (gh, gw, 2) in source px. A: amounts as fractions (−0.1 = 10 % smaller).
@@ -484,7 +549,8 @@ def face_forward(grid: _Grid, face: FaceGeom, head: Optional[HeadGeom], A: Dict[
             nrm[flip] *= -1
             dirv = 0.7 * inward + 0.3 * nrm
             dirv /= np.maximum(np.hypot(*dirv.T), 1e-9)[:, None]
-            dc[:nj] += dirv * (-k_jaw * 0.5 * Wf * 0.9 * _jaw_weight(nj))[:, None]
+            jw_ = _jaw_weight(nj) if JAW_WEIGHT_LINEAR is None else _jaw_weight_linear(nj, float(JAW_WEIGHT_LINEAR))
+            dc[:nj] += dirv * (-k_jaw * 0.5 * Wf * 0.9 * jw_)[:, None]
         if abs(s_fix) > 1e-4:
             dfix = jaw_targets(face) - face.jaw
             # a badly seen jaw (turned face, hand in front) must never throw the outline around
@@ -513,6 +579,8 @@ def face_forward(grid: _Grid, face: FaceGeom, head: Optional[HeadGeom], A: Dict[
         if sc is not None:
             dc[:nj] += sc[D_JAW]
             dc[nj:] += sc[D_FORE.start + 1:D_FORE.stop - 1]
+        if JAW_KEEP_CONVEX is not None and nj > 4 and (abs(k_jaw) > 1e-4 or abs(k_cb) > 1e-4 or abs(k_cw) > 1e-4):
+            dc = _keep_convex(cont, interior(cont) + dc, nj, Wf, float(JAW_KEEP_CONVEX)) - interior(cont)
         amp = float(np.abs(dc).max()) if dc.size else 0.0
         amp_in = float(np.abs(interior(cont)).max())
         nr = grid.nearest_on(cont, closed=True)
