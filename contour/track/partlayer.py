@@ -1,0 +1,377 @@
+"""The parts round a face, found on the picture itself: skin, face, hair, clothing, hand, lips, nose, ear, eye, eyebrow.
+
+(12/03, MG SUNRISE second feedback, 29 slides: the retouch on hair, collars, lips, a nostril, a hand, a dog's nose; a bright rim along the jaw; the
+neck's retouch coming and going.) The face's masks are built from the landmarks, a colour model and a face parser. On heads thrown back or in
+profile against an evening sky the landmarks slide, the parser sees a silhouette and the colour of a lit collar or a fringe is the skin's own: the
+masks took what was not skin and missed the neck. SAM 3.1's finder (Meta, SAM License; the same models the person matte and the clothes use) finds
+each of these parts by its name on a crop round the face, landmarks or not. This layer keeps what it found, a frame and a person at a time, in the
+cut's cache folder; the retouch (engine.PART_MASKS, off unless a project asks for it) makes the skin's and the neck's masks from it.
+
+The phrases' encodings are shipped (data/sam31_text_parts.npz, tools/sam31_phrases.py), so the 700 MB text encoder is never downloaded."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections import OrderedDict
+from pathlib import Path
+from typing import Callable, Dict, Optional, Tuple
+
+import cv2
+import numpy as np
+
+VERSION = 1
+PHRASES = ("skin", "face", "hair", "clothing", "hand", "lips", "nose", "ear", "eye", "eyebrow")
+DATA_FILE = Path(__file__).resolve().parent / "data" / "sam31_text_parts.npz"
+MODELS = ("seg_sam31", "seg_sam31_find")
+REGION = 3.0            # the crop's side, of the face's size (the larger of the jaw's width and 1.2 times bridge to chin)
+DOWN = 0.15             # of the crop's side: the crop sits this much below the face's middle (the neck is in)
+SCORE = 0.25            # an instance the finder is at least this sure of counts
+KEEP = 288              # the finder's own mask size: what is stored
+MIN_FACE_PX = 40        # proxy px: smaller faces are left alone
+FREE_SCORE = 0.5        # a face the finder finds on a frame where a person's landmarks are missing counts from this score
+FREE_SKIN = 0.25        # ... when at least this share of it is skin (a dog's face has none)
+FREE_NEAR = 90          # frames: such a face is given to the person whose landmarks were last (or are next) seen within this many frames
+_LRU = 48
+
+
+def dir_for(tracker) -> Path:
+    """The cut's part layer folder: in the cut's cache folder; under DIAP_PARTS_DIR (a folder per cut name) when that is set (test renders that
+    leave the project's folders alone)."""
+    import os
+    root = os.environ.get("DIAP_PARTS_DIR", "")
+    if root:
+        name = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in str(getattr(tracker.cut, "name", "") or "cut"))
+        return Path(root) / name
+    return Path(tracker.project.cache_dir(tracker.cut)) / "parts"
+
+
+def models_missing() -> list:
+    from . import models as M
+    return [k for k in MODELS if not M.is_downloaded(k)]
+
+
+def ready() -> bool:
+    try:
+        return DATA_FILE.is_file() and not models_missing()
+    except Exception:
+        return False
+
+
+def face_size(lm: np.ndarray) -> float:
+    L = np.asarray(lm, np.float32)[:, :2]
+    return max(float(np.hypot(*(L[16] - L[0]))), 1.2 * float(np.hypot(*(L[8] - L[27]))))
+
+
+def region(lm: np.ndarray, w: int, h: int) -> Optional[Tuple[int, int, int]]:
+    """(x0, y0, side) of the square crop round a face (landmarks in the picture's px), inside the picture."""
+    L = np.asarray(lm, np.float32)[:, :2]
+    if not np.isfinite(L[[0, 8, 16, 27]]).all():
+        return None
+    return region_of(L[np.isfinite(L).all(1)].mean(0), face_size(lm), w, h)
+
+
+def region_of(c, wf: float, w: int, h: int) -> Optional[Tuple[int, int, int]]:
+    if not (np.isfinite(c).all() and wf >= 8):
+        return None
+    s = int(min(REGION * wf, w, h))
+    if s < 16:
+        return None
+    x0 = int(np.clip(c[0] - s / 2.0, 0, w - s))
+    y0 = int(np.clip(c[1] - s / 2.0 + DOWN * s, 0, h - s))
+    return x0, y0, s
+
+
+GAP = 12                # frames: a face without landmarks for no longer than this, between frames that have them, is looked at where they put it
+SIZE_OFF = 1.5          # a face this many times larger or smaller than the frames round it (landmarks gone wrong on a frame) is placed by those frames
+
+
+def face_boxes(st, p: int, k) -> Tuple[np.ndarray, np.ndarray]:
+    """(centres (N, 2), sizes (N,)) of a person's face through the cut in proxy px, NaN where there is nothing to go by: from the landmarks, a size
+    off the frames round it (SIZE_OFF) dropped, gaps of GAP frames or fewer filled along the line between their ends."""
+    N = st.face.shape[1]
+    F = st.face[p, :, :, :2].astype(np.float32) * np.asarray(k, np.float32)
+    ok = np.isfinite(F).all((1, 2)) & np.asarray(st.present[p], bool)
+    c = np.full((N, 2), np.nan, np.float32)
+    s = np.full(N, np.nan, np.float32)
+    for t in np.flatnonzero(ok):
+        c[t] = F[t].mean(0)
+        s[t] = face_size(F[t])
+    for t in np.flatnonzero(ok):
+        a, b = max(0, t - 3), min(N, t + 4)
+        nb = np.r_[s[a:t], s[t + 1:b]]
+        nb = nb[np.isfinite(nb)]
+        if len(nb) >= 2:
+            m = float(np.median(nb))
+            if m > 0 and not (1.0 / SIZE_OFF <= float(s[t]) / m <= SIZE_OFF):
+                ok[t] = False
+    c[~ok] = np.nan
+    s[~ok] = np.nan
+    idx = np.flatnonzero(ok)
+    for i in range(len(idx) - 1):
+        a, b = int(idx[i]), int(idx[i + 1])
+        if 1 < b - a <= GAP + 1:
+            for t in range(a + 1, b):
+                if not st.present[p, t]:
+                    continue
+                u = (t - a) / float(b - a)
+                c[t] = c[a] + (c[b] - c[a]) * u
+                s[t] = s[a] + (s[b] - s[a]) * u
+    return c, s
+
+
+class PartFinder:
+    """SAM 3.1's encoder and finder with the parts' phrases."""
+
+    def __init__(self):
+        from .infer import Finder31, Segmenter31
+        self.seg = Segmenter31()
+        self.finder = Finder31()
+        d = np.load(str(DATA_FILE))
+        self.phr = [(ph, d[ph + "__text"].astype(np.float32), d[ph + "__text_pad"].astype(bool)) for ph in PHRASES]
+        self.stats = dict(crops=0, encode_s=0.0, find_s=0.0)
+
+    def parts(self, rgb: np.ndarray, box: Tuple[int, int, int]) -> np.ndarray:
+        """rgb uint8 (H, W, 3), box (x0, y0, side) -> uint8 (len(PHRASES), KEEP, KEEP): each part's share (0..255) over the box."""
+        x0, y0, s = box
+        t0 = time.time()
+        enc = self.seg.encode(rgb, (x0, y0, x0 + s, y0 + s))
+        t1 = time.time()
+        out = np.zeros((len(self.phr), KEEP, KEEP), np.uint8)
+        base = dict(self.finder.const)
+        try:
+            for i, (_, text, pad) in enumerate(self.phr):
+                self.finder.const = dict(base, text=text, text_pad=pad)
+                m = None
+                for f in self.finder.find(enc, SCORE):
+                    lg = np.asarray(f["lg"], np.float32)
+                    m = lg if m is None else np.maximum(m, lg)
+                if m is not None:
+                    if m.shape != (KEEP, KEEP):
+                        m = cv2.resize(m, (KEEP, KEEP), interpolation=cv2.INTER_LINEAR)
+                    out[i] = np.round(255.0 / (1.0 + np.exp(-np.clip(m, -30, 30)))).astype(np.uint8)
+        finally:
+            self.finder.const = base
+        self.stats["crops"] += 1
+        self.stats["encode_s"] += t1 - t0
+        self.stats["find_s"] += time.time() - t1
+        return out
+
+
+def _find_faces(pf: "PartFinder", rgb: np.ndarray) -> list:
+    """The faces on a whole picture: [(cx, cy, size, score)] in its px (size: the larger of the box's width and 0.85 of its height)."""
+    h, w = rgb.shape[:2]
+    enc = pf.seg.encode(rgb)
+    base = dict(pf.finder.const)
+    out = []
+    try:
+        _, text, pad = pf.phr[PHRASES.index("face")]
+        pf.finder.const = dict(base, text=text, text_pad=pad)
+        for f in pf.finder.find(enc, FREE_SCORE):
+            x0, y0, x1, y1 = [float(v) for v in f["box"]]
+            out.append(((x0 + x1) / 2.0, (y0 + y1) / 2.0, max(x1 - x0, 0.85 * (y1 - y0)), float(f["score"])))
+    finally:
+        pf.finder.const = base
+    return out
+
+
+def _file(d: Path, t: int) -> Path:
+    return d / ("%06d.npz" % int(t))
+
+
+def _state_file(d: Path) -> Path:
+    return d / "state.json"
+
+
+def state(tracker) -> dict:
+    try:
+        return json.loads(_state_file(dir_for(tracker)).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def has(tracker) -> bool:
+    s = state(tracker)
+    return bool(s) and int(s.get("version", 0)) == VERSION and tuple(s.get("phrases", ())) == PHRASES
+
+
+def build(tracker, progress: Optional[Callable[[float, str], None]] = None, cancel: Optional[Callable[[], bool]] = None,
+          persons: Optional[set] = None, frames=None, redo: bool = False, finder: Optional[PartFinder] = None, free: bool = False) -> Optional[dict]:
+    """The cut's part layer: every frame's faces (people with landmarks on that frame) looked at once. Frames already there are kept (redo: made again).
+    persons: only these ids. frames: only these. free: on a frame where a person has no landmarks (the tracker lost the face: a dog's head in front of
+    it, a profile) the faces the finder finds on the whole picture are looked at too; one that no tracked face explains is given to the person whose
+    face was last seen nearest (engine.PART_FREE works on it).
+    -> dict(frames, crops, free, seconds, empty: [(t, pid)] where no skin was found) or None (cancelled, nothing to do)."""
+    st = tracker.store
+    px = tracker.proxy
+    if st is None or not getattr(st, "has_face", False) or not DATA_FILE.is_file():
+        return None
+    d = dir_for(tracker)
+    d.mkdir(parents=True, exist_ok=True)
+    old = state(tracker)
+    if old and (int(old.get("version", 0)) != VERSION or tuple(old.get("phrases", ())) != PHRASES):
+        redo = True
+    P, N = st.face.shape[0], st.face.shape[1]
+    w, h = int(px.w), int(px.h)
+    k = np.array([px.sx, px.sy], np.float32)
+    todo: Dict[int, list] = {}
+    lack: Dict[int, list] = {}              # frames where a person has no face to go by: [(pid, p)]
+    tracks = {}
+    for p in range(P):
+        pid = int(st.pids[p])
+        cs, ss = face_boxes(st, p, k)
+        tracks[p] = (cs, ss)
+        if persons is not None and pid not in persons:
+            continue
+        seen_ = np.flatnonzero(np.isfinite(ss))
+        for t in (range(N) if frames is None else frames):
+            t = int(t)
+            if t < 0 or t >= N:
+                continue
+            if not np.isfinite(ss[t]):
+                if free and len(seen_):
+                    if int(np.min(np.abs(seen_ - t))) <= FREE_NEAR:
+                        lack.setdefault(t, []).append((pid, p))
+                continue
+            if ss[t] < MIN_FACE_PX:
+                continue
+            box = region_of(cs[t], float(ss[t]), w, h)
+            if box is not None:
+                todo.setdefault(t, []).append((pid, box, None))
+    if not todo and not lack:
+        return None
+    pf = finder or PartFinder()
+    t_start = time.time()
+    done, empty, n_free = 0, [], 0
+    ts = sorted(set(todo) | set(lack))
+    for i, t in enumerate(ts):
+        if cancel and cancel():
+            return None
+        fn = _file(d, t)
+        have = {}
+        if fn.is_file() and not redo:
+            try:
+                with np.load(str(fn)) as z:
+                    have = {n: z[n] for n in z.files}
+            except Exception:
+                have = {}
+        need = [(pid, box, fr_) for pid, box, fr_ in todo.get(t, []) if ("m%d" % pid) not in have]
+        look = [(pid, p) for pid, p in lack.get(t, []) if ("m%d" % pid) not in have and ("n%d" % pid) not in have]
+        if need or look:
+            rgb = np.ascontiguousarray(np.asarray(px.frame(t)))
+            if look:
+                # the faces no tracked face explains, each to the person whose own face was seen nearest in time (and, among those, in place)
+                found = []
+                for cx, cy, sz, sc in _find_faces(pf, rgb):
+                    if sz < MIN_FACE_PX:
+                        continue
+                    if any(np.isfinite(tracks[q][1][t]) and np.hypot(cx - tracks[q][0][t, 0], cy - tracks[q][0][t, 1]) < 0.6 * max(sz, float(tracks[q][1][t]))
+                           for q in tracks):
+                        continue
+                    found.append((cx, cy, sz, sc))
+                for pid, p in look:
+                    have["n%d" % pid] = np.zeros(1, np.uint8)           # (looked at: not again)
+                    cs, ss = tracks[p]
+                    near = np.flatnonzero(np.isfinite(ss))
+                    if not len(near) or not found:
+                        continue
+                    u = int(near[np.argmin(np.abs(near - t))])
+                    if abs(u - t) > FREE_NEAR:
+                        continue
+                    j = int(np.argmin([np.hypot(f[0] - cs[u, 0], f[1] - cs[u, 1]) / max(f[2], 1.0) + abs(np.log(max(f[2], 1.0) / max(float(ss[u]), 1.0)))
+                                       for f in found]))
+                    cx, cy, sz, sc = found.pop(j)
+                    box = region_of(np.array([cx, cy], np.float32), float(sz), w, h)
+                    if box is not None:
+                        need.append((pid, box, np.array([cx, cy, sz], np.float32)))
+            for pid, box, fr_ in need:
+                m = pf.parts(rgb, box)
+                if fr_ is not None:
+                    # a face found without landmarks counts when it has skin (the share of the part "face" that is the part "skin")
+                    fa, sk = m[PHRASES.index("face")] > 127, m[PHRASES.index("skin")] > 127
+                    if not fa.any() or float((fa & sk).sum()) < FREE_SKIN * float(fa.sum()):
+                        continue
+                    have["f%d" % pid] = fr_
+                    n_free += 1
+                have["b%d" % pid] = np.array(box, np.int32)
+                have["m%d" % pid] = m
+                done += 1
+                if int(m[0].max()) < 128:
+                    empty.append((int(t), int(pid)))
+            tmp = fn.with_suffix(".part.npz")
+            np.savez_compressed(str(tmp), **have)
+            tmp.replace(fn)
+        if progress and (i % 8 == 0 or i == len(ts) - 1):
+            progress((i + 1) / float(len(ts)), "얼굴 주변 영역 %d / %d" % (i + 1, len(ts)))
+    _state_file(d).write_text(json.dumps(dict(version=VERSION, phrases=list(PHRASES), frames=int(N), size=[w, h], region=REGION, down=DOWN,
+                                              score=SCORE, made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
+    tracker.__dict__.pop("_part_lru", None)
+    return dict(frames=len(ts), crops=done, free=n_free, seconds=round(time.time() - t_start, 1), empty=empty, stats=dict(pf.stats))
+
+
+_LOCK = threading.Lock()
+
+
+def get(tracker, pid: int, t: int, free: bool = False) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """(box (x0, y0, side) in proxy px, uint8 (len(PHRASES), KEEP, KEEP)) of a person on a frame, None when the layer does not hold it."""
+    with _LOCK:
+        lru = tracker.__dict__.get("_part_lru")
+        if lru is None:
+            lru = tracker.__dict__["_part_lru"] = OrderedDict()
+            tracker.__dict__["_part_has"] = has(tracker)
+        if not tracker.__dict__.get("_part_has"):
+            return None
+        key = int(t)
+        if key in lru:
+            lru.move_to_end(key)
+            row = lru[key]
+        else:
+            row = {}
+            fn = _file(dir_for(tracker), t)
+            if fn.is_file():
+                try:
+                    with np.load(str(fn)) as z:
+                        row = {n: z[n] for n in z.files}
+                except Exception:
+                    row = {}
+            lru[key] = row
+            while len(lru) > _LRU:
+                lru.popitem(last=False)
+    b, m = row.get("b%d" % int(pid)), row.get("m%d" % int(pid))
+    if b is None or m is None or m.shape[0] != len(PHRASES):
+        return None
+    if row.get("f%d" % int(pid)) is not None and not free:
+        return None                 # (a face found without landmarks is for whoever asks for those: get_free)
+    return b, m
+
+
+def get_free(tracker, pid: int, t: int) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """(box, parts, (cx, cy, size) in proxy px) of a face found on a frame where the person has no landmarks; None when there is none."""
+    g = get(tracker, pid, t, free=True)
+    if g is None:
+        return None
+    f = tracker.__dict__["_part_lru"].get(int(t), {}).get("f%d" % int(pid))
+    return None if f is None else (g[0], g[1], np.asarray(f, np.float32))
+
+
+def spread(box, m: np.ndarray, shape, names=PHRASES) -> Dict[str, np.ndarray]:
+    """The stored parts laid on a picture of shape (h, w), in the px the box is in: {name: float32 0..1}, 0 outside the box."""
+    h, w = int(shape[0]), int(shape[1])
+    x0, y0, s = [int(v) for v in box]
+    xa, ya, xb, yb = max(0, x0), max(0, y0), min(w, x0 + s), min(h, y0 + s)
+    out = {}
+    for n in names:
+        a = np.zeros((h, w), np.float32)
+        if xb > xa and yb > ya:
+            c = cv2.resize(m[PHRASES.index(n)], (s, s), interpolation=cv2.INTER_LINEAR)
+            a[ya:yb, xa:xb] = c[ya - y0:yb - y0, xa - x0:xb - x0].astype(np.float32) * (1.0 / 255.0)
+        out[n] = a
+    return out
+
+
+def maps(tracker, pid: int, t: int, shape) -> Optional[Dict[str, np.ndarray]]:
+    """The parts of a person on a frame at the proxy's shape, None when the layer does not hold them."""
+    g = get(tracker, pid, t)
+    if g is None:
+        return None
+    return spread(g[0], g[1], shape)
