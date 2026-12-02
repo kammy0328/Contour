@@ -5490,6 +5490,8 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
         _bdet_people(cut, px, t, bdet_later, cache)
     if not jobs:
         return None
+    if PART_FREE is not None and any(getattr(j_, "free", False) for j_ in jobs):
+        jobs = _free_dedupe(jobs)
     return RetouchFrame(t, jobs, (px.w, px.h), (cut.info.width, cut.info.height))
 
 
@@ -10992,7 +10994,8 @@ def part_masks(P: dict, lm: Optional[np.ndarray], shape, seed=None) -> Optional[
         cv2.circle(hull, (int(round(seed[0] - x0)), int(round(seed[1] - y0))), max(2, int(round(0.35 * wf))), 1, -1)
     cnt = np.bincount(lab[hull > 0], minlength=n_).astype(np.float64)
     cnt[0] = 0
-    if cnt.max() < max(16.0, c["own"] * float(hull.sum())):
+    # (a face found without landmarks: its middle is skin, or it is no face of a person: a dog's head beside its owner's cheek)
+    if cnt.max() < max(16.0, (c["own"] if L is not None else 0.3) * float(hull.sum())):
         return None
     keep = np.flatnonzero(cnt >= max(16.0, 0.1 * cnt.max()))
     own = _grow(np.isin(lab, keep).astype(np.uint8), max(2.0, 0.01 * wf)).astype(np.float32)
@@ -11050,6 +11053,36 @@ def _free_job(cut, tracker, person, p: int, t: int, px):
     if v.get("blemish", 0) > 1e-4:
         job.masks["skinx"] = pk["p_ok"].copy()
     return job
+
+
+def _free_dedupe(jobs: list) -> list:
+    """(PART_FREE) a face found without landmarks whose skin is mostly another job's skin (the same face given to two people, a dog's head taken for
+    a face beside its owner's) is dropped: one face, one job."""
+    keep = []
+    for j in jobs:
+        if getattr(j, "free", False) and j.masks.get("p_ok") is not None:
+            a = np.asarray(j.masks["p_ok"]) > 0.5
+            na = int(a.sum())
+            dup = False
+            for k in keep:
+                b = k.masks.get("p_ok")
+                if b is not None and np.asarray(b).shape == a.shape and na > 0 and int((a & (np.asarray(b) > 0.5)).sum()) > 0.3 * na:
+                    dup = True
+                    break
+            if dup or na == 0:
+                continue
+        keep.append(j)
+    # (a landmark face's job after a free one that covers it: the free one goes)
+    out = []
+    for i, j in enumerate(keep):
+        if getattr(j, "free", False):
+            a = np.asarray(j.masks["p_ok"]) > 0.5
+            na = int(a.sum())
+            if any(k is not j and not getattr(k, "free", False) and k.masks.get("p_ok") is not None and np.asarray(k.masks["p_ok"]).shape == a.shape
+                   and int((a & (np.asarray(k.masks["p_ok"]) > 0.5)).sum()) > 0.3 * na for k in keep):
+                continue
+        out.append(j)
+    return out
 
 
 def _part_apply(job, M, hY: int, wY: int, wf: float) -> bool:
