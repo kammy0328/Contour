@@ -12734,6 +12734,76 @@ def frame_spots(planes: List[np.ndarray], subsample, max_value: float, pix_fmt: 
         return planes
 
 
+# (12/02, MG SUNRISE: the user, "남은 한계도 어떻게든 해결해" - a woman's eye wrinkles in 001 the tracker never found as a face, the blotchy cheek of
+# 009 f74..108 behind a dog, a neck in 012) FRAME_SMOOTH: skin smoothing in ellipses placed by hand on frames, without a face: {"<frame>": [[cx, cy,
+# rx, ry, angle_deg, strength], ...]} in source px (a cut's own constant). Inside each ellipse (feathered over FRAME_SMOOTH_FEATHER of its radii)
+# the brightness is taken to an edge-keeping blur (bilateral: what differs by more than FRAME_SMOOTH_EDGE 8-bit levels, an eye's rim, a nostril,
+# stays) with the finest grain put back, and the colour's blotches evened the same way; strength 0..1. None = off.
+FRAME_SMOOTH = None
+FRAME_SMOOTH_FEATHER = 0.45
+FRAME_SMOOTH_EDGE = 7.0
+FRAME_SMOOTH_SPACE = 0.07     # x the ellipse's smaller radius: the blur's reach (at least 2 px)
+
+
+def frame_smooth(planes: List[np.ndarray], subsample, max_value: float, pix_fmt: str, t: int, rng: Optional[str] = "tv") -> List[np.ndarray]:
+    """FRAME_SMOOTH of frame t on YUV planes; anything else is given back as it came."""
+    el = (FRAME_SMOOTH or {}).get(str(int(t))) if isinstance(FRAME_SMOOTH, dict) else None
+    if not el or not pix_fmt.startswith("yuv"):
+        return planes
+    try:
+        y0_, ys_, c0_, cs_ = yuv_scale(max_value, rng)
+        lev = ys_ / 219.0                                   # one 8-bit level in code values
+        out = list(planes)
+        P = [planes[0].astype(np.float32), planes[1].astype(np.float32), planes[2].astype(np.float32)]
+        hY, wY = P[0].shape
+        for e in el:
+            cx, cy, rx, ry = (float(v) for v in e[:4])
+            ang = float(e[4]) if len(e) > 4 else 0.0
+            k = float(np.clip(float(e[5]) if len(e) > 5 else 1.0, 0.0, 1.0))
+            if rx < 3 or ry < 3 or k <= 0:
+                continue
+            R = int(np.ceil(max(rx, ry) * (1.0 + FRAME_SMOOTH_FEATHER))) + 8
+            for ci in range(3):
+                Pl = P[ci]
+                h_, w_ = Pl.shape
+                sx_, sy_ = w_ / float(wY), h_ / float(hY)
+                xa, xb = max(0, int((cx - R) * sx_)), min(w_, int((cx + R) * sx_) + 1)
+                ya, yb = max(0, int((cy - R) * sy_)), min(h_, int((cy + R) * sy_) + 1)
+                if xb - xa < 8 or yb - ya < 8:
+                    continue
+                roi = Pl[ya:yb, xa:xb]
+                yy, xx = np.mgrid[ya:yb, xa:xb].astype(np.float32)
+                dx, dy = xx / sx_ - cx, yy / sy_ - cy
+                ca, sa = np.cos(np.radians(ang)), np.sin(np.radians(ang))
+                u, v = (dx * ca + dy * sa) / rx, (-dx * sa + dy * ca) / ry
+                dn = np.sqrt(u * u + v * v)
+                m = np.clip((1.0 + FRAME_SMOOTH_FEATHER - dn) / FRAME_SMOOTH_FEATHER, 0.0, 1.0)
+                m = m * m * (3.0 - 2.0 * m)
+                if float(m.max()) <= 0:
+                    continue
+                sp = max(2.0, FRAME_SMOOTH_SPACE * min(rx, ry) * max(sx_, sy_))
+                if ci == 0:
+                    sc = FRAME_SMOOTH_EDGE * lev
+                    B_ = cv2.bilateralFilter(roi, 0, sc, sp)
+                    B_ = cv2.bilateralFilter(B_, 0, sc, sp)
+                    grain = roi - cv2.GaussianBlur(roi, (0, 0), 1.0)
+                    tgt = B_ + 0.9 * grain
+                    w_k = k
+                else:
+                    sc = 0.6 * FRAME_SMOOTH_EDGE * lev * (cs_ / ys_)
+                    tgt = cv2.bilateralFilter(cv2.GaussianBlur(roi, (0, 0), 1.0), 0, sc, sp * 1.5)
+                    w_k = 0.8 * k
+                Pl[ya:yb, xa:xb] = roi + (w_k * m) * (tgt - roi)
+        for ci in range(3):
+            pl = planes[ci]
+            out[ci] = np.clip(np.rint(P[ci]), 0, max_value).astype(pl.dtype) if np.issubdtype(pl.dtype, np.integer) else P[ci].astype(pl.dtype)
+        return out
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return planes
+
+
 # (11/29, LNGSHOT BEEP BEEP 1100AM) a project's own constants: CONTOUR_ENGINE_CONST = JSON {"NAME": value, "SK.NAME": value, "DT.NAME": value}, set on the
 # engine (and skin.py / detect.py) when it is imported, so a render's worker processes, which inherit the environment, have them too. For what one
 # client wants and another does not (LNGSHOT: every dark dot goes and the nose's skin is evened; 2611 IWALY: moles stay, the nose is given back),

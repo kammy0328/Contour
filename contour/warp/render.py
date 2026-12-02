@@ -470,6 +470,8 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
                     RE.masks_f32(rf_)
                     res_ = RE.apply_planes(planes_, subs, maxv, pf, rf_, 1.0, disp_, info.color_range)
             planes_ = res_
+        if RE.FRAME_SMOOTH:
+            planes_ = RE.frame_smooth(planes_, subs, maxv, pf, t_, info.color_range)    # (12/02) skin smoothing by hand on frames without a face
         if RE.FRAME_SPOTS:
             planes_ = RE.frame_spots(planes_, subs, maxv, pf, t_, info.color_range)     # (12/02) spots by hand on frames without a face
         fr_ = F.compute_field(fi_, W, H, grid_step)
@@ -590,6 +592,8 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             rf = prep_frame(t)
             if rf is not None:
                 planes = RE.apply_planes(planes, subs, maxv, pf, rf, 1.0, disp_, info.color_range)
+            if RE.FRAME_SMOOTH:
+                planes = RE.frame_smooth(planes, subs, maxv, pf, t, info.color_range)
             if RE.FRAME_SPOTS:
                 planes = RE.frame_spots(planes, subs, maxv, pf, t, info.color_range)
             fi = F.build_input(cut, tracker, t)
