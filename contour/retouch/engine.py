@@ -3115,6 +3115,10 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
         if n == "knee_visible":
             # Current leg ownership must never follow a neighbouring face transform.
             return o_
+        if n.startswith("p_"):
+            # (PART_MASKS) the part layer's masks are this frame's own: what lies in front of the skin (a hand, a dog's head, hair in the wind) moves
+            # by itself, and the neighbours' masks carried here along the face's motion laid skin over it (slides 8, 11 again)
+            return o_
         fr = [o_]                               # the mask on this frame's geometry: its own, then each neighbour's carried here
         box = _pm_box(m0) if STEADY_BOX else False      # where a frame can be other than 0: (y0, y1, x0, x1), None (nowhere), False (not known)
         for _, js, A in nbrs:
