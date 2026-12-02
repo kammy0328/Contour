@@ -314,6 +314,40 @@ def neck_zone(lmc: np.ndarray, size: int = SIZE) -> np.ndarray:
     return cv2.GaussianBlur(z, (0, 0), max(1.0, 0.03 * wf))
 
 
+# (11/30 WANNAGO p3, the user: "귀에 보정 들어간 오류") the multiclass model's face class holds the ears: turned to the side, the ear
+# (big, its folds, the shade of its hollow) was smoothed and its hollow "cleaned" as a spot. The face's skin is kept to the face's outline
+# (the jaw line and straight up from its ends past the brows) and EAR_CUT face widths round it, softly; 0 leaves the ears in
+EAR_CUT = 0.06
+
+
+def face_zone(lmc: np.ndarray, size: int = SIZE, margin: float = EAR_CUT) -> Optional[np.ndarray]:
+    """0..1 in the crop: the face inside its outline (68 landmarks, crop px), the forehead up to well over the brows, `margin` face widths
+    round it (feathered). None when the landmarks are missing or margin <= 0."""
+    L = np.asarray(lmc, np.float64)[:, :2]
+    if margin <= 0 or not np.isfinite(L[:48]).all():
+        return None
+    wf = float(np.hypot(*(L[16] - L[0])))
+    eyes = 0.5 * (L[36:42].mean(0) + L[42:48].mean(0))
+    u = L[42:48].mean(0) - L[36:42].mean(0)
+    nu = float(np.hypot(*u))
+    if nu < 1e-6 or wf < 4:
+        return None
+    u /= nu
+    n = np.array([u[1], -u[0]])
+    if float(n @ (L[8] - eyes)) > 0:
+        n = -n                                  # up the face
+    brow = L[17:27].mean(0)
+    hgt = float(np.hypot(*(L[8] - brow)))
+    top = float(n @ (brow - eyes)) + 0.9 * hgt
+    lift = lambda q: q + n * (top - float(n @ (q - eyes)))
+    poly = np.vstack([L[:17], [lift(L[16]), lift(L[0])]])
+    z = np.zeros((size, size), np.uint8)
+    cv2.fillPoly(z, [np.round(poly).astype(np.int32)], 1)
+    k = max(1, int(round(margin * max(wf, 0.6 * hgt))))
+    z = cv2.dilate(z, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+    return cv2.GaussianBlur(z.astype(np.float32), (0, 0), max(1.0, 0.5 * k))
+
+
 def limb_occluders(st, t: int, sx: float, sy: float) -> list:
     """Hands and forearms of everybody in frame t, in picture pixels: [(points (n, 2), thickness px)], a polygon's
     hull when thickness is 0. The multiclass model calls a hand under the chin body skin, like the neck; these
@@ -420,6 +454,9 @@ class MPFaceParser:
         up = lambda a: cv2.resize(a.astype(np.float32), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)
         feat = feature_mask(lmc)
         skin = up(pr[MP_FACE]) * (1.0 - feat)
+        fz = face_zone(lmc)
+        if fz is not None:
+            skin = skin * fz                     # (the ears out)
         neck = up(pr[MP_BODY]) * neck_zone(lmc)
         if occ:
             om = occluder_mask(occ, M_)

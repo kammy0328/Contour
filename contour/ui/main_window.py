@@ -4015,7 +4015,7 @@ class MainWindow(QMainWindow):
         self.push_undo()
         for q in [pp] + self._others():
             q.set_body_on(key, bool(on))
-        if not on and key == "body_blemish" and self.viewer.tool == "bodymark":
+        if not on and key == "body_blemish" and self.viewer.tool == "bodymark" and getattr(self.viewer, "mark_kind", "") != "face":
             self.set_tool("edit")
         self.session.interactive = False
         self.session.touch("ret")
@@ -4113,6 +4113,34 @@ class MainWindow(QMainWindow):
         self.toast("잡티를 찍거나 끌어서 표시하세요 (지금: " + ("제거" if kind == "remove" else "자동 제거 제외")
                    + "). 표시는 몸을 따라 컷 전체에 적용됩니다. 오른쪽 클릭: 표시 지우기 · Esc: 끝내기")
 
+    def set_face_mark_mode(self, on: bool):
+        """(11/30) 얼굴 잡티 표시: a click on the selected person's face marks a spot the blemish removal did not take (a small or soft face); the
+        mark sits on the face's landmarks and follows it through the cut. The same drawing tool as the body's marks (kind 'face')."""
+        if not on:
+            if self.viewer.tool == "bodymark" and getattr(self.viewer, "mark_kind", "") == "face":
+                self.set_tool("edit")
+            return
+        pp = self._params()
+        tr = self.session.tracker
+        if pp is None or tr is None or tr.store is None or not tr.store.has(self.sel_pid):
+            self.toast("먼저 분석된 컷에서 인물을 선택하세요.", kind="warn")
+            self.inspector.refresh("reshape")
+            return
+        self.viewer.mark_kind = "face"
+        self.set_tool("bodymark")
+        self.toast("얼굴의 잡티를 찍으세요. 표시는 얼굴을 따라 컷 전체에 적용됩니다 (크게 돌아간 프레임에서는 빠짐). "
+                   "오른쪽 클릭: 표시 지우기 · Esc: 끝내기")
+
+    def clear_face_marks(self):
+        pp = self._params()
+        if pp is None or not getattr(pp, "face_marks", None):
+            return
+        self.push_undo()
+        pp.face_marks = []
+        self.session.touch("ret")
+        self.viewer.update()
+        self.inspector.refresh("reshape")
+
     def set_body_mark_radius(self, r: float):
         self.viewer.mark_r = float(max(2.0, min(60.0, r)))
         self.viewer.update()
@@ -4125,8 +4153,26 @@ class MainWindow(QMainWindow):
             return
         import uuid
         from ..retouch import bodyskin as BS
-        self.push_undo()
         kind = getattr(self.viewer, "mark_kind", "remove")
+        if kind == "face":
+            from ..retouch import engine as RE
+            x_, y_ = float(np.mean([q[0] for q in pts])), float(np.mean([q[1] for q in pts]))
+            try:
+                L_ = tr.store.face[tr.store.index(self.sel_pid), int(self.frame)]
+            except Exception:
+                L_ = None
+            fm = RE.face_mark_make(L_, x_, y_, float(r), int(self.frame), uuid.uuid4().hex[:8]) if L_ is not None else None
+            if fm is None:
+                self.toast("이 프레임에서 이 인물의 얼굴을 찾지 못해 표시하지 못했습니다. 얼굴이 보이는 프레임에서 찍으세요.", kind="warn")
+                return
+            self.push_undo()
+            pp.face_marks = list(getattr(pp, "face_marks", []) or []) + [fm]
+            self.session.interactive = False
+            self.session.touch("ret")
+            self.viewer.update()
+            self.inspector.refresh("reshape")
+            return
+        self.push_undo()
         m = BS.anchor_mark(tr.store, tr.store.index(self.sel_pid), int(self.frame),
                            dict(id=uuid.uuid4().hex[:8], kind=kind, t=int(self.frame),
                                 pts=[[float(x), float(y)] for x, y in pts], r=float(r)))
@@ -4140,7 +4186,16 @@ class MainWindow(QMainWindow):
 
     def _body_mark_delete(self, mark_id: str):
         pp = self._params()
-        if pp is None or not any(m.get("id") == mark_id for m in pp.body_marks):
+        if pp is None:
+            return
+        if any(m.get("id") == mark_id for m in (getattr(pp, "face_marks", None) or [])):
+            self.push_undo()
+            pp.face_marks = [m for m in pp.face_marks if m.get("id") != mark_id]
+            self.session.touch("ret")
+            self.viewer.update()
+            self.inspector.refresh("reshape")
+            return
+        if not any(m.get("id") == mark_id for m in pp.body_marks):
             return
         self.push_undo()
         pp.body_marks = [m for m in pp.body_marks if m.get("id") != mark_id]
@@ -4208,6 +4263,7 @@ class MainWindow(QMainWindow):
             pp.grain_size, pp.blemish_size = fresh.grain_size, fresh.blemish_size
             pp.skin_basic = {}
             pp.copy_body_from(fresh, marks=True)          # body skin: off, as a new person has it; the hand marks go too
+            pp.face_marks = []                            # (and the face's hand marks)
             self.session.touch("ret")
         elif part == "body":
             for k in RETOUCH_KEYS:
@@ -4216,6 +4272,7 @@ class MainWindow(QMainWindow):
             fresh.grain_size, fresh.blemish_size = pp.grain_size, pp.blemish_size
             fresh.skin_basic = pp.skin_basic
             fresh.copy_body_from(pp, marks=True)
+            fresh.face_marks = list(getattr(pp, "face_marks", None) or [])
             self.session.cut.params[self.sel_pid] = fresh
             self.session.touch("geo")
         else:

@@ -106,6 +106,7 @@ class ReshapeTab(_Tab):
         # widgets only one of the two tabs has
         self.strength = self.feather = None
         self.skin_detail = self.grain_size = self.blemish_size = self.skin_scope = None
+        self.face_mark_btn = self.face_mark_clear = self.face_mark_info = self.face_mark_r = None
         self.sculpt_btn = self.sculpt_clear = self.body_btn = self.body_clear = None
         self.face_note = self.parts_btn = self.parts_info = self.cloth_keep = None
         self.face_mask_info = self.cloth_mask_info = None
@@ -738,6 +739,32 @@ class ReshapeTab(_Tab):
         self.blemish_size.changed.connect(lambda k, val: self.ctl.set_skin("blemish_size", val, False))
         self.blemish_size.committed.connect(lambda k, val: self.ctl.set_skin("blemish_size", val, True))
         v.addWidget(self.blemish_size)
+        # (11/30) 얼굴 잡티 직접 표시: spots the blemish removal does not take (a face small in a wide shot), marked by hand on the face
+        v.addWidget(Wd.label("얼굴 잡티 직접 표시", "", 12))
+        fr = QHBoxLayout()
+        fr.setContentsMargins(0, 0, 0, 0)
+        fr.setSpacing(6)
+        self.face_mark_btn = Wd.button("표시", "", "pencil", "자동으로 못 지운 얼굴 잡티(작은 얼굴의 뾰루지, 코 위 딱지 등)를 찍어서 지웁니다. "
+                                                         "표시는 얼굴 랜드마크에 붙어 컷 전체를 따라갑니다")
+        self.face_mark_btn.setCheckable(True)
+        self.face_mark_btn.toggled.connect(lambda on: self.ctl.set_face_mark_mode(bool(on)))
+        fr.addWidget(self.face_mark_btn)
+        self.face_mark_clear = Wd.button("표시 지우기", "ghost", "trash-2", "이 인물의 얼굴 잡티 표시를 모두 지웁니다")
+        self.face_mark_clear.clicked.connect(self.ctl.clear_face_marks)
+        fr.addWidget(self.face_mark_clear)
+        fr.addStretch(1)
+        fw_ = QWidget()
+        fw_.setLayout(fr)
+        v.addWidget(fw_)
+        self.face_mark_r = Wd.ParamRow("face_mark_r", "표시 크기", 2, 60, 1, "x", 8)
+        self.face_mark_r.name.setFixedWidth(64)
+        self.face_mark_r.name.setToolTip("찍는 표시의 반지름 (원본 픽셀). 잡티보다 조금 크게")
+        self._retain(self.face_mark_r)
+        self.face_mark_r.changed.connect(lambda k, val: self.ctl.set_body_mark_radius(val))
+        self.face_mark_r.committed.connect(lambda k, val: self.ctl.set_body_mark_radius(val))
+        v.addWidget(self.face_mark_r)
+        self.face_mark_info = Wd.label("", "Faint", 11)
+        v.addWidget(self.face_mark_info)
         from ..core.project import SKIN_REGIONS
         self.skin_scope = QWidget()
         self.skin_scope.setToolTip("피부결·피부톤·그레인이 적용되는 부위 (여러 개 선택, 최소 1개)\n"
@@ -865,6 +892,18 @@ class ReshapeTab(_Tab):
                 self._set_scope(pp.skin_scope)
             if self.cloth_keep is not None:
                 self._fill_cloth(pp, person, s)
+        if self.face_mark_btn is not None:
+            v_ = self.ctl.viewer
+            n_ = len(getattr(pp, "face_marks", None) or []) if pp is not None else 0
+            self.face_mark_btn.blockSignals(True)
+            self.face_mark_btn.setChecked(getattr(v_, "tool", "") == "bodymark" and getattr(v_, "mark_kind", "") == "face")
+            self.face_mark_btn.blockSignals(False)
+            self.face_mark_btn.setEnabled(enabled)
+            self.face_mark_clear.setEnabled(enabled and n_ > 0)
+            self.face_mark_r.setEnabled(enabled)
+            self.face_mark_r.set_value(float(getattr(v_, "mark_r", 8.0)))
+            self.face_mark_info.setText(f"표시 {n_}개" if n_ else "")
+            self.face_mark_info.setVisible(bool(n_))
         self._fill_masks(s)
         if pp is not None:
             if self.parts_btn is not None:
