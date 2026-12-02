@@ -5292,7 +5292,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
             # are not sure of too: the layer saw the picture itself)
             try:
                 from ..track import partlayer as PLY_
-                pm_ = PLY_.maps(tracker, person.id, t, shape)
+                pm_ = PLY_.maps(tracker, person.id, t, shape, free=True)
                 pk_ = part_masks(pm_, lm, shape) if pm_ is not None else None
                 if pk_:
                     job.masks.update(pk_)

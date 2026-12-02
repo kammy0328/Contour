@@ -369,9 +369,10 @@ def spread(box, m: np.ndarray, shape, names=PHRASES) -> Dict[str, np.ndarray]:
     return out
 
 
-def maps(tracker, pid: int, t: int, shape) -> Optional[Dict[str, np.ndarray]]:
-    """The parts of a person on a frame at the proxy's shape, None when the layer does not hold them."""
-    g = get(tracker, pid, t)
+def maps(tracker, pid: int, t: int, shape, free: bool = False) -> Optional[Dict[str, np.ndarray]]:
+    """The parts of a person on a frame at the proxy's shape, None when the layer does not hold them. free: the parts round a face found without
+    landmarks count too (a frame whose landmarks the layer did not trust and the engine made good: the caller checks the skin lies on its face)."""
+    g = get(tracker, pid, t, free=free)
     if g is None:
         return None
     return spread(g[0], g[1], shape)
