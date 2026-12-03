@@ -11477,7 +11477,7 @@ def _person_cfg(const, base: dict, pid) -> Optional[dict]:
 
 
 def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) -> Optional[np.ndarray]:
-    """0..1 on the piece r = (y0, y1, x0, x1) of Y: the zones of SKIN_CAST / SKIN_HUE ("face" | "all", "neck", "jaw", "lip", "nose"); None: none
+    """0..1 on the piece r = (y0, y1, x0, x1) of Y: the zones of SKIN_CAST / SKIN_HUE / RED_SPOTS ("face" | "all", "neck", "jaw", "lip", "nose", "glabella"); None: none
     of them can be laid (no such mask, no landmarks)."""
     y0, y1, x0, x1 = r
     zones = (zones,) if isinstance(zones, str) else tuple(zones or ())
@@ -11507,6 +11507,13 @@ def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) ->
             hull = cv2.convexHull((pts_ - np.array([x0, y0], np.float32)).astype(np.float32))
             cv2.fillConvexPoly(n_, np.round(hull).astype(np.int32), 1.0)
             add(np.clip(cv2.GaussianBlur(_grow(n_, 1.2 * sf), (0, 0), max(1.0, 0.6 * sf)), 0.0, 1.0))
+    if "glabella" in zones and L is not None and np.isfinite(L[[21, 22, 27, 39, 42]]).all():
+        # between the brows: their inner ends, the nose's root, between the eyes' inner corners
+        n_ = np.zeros((y1 - y0, x1 - x0), np.float32)
+        pts_ = np.vstack([L[[21, 22, 27]], 0.5 * (L[39] + L[42])[None], (0.5 * (L[21] + L[22]) + 0.35 * (0.5 * (L[21] + L[22]) - L[27]))[None]])
+        hull = cv2.convexHull((pts_ - np.array([x0, y0], np.float32)).astype(np.float32))
+        cv2.fillConvexPoly(n_, np.round(hull).astype(np.int32), 1.0)
+        add(np.clip(cv2.GaussianBlur(_grow(n_, 0.8 * sf), (0, 0), max(1.0, 0.6 * sf)), 0.0, 1.0))
     ax = _face_axes(L) if L is not None else None
     if ax is not None and ("jaw" in zones or "lip" in zones):
         u, d = ax
@@ -11518,9 +11525,11 @@ def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) ->
         if "lip" in zones and np.isfinite(L[[33, 51, 48, 54]]).all():
             pu = (xx - L[27, 0]) * u[0] + (yy - L[27, 1]) * u[1]
             a_, b_ = float((L[33] - L[27]) @ d), float((L[51] - L[27]) @ d)
-            cu = float((L[51] - L[27]) @ u)
-            half = max(0.5 * abs(float((L[54] - L[48]) @ u)) + 0.03 * wf, 0.10 * wf)
-            add(_ss(a_ - 0.2 * sf, a_ + 0.8 * sf, pd) * (1.0 - _ss(b_ - 0.5 * sf, b_ + 0.5 * sf, pd)) * (1.0 - _ss(half, half + sf, np.abs(pu - cu))))
+            # across: from one corner of the mouth to the other as they lie on this frame (a face turned away is short on its far side: a
+            # band as wide either side of the lip's middle ran out onto the far cheek's edge, 008)
+            c48, c54 = float((L[48] - L[27]) @ u), float((L[54] - L[27]) @ u)
+            lo_, hi_ = min(c48, c54) - 0.02 * wf, max(c48, c54) + 0.02 * wf
+            add(_ss(a_ - 0.2 * sf, a_ + 0.8 * sf, pd) * (1.0 - _ss(b_ - 0.5 * sf, b_ + 0.5 * sf, pd)) * _ss(lo_ - sf, lo_, pu) * (1.0 - _ss(hi_, hi_ + sf, pu)))
     return z
 
 
@@ -11545,7 +11554,7 @@ def _keep_extra(job, shape, r, w) -> None:
 # the edge feathered. What is far darker than the skin round (a nostril: under `far` of it) with a margin (the rims),
 # and a long thin run (a crease: `long`), are left. None = off.
 RED_SPOTS = None
-RED_SPOTS_ON = dict(k=1.0, zone=("nose",), soft=0.06, size=0.035, reach=2.5, red=(1.2, 2.5), scab=(4.0, 8.0), ridge=0.07, lift=1.0, lift_red=0.5,
+RED_SPOTS_ON = dict(k=1.0, zone=("nose",), soft=0.06, size=0.035, reach=2.5, red=(1.2, 2.5), scab=(4.0, 8.0), ridge=0.07, ridge_up=0.08, lift=1.0, lift_red=0.5,
                     cap=0.08, far=(0.55, 0.7), far_margin=0.03, long=(2.2, 3.0), min=0.006, ref=(20.0, 80.0), dark=(0.05, 0.12), feather=0.3)
 _RED_DBG = None
 
@@ -11640,7 +11649,8 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                 gy_, gx_ = np.mgrid[0:y1 - y0, 0:x1 - x0].astype(np.float32)
                 al_ = (gx_ - p0_[0]) * ax_[0] + (gy_ - p0_[1]) * ax_[1]
                 la_ = np.abs(-(gx_ - p0_[0]) * ax_[1] + (gy_ - p0_[1]) * ax_[0])
-                rd_ = _ss(0.08 * ln_, 0.2 * ln_, al_) * (1.0 - _ss(ln_ - 0.03 * wf, ln_ + 0.02 * wf, al_)) * (1.0 - _ss(rg * wf, 1.4 * rg * wf, la_))
+                up_ = float(c.get("ridge_up", 0.08))          # where the ridge starts, x its length from between the eyes (below 0: up between the brows)
+                rd_ = _ss(up_ * ln_, (up_ + 0.12) * ln_, al_) * (1.0 - _ss(ln_ - 0.03 * wf, ln_ + 0.02 * wf, al_)) * (1.0 - _ss(rg * wf, 1.4 * rg * wf, la_))
                 rY_ = (cv2.morphologyEx(Ys, cv2.MORPH_CLOSE, se_) - Ys) * 219.0   # darker than the skin round it, levels
                 sp = np.maximum(sp, _ss(float(sc_[0]), float(sc_[1]), rY_) * rd_)
         sp = sp * np.clip(zc * 1.5, 0.0, 1.0) * wv
