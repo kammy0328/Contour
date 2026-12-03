@@ -11555,7 +11555,7 @@ def _keep_extra(job, shape, r, w) -> None:
 # and a long thin run (a crease: `long`), are left. None = off.
 RED_SPOTS = None
 RED_SPOTS_ON = dict(k=1.0, zone=("nose",), soft=0.06, size=0.035, reach=2.5, red=(1.2, 2.5), scab=(4.0, 8.0), low=0.2, core=0.6, ridge=0.07, ridge_up=0.08, lift=1.0, lift_red=0.5,
-                    cap=0.08, far=(0.55, 0.7), far_margin=0.03, long=(2.2, 3.0), min=0.006, ref=(20.0, 80.0), dark=(0.05, 0.12), feather=0.3)
+                    cap=0.08, far=(0.55, 0.7), far_margin=0.03, long=(2.2, 3.0), min=0.006, ref=(20.0, 80.0), dark=(0.05, 0.12), feather=0.3, min_face=0.0)
 _RED_DBG = None
 
 
@@ -11568,6 +11568,8 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         c = _person_cfg(RED_SPOTS, RED_SPOTS_ON, job.pid)
         if c is None or float(c.get("k", 0)) <= 0 or job.wf_src <= 0:
             continue
+        if float(job.wf_src) < float(c.get("min_face", 0.0) or 0.0):
+            continue                # (a face this small, source px: a pimple is a pixel or two there, and the grain's flecks are as large)
         ok = _job_skin(job, M, hY, wY)
         fm = job.masks.get("p_face") if job.masks.get("p_face") is not None else job.masks.get("skin")
         if ok is None or fm is None:
