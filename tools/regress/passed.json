@@ -31,5 +31,27 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.29.0 릴리스 후보: 37 동일"
+ },
+ {
+  "tree": "00fb440e5041",
+  "code": "a3e5f9ed7d52",
+  "run": "R6_partmasks",
+  "at": "2026-12-03 15:45:21",
+  "cases": 37,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "PART_MASKS / PART_FREE (#59, a3e5f9e): 34 동일, WANNAGO 3 변화 (12/01 얼굴 잡티 표시 #53~#55, main과 동일) 사용자 승인 (12/03)"
+ },
+ {
+  "tree": "15d87ab584cf",
+  "code": "c35f30b7386b",
+  "run": "R7_sunrise",
+  "at": "2026-12-03 16:56:27",
+  "cases": 57,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "main da65571 (#59) + MG SUNRISE 20케이스 추가: 기존 37 동일, MG SUNRISE 20건 첫 기준 (납품한 BTv2와 픽셀 동일), 사용자 승인 (12/03)"
  }
 ]
