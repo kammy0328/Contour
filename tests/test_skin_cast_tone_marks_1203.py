@@ -377,6 +377,98 @@ def test_red_spots_outline_takes_a_red_dot_on_the_face_s_edge_against_a_brim(con
     assert np.array_equal(y1[off], Y2[off]) and np.array_equal(cb1[off], Cb2[off]) and np.array_equal(cr1[off], Cr2[off]), "the brim and the sky stay"
 
 
+def test_red_spots_at_holds_a_faint_spot_and_find_off_leaves_the_others(consts):
+    """RED_SPOTS `at`: a red dot too faint to be found (a pimple smeared by a move) is still taken where the frame's `at` says it is, and only
+    on that frame; with `find`: False a dot that would be found elsewhere is left and the held one is still taken. Without `at` and with
+    `find` as it is nothing changes."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    faint = L[30] + np.array([0.06 * WF, -0.05 * WF], np.float32)               # on the wing
+    strong = L[30] + np.array([-0.07 * WF, -0.04 * WF], np.float32)             # on the other
+    blob = lambda p, r: np.clip((r - np.hypot(xx - p[0], yy - p[1])) / 1.5 + 0.5, 0, 1)
+    mf, ms = blob(faint, 0.012 * WF), blob(strong, 0.012 * WF)
+    a = np.radians(3.0) * mf + np.radians(14.0) * ms
+    Cb2 = (Cb * np.cos(a) + Cr * np.sin(a)).astype(np.float32)
+    Cr2 = ((Cr * np.cos(a) - Cb * np.sin(a)) * (1.0 + 0.05 * mf + 0.25 * ms)).astype(np.float32)
+    Y2 = Y.astype(np.float32)
+    cf, cs_ = mf > 0.9, ms > 0.9
+    ringf = (blob(faint, 0.03 * WF) > 0.9) & (mf < 0.05)
+    rings = (blob(strong, 0.03 * WF) > 0.9) & (ms < 0.05)
+    h0 = _hue(Cb2, Cr2, cf) - _hue(Cb2, Cr2, ringf)
+    assert 2.0 < h0 < 8.0, "the scene: the faint dot is a little red"
+    RE.use_consts({"RED_SPOTS": {"0": {}}})
+    y0, cb0, cr0 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb0, cr0, cf) - _hue(cb0, cr0, ringf) > 0.8 * h0, "too faint to be found: it stays"
+    assert _hue(cb0, cr0, cs_) < _hue(cb0, cr0, rings) + 5.0, "the strong one is found and taken"
+    at = {"0": [[float(faint[0]), float(faint[1]), 0.02 * WF]]}
+    RE.use_consts({"RED_SPOTS": {"0": {"at": at}}})
+    y1, cb1, cr1 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb1, cr1, cf) - _hue(cb1, cr1, ringf) < 0.4 * h0, "held: the faint dot is taken"
+    assert _hue(cb1, cr1, cs_) < _hue(cb1, cr1, rings) + 5.0, "and the found one as before"
+    far = np.hypot(xx - faint[0], yy - faint[1]) > 0.25 * WF
+    assert np.array_equal(y1[far], y0[far]) and np.array_equal(cr1[far], cr0[far]), "away from the held place: as without it"
+    assert float(np.abs(cr1 - cr0)[cs_].max()) < 2e-3 and float(np.abs(y1 - y0)[cs_].max()) < 2e-3, "the found one beside it: as good as the same"
+    RE.use_consts({"RED_SPOTS": {"0": {"at": {"7": at["0"]}}}})
+    y2, cb2, cr2 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert np.array_equal(y2, y0) and np.array_equal(cr2, cr0) and np.array_equal(cb2, cb0), "a place of another frame: nothing of it here"
+    RE.use_consts({"RED_SPOTS": {"0": {"at": at, "find": False}}})
+    y3, cb3, cr3 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb3, cr3, cf) - _hue(cb3, cr3, ringf) < 0.4 * h0, "find off: the held one is taken"
+    assert np.array_equal(cr3[cs_], Cr2[cs_]) and np.array_equal(y3[cs_], Y2[cs_]), "and the other is left"
+    RE.use_consts({"RED_SPOTS": {"0": {"find": False}}})
+    y4, cb4, cr4 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert np.array_equal(y4, Y2) and np.array_equal(cr4, Cr2), "find off and no place: nothing moves"
+    # the planes as a person's piece of the picture (APPLY_ROI): the place is given in the whole picture's px
+    rf.piece_xy = (40, 25)
+    at_p = {"0": [[float(faint[0]) + 40.0, float(faint[1]) + 25.0, 0.02 * WF]]}
+    RE.use_consts({"RED_SPOTS": {"0": {"at": at_p, "find": False}}})
+    y5, cb5, cr5 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert np.array_equal(y5, y3) and np.array_equal(cr5, cr3) and np.array_equal(cb5, cb3), "laid by the piece's corner"
+
+
+def test_red_spots_at_side_keeps_a_held_place_s_lift_off_the_brim(consts):
+    """RED_SPOTS `at` on the face's outline against a dark brim that is coloured like dark skin (so `outline` takes it for skin): the held
+    place's disc lies half on the brim and the brim's edge is lifted with the dot; with `at_side` the brim stays as it is and the dot is
+    still taken."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    xo = float(L[30, 0] + 0.02 * WF)                                         # the outline: a line down the ridge's side
+    out_ = np.clip((xx - xo) / 1.5 + 0.5, 0, 1)                              # 1 off the face
+    dot = np.array([xo - 0.012 * WF, float(L[28, 1] + 0.3 * (L[29, 1] - L[28, 1]))], np.float32)
+    md = np.clip((0.012 * WF - np.hypot(xx - dot[0], yy - dot[1])) / 1.5 + 0.5, 0, 1)
+    a = np.radians(14.0) * md
+    Cb2 = Cb * np.cos(a) + Cr * np.sin(a)
+    Cr2 = (Cr * np.cos(a) - Cb * np.sin(a)) * (1.0 + 0.25 * md)
+    Y2 = Y * (1.0 - 0.08 * md)
+    k_ = 0.45                                                                 # the brim: the skin's own colour at 0.45 of its brightness (a brown)
+    Y2 = (Y2 * (1.0 - out_) + k_ * Y * out_).astype(np.float32)
+    Cb2 = (Cb2 * (1.0 - out_) + k_ * Cb * out_).astype(np.float32)
+    Cr2 = (Cr2 * (1.0 - out_) + k_ * Cr * out_).astype(np.float32)
+    fade = np.clip((xo - 0.03 * WF - xx) / (0.03 * WF), 0, 1)                # the masks: out within 0.03 face widths of the outline
+    for k in ("skin", "skinx"):
+        rf.jobs[0].masks[k] = (rf.jobs[0].masks[k] * fade).astype(np.float32)
+    cd = md > 0.9
+    ringd = (np.hypot(xx - dot[0], yy - dot[1]) < 0.035 * WF) & (md < 0.05) & (xx < xo - 3)
+    brim = (xx > xo + 2) & (np.hypot(xx - dot[0], yy - dot[1]) < 0.06 * WF)
+    assert int(cd.sum()) > 8 and int(brim.sum()) > 30
+    at = {"0": [[float(dot[0] + 0.006 * WF), float(dot[1]), 0.025 * WF]]}
+    cfg = {"outline": True, "far": [0.3, 0.4], "at": at, "find": False, "cap": 0.14}
+    RE.use_consts({"RED_SPOTS": {"0": cfg}})
+    y1, cb1, cr1 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb1, cr1, cd) < _hue(cb1, cr1, ringd) + 5.0, "the held dot is taken"
+    assert float((y1 - Y2)[brim].max()) > 0.02, "and without `at_side` the brim's edge is lifted with it"
+    RE.use_consts({"RED_SPOTS": {"0": dict(cfg, at_side=True)}})
+    y2, cb2, cr2 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert float(np.abs(y2 - Y2)[brim].max()) < 0.004, "with `at_side` the brim stays"
+    assert _hue(cb2, cr2, cd) < _hue(cb2, cr2, ringd) + 5.0, "and the dot is still taken"
+
+
 def test_tone_mark_cover_goes_off_when_something_covers_its_ellipse(consts):
     """A TONE_MARKS mark with "cover": on as before while its ellipse is the person's skin; off when a share of it is not (a hand before the
     face: the masks leave it out)."""

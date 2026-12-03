@@ -11567,11 +11567,14 @@ def _keep_extra(job, shape, r, w) -> None:
 # no larger than `size` x the face's width. Its brightness is lifted to the skin's round it (never darkened, at most `cap`; off the ridge by
 # `lift_red` of that: a red dot on a wing is a matter of colour, and the wing's own shade stays) and its colour taken to it, the grain kept,
 # the edge feathered. What is far darker than the skin round (a nostril: under `far` of it) with a margin (the rims),
-# and a long thin run (a crease: `long`), are left. None = off.
+# and a long thin run (a crease: `long`), are left. `at`: {"<frame>": [[x, y, r], ...]} (the picture's px): a spot known to be within r of
+# that place on that frame (a pimple held through a shot's blurred frames): there a spot is what stands out by `at_k` of what a found one
+# must, and the place stands for the zone and the ridge; `at_side`: a held place on the face's outline against something darker (a brim):
+# what is nearer that dark in brightness than the skin is left; `find`: False: none is looked for elsewhere. None = off.
 RED_SPOTS = None
 RED_SPOTS_ON = dict(k=1.0, zone=("nose",), soft=0.06, size=0.035, reach=2.5, red=(1.2, 2.5), scab=(4.0, 8.0), low=0.2, core=0.6, ridge=0.07, ridge_up=0.08, lift=1.0, lift_red=0.5,
                     cap=0.08, far=(0.55, 0.7), far_margin=0.03, long=(2.2, 3.0), min=0.006, ref=(20.0, 80.0), dark=(0.05, 0.12), feather=0.3, min_face=0.0,
-                    outline=None)
+                    outline=None, at=None, at_k=0.5, at_side=None, find=True)
 _RED_DBG = None
 
 
@@ -11639,6 +11642,7 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         if old is not None and old.shape == (hY, wY):
             okz = np.maximum(okz, np.minimum(np.clip(old[a0:a1, b0:b1][y0:y1, x0:x1].astype(np.float32) * 1.4, 0.0, 1.0), zc))
         Yz = Ya[y0:y1, x0:x1]
+        ok0_ = okz                      # (the skin as the masks have it, before `outline` adds what looks like skin)
         sg = max(0.8, 0.004 * wf)
         Ys = cv2.GaussianBlur(Yz, (0, 0), sg)
         cbs = cv2.GaussianBlur(np.ascontiguousarray(cba[y0:y1, x0:x1]), (0, 0), sg)
@@ -11692,6 +11696,7 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         rg = float(c.get("ridge", 0.07) or 0.0)
         sc_ = c.get("scab")
         rd_ = None
+        rY_ = None
         if sc_ and rg > 0 and L is not None and np.isfinite(L[[30, 39, 42]]).all():
             # the ridge: from between the eyes' inner corners to the tip
             o_ = np.array([b0 + x0, a0 + y0], np.float32)
@@ -11719,8 +11724,65 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         # (024 f13: the ridge's pimple, half of it under the full threshold, was lifted in its core only and stayed as a dot) a spot is taken
         # whole: every piece that is a little over (`low`) and has a core well over (`core`)
         lo_t, hi_t = float(c.get("low", 0.2)), float(c.get("core", 0.6))
+        # (094: the pimple on the nose's outline was found on 41 frames of 48: on the 7 where the head moves fastest its red is smeared, the
+        # landmarks' ridge and the nose's zone slide off it, and it was back for those frames) `at`: {"<frame>": [[x, y, r], ...]} (the
+        # picture's own px): a spot known to be within r of that place on that frame (held through a shot from the frames it is found on).
+        # There the spot is what is redder or darker than the skin round it by `at_k` (0.5) of what a found one must be, whatever its size
+        # and shape; the place itself stands for the zone and the ridge (the full lift). `find`: False: no spot is looked for elsewhere
+        hd_, Kh_, hold_, gs_ = None, None, None, None
+        at_ = c.get("at")
+        if isinstance(at_, dict):
+            pl_ = at_.get(str(int(rf.t)))
+            if pl_:
+                hd_ = np.zeros(sp.shape, np.uint8)
+                pxy_ = getattr(rf, "piece_xy", (0, 0))          # (the planes are a person's piece of the picture: APPLY_ROI)
+                hc_ = []
+                for e_ in pl_:
+                    cx_, cy_ = int(round(float(e_[0]) * y_per_src - pxy_[0] - (b0 + x0))), int(round(float(e_[1]) * y_per_src - pxy_[1] - (a0 + y0)))
+                    cv2.circle(hd_, (cx_, cy_), max(1, int(round(float(e_[2]) * y_per_src))), 1, -1)
+                    hc_.append((cx_, cy_))
+                if not hd_.any():
+                    hd_ = None
+        if hd_ is not None:
+            hk_ = float(c.get("at_k", 0.5))
+            sph_ = _ss(float(ov[0]) * hk_, float(ov[1]) * hk_, rq)
+            if sc_:
+                rYh_ = rY_ if rY_ is not None else (cv2.morphologyEx(Ys, cv2.MORPH_CLOSE, se_) - Ys) * 219.0
+                sph_ = np.maximum(sph_, _ss(float(sc_[0]) * hk_, float(sc_[1]) * hk_, rYh_))
+            Kh_ = (hd_ > 0) & (sph_ * wv * (1.0 - far) > lo_t)
+            as_ = c.get("at_side")
+            if as_:
+                # (094: the place lies on the nose's outline against a cap's brim: half its disc is the brim, as dark again as the pimple and
+                # coloured near enough the skin to pass for it with `outline`: lifted, it was a pale patch on the brim, and the fill's level
+                # was half the brim's) `at_side`: what round a held place (1.5 spot sizes) is nearer in brightness to the dark there (the
+                # 10th percentile) than to the skin (the 85th) is the other thing: out of the spot, of its lift, and of the skin the fill
+                # is taken from. Nothing where the place has no such dark beside it (the two levels less than 0.08 apart)
+                gs_ = np.ones(sp.shape, np.float32)
+                sa_, sb_ = (0.3, 0.45) if as_ is True else (float(as_[0]), float(as_[1]))     # (between the dark, 0, and the skin, 1)
+                rr_ = max(4, int(round(1.5 * s_)))
+                hz_, wz_ = sp.shape
+                for cx_, cy_ in hc_:
+                    u0, u1, v0, v1 = max(0, cy_ - rr_), min(hz_, cy_ + rr_ + 1), max(0, cx_ - rr_), min(wz_, cx_ + rr_ + 1)
+                    if u1 - u0 < 4 or v1 - v0 < 4:
+                        continue
+                    bk_ = Ys[u0:u1, v0:v1]
+                    pl0_, ph0_ = (float(v_) for v_ in np.percentile(bk_, [10.0, 85.0]))
+                    if ph0_ - pl0_ <= 0.08:
+                        continue
+                    gy_, gx_ = np.mgrid[u0:u1, v0:v1].astype(np.float32)
+                    fa_ = np.clip((rr_ - np.hypot(gx_ - cx_, gy_ - cy_)) / max(1.0, 0.3 * rr_), 0.0, 1.0)
+                    gs_[u0:u1, v0:v1] = np.minimum(gs_[u0:u1, v0:v1], 1.0 - fa_ * (1.0 - _ss(pl0_ + sa_ * (ph0_ - pl0_), pl0_ + sb_ * (ph0_ - pl0_), bk_)))
+                Kh_ = Kh_ & (gs_ > 0.5)
+                wv = wv * gs_
+            hf_ = max(1.0, 0.3 * s_)
+            hold_ = np.clip(cv2.GaussianBlur(cv2.dilate(hd_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(hf_) + 1, 2 * int(hf_) + 1))).astype(np.float32),
+                                             (0, 0), hf_) * 1.5, 0.0, 1.0)
+            if not Kh_.any():
+                Kh_, hold_ = None, None
+        if c.get("find", True) is False:
+            sp = np.zeros_like(sp)
         n_, lab, st, _ = cv2.connectedComponentsWithStats((sp > lo_t).astype(np.uint8), connectivity=8)
-        if n_ <= 1:
+        if n_ <= 1 and Kh_ is None:
             continue
         mx_ = np.zeros(n_, np.float32)
         np.maximum.at(mx_, lab.ravel(), sp.ravel())
@@ -11738,14 +11800,21 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                 if max(w2, h2) > float(lg[1]) * max(1.0, min(w2, h2)) and max(w2, h2) > 1.2 * s_:
                     continue                                            # (long and thin: a crease, a rim)
             keep[i] = True
-        if not keep.any():
-            continue
         K = keep[lab]
+        if Kh_ is not None:
+            K = K | Kh_
+        if not K.any():
+            continue
         g_ = max(1, int(round(0.3 * s_)))
         Kg = cv2.dilate(K.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
         fe = max(1.0, float(c.get("feather", 0.3)) * s_)
         W = np.clip(cv2.GaussianBlur(Kg.astype(np.float32), (0, 0), fe) * 1.5, 0.0, 1.0)
-        W = float(np.clip(c.get("k", 1.0), 0.0, 1.0)) * W * np.clip(zc * 1.5, 0.0, 1.0) * _ss(0.3, 0.9, okz) * (1.0 - far)
+        zw_ = np.clip(zc * 1.5, 0.0, 1.0)
+        if hold_ is not None:
+            zw_ = np.maximum(zw_, hold_)
+        W = float(np.clip(c.get("k", 1.0), 0.0, 1.0)) * W * zw_ * _ss(0.3, 0.9, okz) * (1.0 - far)
+        if gs_ is not None:
+            W = W * gs_
         # the skin round the spots (the spots themselves and what is far too dark out of it)
         g2 = max(1, int(round(0.5 * s_)))
         wb = wv * (1.0 - cv2.dilate(K.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g2 + 1, 2 * g2 + 1))).astype(np.float32)) * (1.0 - far)
@@ -11757,7 +11826,10 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
             continue
         dY = np.clip(fill(Ys) - Ys, 0.0, float(c.get("cap", 0.08))) * float(c.get("lift", 1.0))
         lr_ = float(np.clip(c.get("lift_red", 0.5), 0.0, 1.0))
-        dY = dY * (lr_ if rd_ is None else rd_ + (1.0 - rd_) * lr_)
+        lf_ = (lr_ if rd_ is None else rd_ + (1.0 - rd_) * lr_)
+        if hold_ is not None:
+            lf_ = np.maximum(lf_, hold_)
+        dY = dY * lf_
         dCb = np.clip(fill(cbs) - cbs, -0.08, 0.08)
         dCr = np.clip(fill(crs) - crs, -0.08, 0.08)
         Y[a0 + y0:a0 + y1, b0 + x0:b0 + x1] = Yz + W * dY
@@ -11772,7 +11844,8 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                 Cr[g0:g1, h0:h1] += cv2.resize(W * dCr, (h1 - h0, g1 - g0), interpolation=cv2.INTER_AREA)
         _keep_extra(job, (hY, wY), (a0 + y0, a0 + y1, b0 + x0, b0 + x1), W)
         if _RED_DBG is not None:
-            _RED_DBG.setdefault(int(job.pid), []).append(dict(r=(a0 + y0, a0 + y1, b0 + x0, b0 + x1), sp=sp, K=K, W=W, rq=rq, far=far, dY=dY, n=int(keep.sum()), Ys=Ys, Yb=Yb, crs=crs, zc=zc, okz=okz, far0=far0))
+            _RED_DBG.setdefault(int(job.pid), []).append(dict(r=(a0 + y0, a0 + y1, b0 + x0, b0 + x1), sp=sp, K=K, W=W, rq=rq, far=far, dY=dY, n=int(keep.sum()), Ys=Ys, Yb=Yb, crs=crs, zc=zc, okz=okz, far0=far0,
+                                                              ok0=ok0_, rY=rY_, rd=rd_, piece=getattr(rf, "piece_xy", (0, 0))))
     return Y, Cb, Cr
 
 
@@ -13893,6 +13966,9 @@ def roi_frame(rf: "RetouchFrame", j, box, plane_wh: Tuple[int, int], y_per_src: 
     out = RetouchFrame(rf.t, [jc], (wc * pw / float(W), hc * ph / float(H)), (wc / y_per_src, hc / y_per_src))
     out.full_h = getattr(rf, "full_h", H)
     out.piece_h = hc
+    # the piece's corner in the whole picture (plane px): what is given in the picture's own px (RED_SPOTS' `at`) is laid by it
+    pxy_ = getattr(rf, "piece_xy", (0, 0))
+    out.piece_xy = (int(pxy_[0]) + int(x0), int(pxy_[1]) + int(y0))
     return out
 
 
