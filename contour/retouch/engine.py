@@ -11430,7 +11430,8 @@ SKIN_HUE_ON = dict(k=0.7, zone=("nose",), tol=3.0, cap=0.03, ref=(20.0, 80.0), d
 # through it, solved on a coarse grid: what is finer than the grid, the pores and the grain, stays). lean +1: the brightness only up (a shade, a
 # vein), -1: only down (a light). t0, t1: the frames it is on. Only on the person's own skin; a mark with "on": "lip" ("upper_lip", "lower_lip":
 # that lip alone) lies on the lips instead (021 "입술 튼부분 자연스럽게 잡기": a pale peeled patch on the upper lip, many times a flake's width:
-# 입술 각질 leaves it), its skin the lips themselves. None = off.
+# 입술 각질 leaves it), its skin the lips themselves. "cover": (lo, hi): the mark is on only as far as its ellipse is the person's skin (the
+# share of it; 096: hands and a sleeve sweep before the face, and a mark half under them evened the hand's edge into the cheek). None = off.
 TONE_MARKS = None
 TONE_MARK_GRID = 6.0          # the membrane's grid: this many cells across the ellipse's smaller radius
 TONE_MARK_SOFT = 0.4          # an ellipse's edge: soft over this share of its radii beyond it (a mark's own "soft" over it)
@@ -12079,6 +12080,9 @@ def _lips_only(L, shape, wf: float, Y=None, Cb=None, Cr=None, which: str = "lip"
         return None
 
 
+_TONE_DBG = None
+
+
 def _tone_marks_pass(Y, Cb, Cr, rf, y_per_src: float, M):
     """TONE_MARKS: see the constant."""
     if not isinstance(TONE_MARKS, dict):
@@ -12115,6 +12119,27 @@ def _tone_marks_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                     if okm is None:
                         continue
                     lip_ = True
+                cv_ = m.get("cover")
+                if cv_:
+                    # (096: hands and a sleeve sweep before the face: a mark half under them evened the hand's edge into the cheek) "cover":
+                    # (lo, hi): the mark is on only as far as its ellipse is the person's skin (the share of it: off at lo, whole from hi)
+                    Rc_ = int(np.ceil(max(pl[2], pl[3]) * (1.0 + float(m.get("soft", TONE_MARK_SOFT))))) + 2
+                    cy0, cy1, cx0, cx1 = max(0, int(pl[1]) - Rc_), min(hY, int(pl[1]) + Rc_ + 1), max(0, int(pl[0]) - Rc_), min(wY, int(pl[0]) + Rc_ + 1)
+                    if cy1 - cy0 < 2 or cx1 - cx0 < 2:
+                        continue
+                    gy_, gx_ = np.mgrid[cy0:cy1, cx0:cx1].astype(np.float32)
+                    ca_, sa_ = float(np.cos(pl[4])), float(np.sin(pl[4]))
+                    dc_ = np.sqrt((((gx_ - pl[0]) * ca_ + (gy_ - pl[1]) * sa_) / max(2.0, pl[2])) ** 2
+                                  + ((-(gx_ - pl[0]) * sa_ + (gy_ - pl[1]) * ca_) / max(2.0, pl[3])) ** 2)
+                    me_ = (dc_ <= 1.0).astype(np.float32)
+                    # (the whole ellipse counts: what of it lies off the picture is no skin either)
+                    full_ = float(np.pi * max(2.0, pl[2]) * max(2.0, pl[3]))
+                    cov_ = float((me_ * okm[cy0:cy1, cx0:cx1]).sum()) / max(1e-6, max(float(me_.sum()), 0.95 * full_))
+                    g *= float(_ss(float(cv_[0]), float(cv_[1]), cov_))
+                    if _TONE_DBG is not None:
+                        _TONE_DBG.append(dict(pid=int(job.pid), id=m.get("id"), cover=cov_, g=g))
+                    if g < 0.02:
+                        continue
                 _tone_patch(Y, Cb, Cr, pl[0], pl[1], pl[2], pl[3], pl[4], okm, g * float(m.get("y", 0.5)), g * float(m.get("c", 0.8)),
                             int(m.get("lean", 0)), float(m.get("soft", TONE_MARK_SOFT)))
                 if has_old or lip_:

@@ -375,3 +375,33 @@ def test_red_spots_outline_takes_a_red_dot_on_the_face_s_edge_against_a_brim(con
     assert _hue(cb1, cr1, cd) < _hue(cb1, cr1, ringd) + 5.0, "with `outline` it is near the colour of the skin round it"
     off = xx > xo + 4
     assert np.array_equal(y1[off], Y2[off]) and np.array_equal(cb1[off], Cb2[off]) and np.array_equal(cr1[off], Cr2[off]), "the brim and the sky stay"
+
+
+def test_tone_mark_cover_goes_off_when_something_covers_its_ellipse(consts):
+    """A TONE_MARKS mark with "cover": on as before while its ellipse is the person's skin; off when a share of it is not (a hand before the
+    face: the masks leave it out)."""
+    RE = consts
+    lm0 = face68(260.0, 170.0, WF).astype(np.float32)
+    cx_ = float(lm0[:, 0].mean())
+    patch = (float(lm0[2, 0] + 0.2 * WF * np.sign(cx_ - lm0[2, 0])), float(lm0[2, 1]), 0.05 * WF)      # on the cheek, in from the jaw's line
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False, dark_patch=patch)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    assert float(skin[int(patch[1]), int(patch[0])]) > 0.9
+    mark = RE.tone_mark_make(L, patch[0], patch[1], 0.08 * WF, 0.08 * WF, y_k=1.0, c_k=0.0, lean=1)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    RE.use_consts({"TONE_MARKS": {"0": [mark]}})
+    y0, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=[0.85, 0.97])]}})
+    y1, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert float(np.abs(y0 - Y).max()) > 0.02 and np.array_equal(y1, y0), "its ellipse all skin: the mark with `cover` is the mark without"
+    # a hand over a third of the ellipse: no skin of the masks there
+    hand = (xx < patch[0] - 0.02 * WF) & (np.hypot(xx - patch[0], yy - patch[1]) < 0.2 * WF)
+    for k in ("skin", "skinx"):
+        rf.jobs[0].masks[k] = np.where(hand, 0.0, rf.jobs[0].masks[k]).astype(np.float32)
+    RE.use_consts({"TONE_MARKS": {"0": [mark]}})
+    y2, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=[0.85, 0.97])]}})
+    y3, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert float(np.abs(y2 - Y).max()) > 0.01, "without `cover` the half covered mark still works on what skin is left"
+    assert np.array_equal(y3, Y), "with `cover` it is off"
