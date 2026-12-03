@@ -11554,7 +11554,7 @@ def _keep_extra(job, shape, r, w) -> None:
 # the edge feathered. What is far darker than the skin round (a nostril: under `far` of it) with a margin (the rims),
 # and a long thin run (a crease: `long`), are left. None = off.
 RED_SPOTS = None
-RED_SPOTS_ON = dict(k=1.0, zone=("nose",), soft=0.06, size=0.035, reach=2.5, red=(1.2, 2.5), scab=(4.0, 8.0), ridge=0.07, ridge_up=0.08, lift=1.0, lift_red=0.5,
+RED_SPOTS_ON = dict(k=1.0, zone=("nose",), soft=0.06, size=0.035, reach=2.5, red=(1.2, 2.5), scab=(4.0, 8.0), low=0.2, core=0.6, ridge=0.07, ridge_up=0.08, lift=1.0, lift_red=0.5,
                     cap=0.08, far=(0.55, 0.7), far_margin=0.03, long=(2.2, 3.0), min=0.006, ref=(20.0, 80.0), dark=(0.05, 0.12), feather=0.3)
 _RED_DBG = None
 
@@ -11662,14 +11662,19 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         far = np.clip(cv2.GaussianBlur(cv2.dilate(far, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * fg_ + 1, 2 * fg_ + 1))), (0, 0), max(1.0, 0.5 * fg_)) * 1.3,
                       0.0, 1.0)
         sp = sp * (1.0 - far)
-        n_, lab, st, _ = cv2.connectedComponentsWithStats((sp > 0.5).astype(np.uint8), connectivity=8)
+        # (024 f13: the ridge's pimple, half of it under the full threshold, was lifted in its core only and stayed as a dot) a spot is taken
+        # whole: every piece that is a little over (`low`) and has a core well over (`core`)
+        lo_t, hi_t = float(c.get("low", 0.2)), float(c.get("core", 0.6))
+        n_, lab, st, _ = cv2.connectedComponentsWithStats((sp > lo_t).astype(np.uint8), connectivity=8)
         if n_ <= 1:
             continue
+        mx_ = np.zeros(n_, np.float32)
+        np.maximum.at(mx_, lab.ravel(), sp.ravel())
         lg = c.get("long", (2.2, 3.0))
         amin = (float(c.get("min", 0.006)) * wf) ** 2
         keep = np.zeros(n_, bool)
         for i in range(1, n_):
-            if st[i, cv2.CC_STAT_AREA] < max(4.0, amin):
+            if mx_[i] < hi_t or st[i, cv2.CC_STAT_AREA] < max(4.0, amin):
                 continue
             if st[i, cv2.CC_STAT_AREA] >= 12:
                 ys_, xs_ = np.nonzero(lab == i)
