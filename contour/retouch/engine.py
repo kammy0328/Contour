@@ -5299,7 +5299,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 pm_ = PLY_.maps(tracker, person.id, t, shape, free=True)
                 pk_ = part_masks(pm_, lm, shape) if pm_ is not None else None
                 if pk_:
-                    job.masks.update(pk_)
+                    job.masks.update(_part_not(pk_, shape, t, float(px.sx), float(px.sy)))
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -11032,6 +11032,39 @@ def _free_values(v: dict) -> dict:
     return {k_: (float(x_) if k_ in keys else 0.0) for k_, x_ in v.items()}
 
 
+# (12/03, MG SUNRISE 011 f60..f76: a pale thing out of focus behind the collar, a white dog, was skin to the part layer and touched the neck's skin
+# under the jaw: the neck's line steps lifted it 7 levels for a few frames) PART_NOT: where the part layer's skin is not this face's, drawn by hand
+# on frames: {"<frame>": [[[x, y], ...], ...]} polygons in source px (a cut's own constant); the skin inside them (feathered over PART_NOT_FEATHER
+# of the picture's width) is left out of PART_MASKS' skin. None = off.
+PART_NOT = None
+PART_NOT_FEATHER = 0.004
+
+
+def _part_not(pk: dict, shape, t: int, sx: float, sy: float) -> dict:
+    """part_masks' result with the skin inside the frame's PART_NOT polygons taken out (sx, sy: px of `shape` per source px)."""
+    polys = PART_NOT.get(str(int(t))) if isinstance(PART_NOT, dict) else None
+    if not polys or not pk:
+        return pk
+    try:
+        m = np.zeros(shape, np.uint8)
+        for q in polys:
+            pts = np.round(np.asarray(q, np.float32).reshape(-1, 2) * np.array([sx, sy], np.float32)).astype(np.int32)
+            if len(pts) >= 3:
+                cv2.fillPoly(m, [pts], 1)
+        if not m.any():
+            return pk
+        keep = 1.0 - np.clip(cv2.GaussianBlur(m.astype(np.float32), (0, 0), max(1.0, PART_NOT_FEATHER * shape[1])) * 2.0, 0.0, 1.0)
+        out = dict(pk)
+        for n in ("p_ok", "p_out"):
+            if n in out:
+                out[n] = (out[n] * keep).astype(np.float32)
+        return out
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return pk
+
+
 def _free_job(cut, tracker, person, p: int, t: int, px):
     """A person's job on a frame without landmarks, from the part layer's free face (PART_FREE); None when there is none."""
     from ..track import partlayer as PLY_
@@ -11043,6 +11076,7 @@ def _free_job(cut, tracker, person, p: int, t: int, px):
     pk = part_masks(PLY_.spread(box, m, shape), None, shape, seed=f)
     if not pk:
         return None
+    pk = _part_not(pk, shape, t, float(px.sx), float(px.sy))
     pp = cut.params_for(person.id)
     v = _free_values({k: pp.amount(k, t) / 100.0 for k in RETOUCH_KEYS})
     if not any(abs(x) > 1e-4 for x in v.values()):

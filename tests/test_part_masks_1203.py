@@ -307,3 +307,18 @@ def test_skin_running_past_the_crop_fades_at_the_crops_edge(consts):
     assert ok[250, 298] < 0.05 and ok[102, 150] < 0.05 and ok[397, 150] < 0.05
     d = np.abs(np.diff(ok[250, 200:300]))
     assert d.max() < 0.15                                    # no step: a slope
+
+
+def test_part_not_takes_the_skin_inside_a_polygon_out(consts):
+    """PART_NOT (011: a pale thing behind the collar was skin to the layer): the skin inside the frame's polygons is not the face's; off, and on
+    other frames, the masks are as they were."""
+    RE = consts
+    ok = np.ones((100, 200), np.float32)
+    pk = {"p_ok": ok.copy(), "p_out": ok.copy(), "p_face": ok.copy()}
+    assert RE.PART_NOT is None and RE._part_not(pk, (100, 200), 5, 0.5, 0.5) is pk
+    RE.use_consts({"PART_NOT": {"5": [[[200, 40], [320, 40], [320, 160], [200, 160]]]}})          # source px; the masks are half that size
+    out = RE._part_not(pk, (100, 200), 5, 0.5, 0.5)
+    assert out["p_ok"][50, 130] == 0.0 and out["p_out"][50, 130] == 0.0 and out["p_face"][50, 130] == 1.0
+    assert out["p_ok"][50, 20] == 1.0 and out["p_ok"][5, 130] == 1.0
+    assert 0.0 < out["p_ok"][50, 99] < 1.0                                    # the polygon's edge: a slope
+    assert RE._part_not(pk, (100, 200), 6, 0.5, 0.5) is pk
