@@ -187,3 +187,45 @@ def test_skin_hue_by_turns_the_whole_face(consts):
     RE.use_consts({"SKIN_HUE": {"1": {"zone": ["face"], "by": -6.0}}})
     y2, cb2, cr2 = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
     assert np.array_equal(cb2, Cb) and np.array_equal(cr2, Cr), "another person's setting moves nothing here"
+
+
+def test_red_spots_take_a_scab_off_the_ridge_and_a_red_dot_off_the_wing(consts):
+    """RED_SPOTS: on the nose a dark scab on the ridge is lifted to the skin round it and a red dot beside it loses its red; a nostril (far
+    darker) and the slope of a shade stay; off (None) nothing moves."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    root = 0.5 * (L[39] + L[42])
+    scab = root + 0.55 * (L[30] - root)
+    dot = L[30] + np.array([0.06 * WF, -0.05 * WF], np.float32)
+    nostril = L[33] + np.array([-0.045 * WF, 0.0], np.float32)
+    blob = lambda p, r: np.clip((r - np.hypot(xx - p[0], yy - p[1])) / 1.5 + 0.5, 0, 1)
+    ms, md, mn = blob(scab, 0.012 * WF), blob(dot, 0.012 * WF), blob(nostril, 0.02 * WF)
+    Y2 = Y * (1.0 - 0.13 * ms) * (1.0 - 0.75 * mn)                             # the scab 13 % down, the nostril far darker
+    Y2 = Y2 * (1.0 - 0.25 * np.clip((xx - L[30, 0]) / (0.25 * WF), 0, 1) * (np.abs(yy - L[29, 1]) < 0.1 * WF))      # a shade's slope beside the nose
+    a = np.radians(14.0) * md
+    Cb2 = Cb * np.cos(a) + Cr * np.sin(a)
+    Cr2 = (Cr * np.cos(a) - Cb * np.sin(a)) * (1.0 + 0.25 * md)                # the dot: redder and more of it
+    Y2, Cb2, Cr2 = Y2.astype(np.float32), Cb2.astype(np.float32), Cr2.astype(np.float32)
+    y0, cb0, cr0 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert np.array_equal(y0, Y2) and np.array_equal(cr0, Cr2), "off: nothing moves"
+    RE.use_consts({"RED_SPOTS": {"0": {"lift_red": 0.0}}})
+    y1, cb1, cr1 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    cs, cd, cn = ms > 0.9, md > 0.9, mn > 0.9
+    ring = (blob(scab, 0.03 * WF) > 0.9) & (ms < 0.05)
+    assert float(Y2[cs].mean()) < 0.9 * float(Y2[ring].mean()), "the scene: the scab is dark"
+    assert float(y1[cs].mean()) > 0.95 * float(y1[ring].mean()), "the scab is lifted to the skin round it"
+    assert float((y1 - Y2).min()) > -1e-6, "nothing is darkened"
+    ringd = (blob(dot, 0.03 * WF) > 0.9) & (md < 0.05)
+    assert _hue(Cb2, Cr2, cd) > _hue(Cb2, Cr2, ringd) + 10.0, "the scene: the dot is red"
+    assert _hue(cb1, cr1, cd) < _hue(cb1, cr1, ringd) + 5.0, "the dot is near the colour of the skin round it (14 degrees off before)"
+    assert np.array_equal(y1[cn], Y2[cn]) and np.array_equal(cr1[cn], Cr2[cn]), "the nostril stays"
+    slope = (np.abs(yy - L[29, 1]) < 0.08 * WF) & (xx > L[30, 0] + 0.16 * WF) & (xx < L[30, 0] + 0.22 * WF)
+    assert np.array_equal(y1[slope], Y2[slope]), "a shade's slope is no spot"
+    far = skin < 0.25
+    assert np.array_equal(y1[far], Y2[far]) and np.array_equal(cr1[far], Cr2[far])
+    RE.use_consts({"RED_SPOTS": {"3": {}}})
+    y2, cb2, cr2 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert np.array_equal(y2, Y2) and np.array_equal(cr2, Cr2), "another person's setting moves nothing here"
