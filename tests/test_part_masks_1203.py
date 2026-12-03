@@ -224,3 +224,58 @@ def test_blob_spots_leave_a_line_beside_the_spot(consts):
     assert spot > 8 and line < 2
     spot, line = lifts(None)
     assert spot > 8 and line > 30
+
+
+def test_free_faces_gaps_are_filled_and_a_face_far_off_is_dropped(tmp_path):
+    """partlayer._fill_free (009: the face lost behind a dog for a few frames between frames where it was found, the dog's head taken for it on
+    two): a gap between faces is filled along the line between them, a found face far off its neighbours is dropped and filled the same way, past
+    the last face it holds for FREE_HOLD frames, and only where the crop has skin."""
+    from contour.track import partlayer as PL
+    N = 40
+    cs = np.full((N, 2), np.nan, np.float32)
+    ss = np.full(N, np.nan, np.float32)
+    cs[0:5] = (200.0, 200.0)
+    ss[0:5] = 60.0
+    lack = {t: [(7, 0)] for t in range(5, 30)}
+    found = {8: (210, 200, 60), 9: (212, 200, 60), 12: (500, 420, 60), 13: (220, 200, 60), 14: (222, 200, 60), 15: (224, 200, 60)}
+    blank = np.zeros((len(PL.PHRASES), PL.KEEP, PL.KEEP), np.uint8)
+    for t in range(5, 30):
+        row = {"n7": np.zeros(1, np.uint8)}
+        if t in found:
+            row.update(f7=np.array(found[t], np.float32), b7=np.array((0, 0, 180), np.int32), m7=blank)
+        np.savez_compressed(str(PL._file(tmp_path, t)), **row)
+
+    class Px:
+        def frame(self, t):
+            return np.zeros((480, 640, 3), np.uint8)
+
+    class Finder:
+        def __init__(self, skin):
+            self.skin, self.calls = skin, []
+
+        def parts(self, rgb, box):
+            self.calls.append(tuple(int(v) for v in box))
+            m = blank.copy()
+            if self.skin:
+                m[PL.PHRASES.index("skin"), 100:200, 100:200] = 255
+            return m
+
+    fd = Finder(True)
+    n = PL._fill_free(tmp_path, Px(), fd, {0: (cs, ss)}, lack, 640, 480)
+    rows = {t: dict(np.load(str(PL._file(tmp_path, t)))) for t in range(5, 30)}
+    filled = sorted(t for t, r in rows.items() if "g7" in r)
+    assert filled == [5, 6, 7, 10, 11, 12] + list(range(16, 16 + PL.FREE_HOLD)) and n == len(filled)
+    assert abs(float(rows[6]["f7"][0]) - 205.0) < 0.01                      # between the landmarks' face (f4: 200) and the found one (f8: 210)
+    assert abs(float(rows[12]["f7"][0]) - 218.0) < 0.01 and float(rows[12]["f7"][1]) == 200.0      # the far one, put between f9 and f13
+    assert all(k in rows[8] for k in ("f7", "m7")) and "g7" not in rows[8]
+    assert "f7" not in rows[25]
+    assert PL._fill_free(tmp_path, Px(), Finder(True), {0: (cs, ss)}, lack, 640, 480) == 0          # done once: not again
+    # no skin where the face would be: nothing is filled, the far one is still dropped
+    for t in range(5, 30):
+        row = {"n7": np.zeros(1, np.uint8)}
+        if t in found:
+            row.update(f7=np.array(found[t], np.float32), b7=np.array((0, 0, 180), np.int32), m7=blank)
+        np.savez_compressed(str(PL._file(tmp_path, t)), **row)
+    assert PL._fill_free(tmp_path, Px(), Finder(False), {0: (cs, ss)}, lack, 640, 480) == 0
+    rows = {t: dict(np.load(str(PL._file(tmp_path, t)))) for t in range(5, 30)}
+    assert not any("g7" in r for r in rows.values()) and "f7" not in rows[12] and "f7" in rows[13]

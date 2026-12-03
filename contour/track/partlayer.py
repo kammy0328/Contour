@@ -303,10 +303,114 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
             tmp.replace(fn)
         if progress and (i % 8 == 0 or i == len(ts) - 1):
             progress((i + 1) / float(len(ts)), "얼굴 주변 영역 %d / %d" % (i + 1, len(ts)))
+    n_fill = 0
+    if free and lack:
+        n_fill = _fill_free(d, px, pf, tracks, lack, w, h, cancel)
+        if n_fill is None:
+            return None
     _state_file(d).write_text(json.dumps(dict(version=VERSION, phrases=list(PHRASES), frames=int(N), size=[w, h], region=REGION, down=DOWN,
                                               score=SCORE, made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
     tracker.__dict__.pop("_part_lru", None)
-    return dict(frames=len(ts), crops=done, free=n_free, seconds=round(time.time() - t_start, 1), empty=empty, stats=dict(pf.stats))
+    return dict(frames=len(ts), crops=done, free=n_free, filled=n_fill, seconds=round(time.time() - t_start, 1), empty=empty, stats=dict(pf.stats))
+
+
+FREE_OFF = 0.7          # a face found without landmarks this many face sizes off where the frames round it have the face is another face (a dog's head)
+FREE_HOLD = 6           # frames: past the last face found (or before the first) the face is taken to stay where it was for this long
+FREE_FILL_SKIN = 0.02   # a frame filled in counts when this share of its crop is skin
+
+
+def _fill_free(d: Path, px, pf: "PartFinder", tracks: dict, lack: dict, w: int, h: int, cancel=None) -> Optional[int]:
+    """(12/03, MG SUNRISE 009: the finder lost the face behind the dog on f70..73, f82..88, f107..108 between frames where it had it, and took the
+    dog's head for it on two: the skin's retouch dropped out there) A person's frames without landmarks, once the finder has been over them: a face
+    found far off where the frames round it have it (FREE_OFF) is dropped; a frame with no face, within GAP of faces on both sides (found, or
+    with landmarks), is given the face along the line between them, at a cut's end or with a face on one side only where it was for FREE_HOLD
+    frames; the parts are looked at there and kept when there is skin (marked g<pid>). -> frames filled, None when cancelled."""
+    by: Dict[int, list] = {}
+    for t, rows in lack.items():
+        for pid, p in rows:
+            by.setdefault((pid, p), []).append(int(t))
+    n_fill = 0
+    cache: Dict[int, dict] = {}
+
+    def row_of(t):
+        if t not in cache:
+            fn = _file(d, t)
+            r = {}
+            if fn.is_file():
+                try:
+                    with np.load(str(fn)) as z:
+                        r = {n: z[n] for n in z.files}
+                except Exception:
+                    r = {}
+            cache[t] = r
+        return cache[t]
+
+    for (pid, p), ts in by.items():
+        cs, ss = tracks[p]
+        known: Dict[int, tuple] = {int(t): (float(cs[t, 0]), float(cs[t, 1]), float(ss[t])) for t in np.flatnonzero(np.isfinite(ss))}
+        found: Dict[int, tuple] = {}
+        for t in ts:
+            r = row_of(t)
+            f = r.get("f%d" % pid)
+            if f is not None and ("m%d" % pid) in r and ("g%d" % pid) not in r:
+                found[t] = tuple(float(v) for v in f[:3])
+        drop = []
+        for t, f in found.items():
+            nb = [v for u, v in list(known.items()) + list(found.items()) if u != t and abs(u - t) <= GAP // 2]
+            if len(nb) >= 3:
+                m = np.median(np.array(nb, np.float32), 0)
+                if np.hypot(f[0] - m[0], f[1] - m[1]) > FREE_OFF * float(m[2]) or not (1.0 / SIZE_OFF <= f[2] / max(float(m[2]), 1.0) <= SIZE_OFF):
+                    drop.append(t)
+        for t in drop:
+            found.pop(t)
+        have = dict(known)
+        have.update(found)
+        if not have:
+            continue
+        ks = np.array(sorted(have))
+        for t in sorted(ts):
+            if cancel and cancel():
+                return None
+            r = row_of(t)
+            if t in found or (("g%d" % pid) in r and t not in drop):
+                continue
+            i = int(np.searchsorted(ks, t))
+            a = int(ks[i - 1]) if i > 0 else None
+            b = int(ks[i]) if i < len(ks) else None
+            if a is not None and t - a > GAP:
+                a = None
+            if b is not None and b - t > GAP:
+                b = None
+            if a is not None and b is not None:
+                u = (t - a) / float(b - a)
+                f = tuple(have[a][j] + (have[b][j] - have[a][j]) * u for j in range(3))
+            elif a is not None and t - a <= FREE_HOLD:
+                f = have[a]
+            elif b is not None and b - t <= FREE_HOLD:
+                f = have[b]
+            else:
+                f = None
+            new = {k_: v for k_, v in r.items() if k_ not in ("f%d" % pid, "b%d" % pid, "m%d" % pid, "g%d" % pid)} if t in drop else dict(r)
+            ok = False
+            if f is not None and f[2] >= MIN_FACE_PX:
+                box = region_of(np.array(f[:2], np.float32), float(f[2]), w, h)
+                if box is not None:
+                    m = pf.parts(np.ascontiguousarray(np.asarray(px.frame(t))), box)
+                    if float((m[PHRASES.index("skin")] > 127).mean()) >= FREE_FILL_SKIN:
+                        new["f%d" % pid] = np.array(f, np.float32)
+                        new["b%d" % pid] = np.array(box, np.int32)
+                        new["m%d" % pid] = m
+                        new["g%d" % pid] = np.zeros(1, np.uint8)
+                        ok = True
+                        n_fill += 1
+            if ok or t in drop:
+                new["n%d" % pid] = np.zeros(1, np.uint8)
+                fn = _file(d, t)
+                tmp = fn.with_suffix(".part.npz")
+                np.savez_compressed(str(tmp), **new)
+                tmp.replace(fn)
+                cache[t] = new
+    return n_fill
 
 
 _LOCK = threading.Lock()
