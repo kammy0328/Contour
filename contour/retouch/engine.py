@@ -11431,7 +11431,9 @@ SKIN_HUE_ON = dict(k=0.7, zone=("nose",), tol=3.0, cap=0.03, ref=(20.0, 80.0), d
 # vein), -1: only down (a light). t0, t1: the frames it is on. Only on the person's own skin; a mark with "on": "lip" ("upper_lip", "lower_lip":
 # that lip alone) lies on the lips instead (021 "입술 튼부분 자연스럽게 잡기": a pale peeled patch on the upper lip, many times a flake's width:
 # 입술 각질 leaves it), its skin the lips themselves. "cover": (lo, hi): the mark is on only as far as its ellipse is the person's skin (the
-# share of it; 096: hands and a sleeve sweep before the face, and a mark half under them evened the hand's edge into the cheek). "like": levels
+# share of it; 096: hands and a sleeve sweep before the face, and a mark half under them evened the hand's edge into the cheek).
+# "cover_layer": (lo, hi): the same, the share counted on the part layer's skin alone (with PART_MASKS; 096 f5: a sleeve over the whole
+# mark was all "skin" to the masks before the layer's, and the mark evened the sleeve's stripes). "like": levels
 # (True: 10): the skin round the ellipse is only what is coloured as the skin in it, and what in it is another thing's colour is left (074: a
 # scab right under a cap's brim, whose teal the membrane took for skin). None = off.
 TONE_MARKS = None
@@ -12124,6 +12126,7 @@ def _tone_marks_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         if ok is None:
             continue
         has_old = getattr(job, "_part_old", None) is not None and job._part_old.shape == ok.shape
+        ok_layer = ok                # the skin as the part layer has it (with PART_MASKS): what a mark's "cover_layer" counts
         if has_old:
             # (a mark laid by hand above the lip, on the nose's wing: the part layer's skin leaves those out) the masks before the layer's too
             ok = np.maximum(ok, np.clip(job._part_old.astype(np.float32) * 1.4, 0.0, 1.0))
@@ -12164,8 +12167,17 @@ def _tone_marks_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                     full_ = float(np.pi * max(2.0, pl[2]) * max(2.0, pl[3]))
                     cov_ = float((me_ * okm[cy0:cy1, cx0:cx1]).sum()) / max(1e-6, max(float(me_.sum()), 0.95 * full_))
                     g *= float(_ss(float(cv_[0]), float(cv_[1]), cov_))
+                    # (096 f5: a sleeve lay over the whole mark and the mark was on, its ellipse all "skin": the masks before the part layer's
+                    # hold whatever lies inside the face's outline) "cover_layer": (lo, hi): the same share counted on the part layer's skin
+                    # alone, which leaves a sleeve, a hand, a cap out (a clean cheek is 0.93 to 1 of it: the layer's skin stops short of
+                    # the hair's edge): the mark is on as far as both shares let it
+                    cl_ = m.get("cover_layer")
+                    covl_ = None
+                    if cl_ and has_old and not lip_:
+                        covl_ = float((me_ * ok_layer[cy0:cy1, cx0:cx1]).sum()) / max(1e-6, max(float(me_.sum()), 0.95 * full_))
+                        g *= float(_ss(float(cl_[0]), float(cl_[1]), covl_))
                     if _TONE_DBG is not None:
-                        _TONE_DBG.append(dict(pid=int(job.pid), id=m.get("id"), cover=cov_, g=g))
+                        _TONE_DBG.append(dict(pid=int(job.pid), id=m.get("id"), cover=cov_, cover_layer=covl_, g=g, t=int(rf.t)))
                     if g < 0.02:
                         continue
                 _tone_patch(Y, Cb, Cr, pl[0], pl[1], pl[2], pl[3], pl[4], okm, g * float(m.get("y", 0.5)), g * float(m.get("c", 0.8)),

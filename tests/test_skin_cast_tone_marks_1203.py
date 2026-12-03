@@ -407,6 +407,48 @@ def test_tone_mark_cover_goes_off_when_something_covers_its_ellipse(consts):
     assert np.array_equal(y3, Y), "with `cover` it is off"
 
 
+def test_tone_mark_cover_layer_goes_off_under_a_sleeve_the_old_masks_hold(consts):
+    """A TONE_MARKS mark while the part layer's masks are in use (the masks before the layer's kept on the job): a sleeve over the mark is "skin"
+    to the masks before the layer's, so "cover" alone leaves the mark on and it evens the sleeve; with "cover_layer" the share is counted on
+    the layer's skin and the mark is off. On a clean cheek the mark with "cover_layer" is the mark without."""
+    RE = consts
+    lm0 = face68(260.0, 170.0, WF).astype(np.float32)
+    cx_ = float(lm0[:, 0].mean())
+    patch = (float(lm0[2, 0] + 0.2 * WF * np.sign(cx_ - lm0[2, 0])), float(lm0[2, 1]), 0.05 * WF)      # on the cheek, in from the jaw's line
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False, dark_patch=patch)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    mark = RE.tone_mark_make(L, patch[0], patch[1], 0.08 * WF, 0.08 * WF, y_k=1.0, c_k=0.0, lean=1)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    job = rf.jobs[0]
+    job._part_old = skin.copy()                           # the masks before the layer's: the whole face
+    cov = [0.85, 0.97]
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=cov)]}})
+    y0, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=cov, cover_layer=[0.6, 0.85])]}})
+    y1, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert float(np.abs(y0 - Y).max()) > 0.02 and np.array_equal(y1, y0), "a clean cheek: the mark with `cover_layer` is the mark without"
+    # a sleeve over the mark: the layer's skin leaves it out, the masks before the layer's still hold it
+    sleeve = np.hypot(xx - patch[0], yy - patch[1]) < 0.2 * WF
+    for k in ("skin", "skinx"):
+        job.masks[k] = np.where(sleeve, 0.0, job.masks[k]).astype(np.float32)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=cov)]}})
+    y2, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=cov, cover_layer=[0.6, 0.85])]}})
+    y3, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert float(np.abs(y2 - Y).max()) > 0.01, "`cover` alone: the mark is on, on what the old masks call skin"
+    assert np.array_equal(y3, Y), "with `cover_layer` it is off"
+    # without the masks before the layer's (no part layer in use) `cover_layer` says nothing
+    job._part_old = None
+    for k in ("skin", "skinx"):
+        job.masks[k] = skin.copy()
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=cov)]}})
+    y4, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, cover=cov, cover_layer=[0.6, 0.85])]}})
+    y5, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert np.array_equal(y4, y5)
+
+
 def test_tone_mark_like_keeps_a_brim_s_colour_out_of_the_skin(consts):
     """A TONE_MARKS mark whose ellipse reaches a cap's brim (teal) that the skin's masks hold: without "like" the membrane takes the brim for
     skin round the ellipse and lays its colour on the skin; with it the skin's colour stays its own, the dark patch is still evened, and
