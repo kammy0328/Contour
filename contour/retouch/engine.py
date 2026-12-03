@@ -11477,7 +11477,7 @@ def _person_cfg(const, base: dict, pid) -> Optional[dict]:
 
 
 def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) -> Optional[np.ndarray]:
-    """0..1 on the piece r = (y0, y1, x0, x1) of Y: the zones of SKIN_CAST / SKIN_HUE / RED_SPOTS ("face" | "all", "neck", "jaw", "lip", "nose", "glabella"); None: none
+    """0..1 on the piece r = (y0, y1, x0, x1) of Y: the zones of SKIN_CAST / SKIN_HUE / RED_SPOTS ("face" | "all", "neck", "jaw", "lip", "nose", "glabella", "root"); None: none
     of them can be laid (no such mask, no landmarks)."""
     y0, y1, x0, x1 = r
     zones = (zones,) if isinstance(zones, str) else tuple(zones or ())
@@ -11514,6 +11514,14 @@ def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) ->
         hull = cv2.convexHull((pts_ - np.array([x0, y0], np.float32)).astype(np.float32))
         cv2.fillConvexPoly(n_, np.round(hull).astype(np.int32), 1.0)
         add(np.clip(cv2.GaussianBlur(_grow(n_, 0.8 * sf), (0, 0), max(1.0, 0.6 * sf)), 0.0, 1.0))
+    if "root" in zones and L is not None and np.isfinite(L[[21, 22, 28, 39, 42]]).all():
+        # the nose's root and the hollows either side of it: from the brows' inner ends down to the eyes' inner corners (037, 060: a red
+        # patch beside the root, "the pimple between the brows", is no spot at this size: a matter of colour)
+        n_ = np.zeros((y1 - y0, x1 - x0), np.float32)
+        pts_ = np.vstack([L[[21, 22, 42, 28, 39]]])
+        hull = cv2.convexHull((pts_ - np.array([x0, y0], np.float32)).astype(np.float32))
+        cv2.fillConvexPoly(n_, np.round(hull).astype(np.int32), 1.0)
+        add(np.clip(cv2.GaussianBlur(_grow(n_, 0.4 * sf), (0, 0), max(1.0, 0.6 * sf)), 0.0, 1.0))
     ax = _face_axes(L) if L is not None else None
     if ax is not None and ("jaw" in zones or "lip" in zones):
         u, d = ax
@@ -11724,6 +11732,9 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
     return Y, Cb, Cr
 
 
+_CAST_DBG = None
+
+
 def _skin_cast_pass(Y, Cb, Cr, rf, y_per_src: float, M):
     """SKIN_CAST and SKIN_HUE: see the constants."""
     hY, wY = Y.shape
@@ -11770,7 +11781,8 @@ def _skin_cast_pass(Y, Cb, Cr, rf, y_per_src: float, M):
             zc = z if same else cv2.resize(z, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
             okz, dz = okc, None
             zs_ = c.get("zone")
-            zs_ = tuple(z_ for z_ in ((zs_,) if isinstance(zs_, str) else tuple(zs_ or ())) if z_ in ("nose", "lip"))
+            zall_ = (zs_,) if isinstance(zs_, str) else tuple(zs_ or ())
+            zs_ = tuple(z_ for z_ in zall_ if z_ in ("nose", "lip"))
             if zs_ and getattr(job, "_part_old", None) is not None:
                 # (024: the part layer's retouchable skin leaves the nostrils and the nose's wings out, and seen from below that is the tip and
                 # the ridge the pimples sit on; 008: on a blurred face the nose's and the lips' margins meet and the skin above the lip is
@@ -11781,6 +11793,20 @@ def _skin_cast_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                     tn = np.clip(job._part_old[y0:y1, x0:x1].astype(np.float32) * 1.4, 0.0, 1.0)
                     nz = np.minimum(tn, zn)
                     okz = np.maximum(okc, nz if same else cv2.resize(nz, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA))
+                    _keep_extra(job, (hY, wY), (y0, y1, x0, x1), nz * float(np.clip(c.get("k", 0.7), 0.0, 1.0)))
+            if "root" in zall_ and L is not None and np.isfinite(L[36:48]).all():
+                # (037, 060: the red patch beside the nose's root lies in the hollow between the brow's inner end and the eye's inner corner,
+                # which the masks keep out with the brows and the eyes) beside the root the skin is all of the zone but the eyes' own openings
+                # with a small margin (a brow's hairs are dark and not red: the colour's turn does nothing to them)
+                zn = _skin_zone(job, ("root",), L, wf, M, hY, wY, r, float(c.get("soft", 0.05)))
+                if zn is not None:
+                    ey_ = np.zeros((y1 - y0, x1 - x0), np.float32)
+                    for a_, b_ in ((36, 42), (42, 48)):
+                        hl_ = cv2.convexHull((L[a_:b_] - np.array([x0, y0], np.float32)).astype(np.float32))
+                        cv2.fillConvexPoly(ey_, np.round(hl_).astype(np.int32), 1.0)
+                    ey_ = np.clip(cv2.GaussianBlur(_grow(ey_, max(1.0, 0.03 * wf)), (0, 0), max(1.0, 0.012 * wf)), 0.0, 1.0)
+                    nz = zn * (1.0 - ey_)
+                    okz = np.maximum(okz, nz if same else cv2.resize(nz, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA))
                     _keep_extra(job, (hY, wY), (y0, y1, x0, x1), nz * float(np.clip(c.get("k", 0.7), 0.0, 1.0)))
             cb, cr = Cb[c0:c1, d0:d1], Cr[c0:c1, d0:d1]
             # the skin's own colour for its brightness: the face's skin outside the zones, between its brightness percentiles `ref`
@@ -11815,6 +11841,9 @@ def _skin_cast_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                 elif dist is None:
                     dist = cv2.distanceTransform((okc > 0.5).astype(np.uint8), cv2.DIST_L2, 3)
                 w = w * _ss(float(eg[0]) * wfc, float(eg[1]) * wfc, dz if dz is not None else dist)
+            if _CAST_DBG is not None:
+                _CAST_DBG.setdefault(int(job.pid), []).append(dict(hue=hue, r=(c0, c1, d0, d1), z=zc, ok=okz, w=w, ok0=okc,
+                                                                   old=None if getattr(job, "_part_old", None) is None else job._part_old[y0:y1, x0:x1]))
             along = cb * hb + cr * hr
             if not hue:
                 da = np.clip(Yc * nr - along, 0.0, float(c.get("cap", 0.04)))

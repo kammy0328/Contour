@@ -172,6 +172,52 @@ def test_skin_hue_turns_a_red_nose_back_and_leaves_the_cheek(consts):
     assert np.array_equal(cb1[far], Cb2[far]) and np.array_equal(cr1[far], Cr2[far]), "nothing off the skin"
 
 
+def test_skin_hue_root_reaches_the_hollow_beside_the_nose_and_leaves_the_eye(consts):
+    """SKIN_HUE's zone "root" (037, 060: "the pimple between the brows" is a red patch in the hollow between a brow's inner end and the eye's
+    inner corner): the hollow is skin there even where the masks keep it out with the eyes and the brows; the eye's own opening stays."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    # the masks keep a block round each eye and brow out (as the part layer's do): from the brow down to under the eye, in to the nose's side
+    job = rf.jobs[0]
+    for a_, b_, br, left in ((36, 42, slice(17, 22), True), (42, 48, slice(22, 27), False)):
+        pts = np.vstack([L[a_:b_], L[br]])
+        x0_, x1_ = int(pts[:, 0].min() - 0.03 * WF), int(pts[:, 0].max() + 0.03 * WF)
+        if left:
+            x1_ = int(L[27, 0] - 0.04 * WF)
+        else:
+            x0_ = int(L[27, 0] + 0.04 * WF)
+        y0_, y1_ = int(pts[:, 1].min() - 0.03 * WF), int(pts[:, 1].max() + 0.04 * WF)
+        for k in ("skin", "skinx"):
+            job.masks[k][y0_:y1_, x0_:x1_] = 0.0
+    # the patch: in from the line of the left brow's inner end and the left eye's inner corner, halfway to the root
+    c = 0.5 * (L[21] + L[39]) + 0.5 * (L[27] - 0.5 * (L[21] + L[39]))
+    patch = np.clip((0.035 * WF - np.hypot(xx - c[0], yy - c[1])) / 3.0 + 0.5, 0, 1)
+    eye = np.zeros((H, W), np.float32)
+    cv2.fillConvexPoly(eye, np.round(L[36:42]).astype(np.int32), 1.0)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    a = np.radians(12.0) * np.maximum(patch, eye)                        # the patch and the eye's opening: 12 degrees redder
+    Cb2 = Cb * np.cos(a) + Cr * np.sin(a)
+    Cr2 = Cr * np.cos(a) - Cb * np.sin(a)
+    core = patch > 0.9
+    assert float(job.masks["skin"][core].max()) == 0.0, "the scene: the patch lies where the masks hold no skin"
+    cheek = (np.hypot(xx - (L[30, 0] + 0.28 * WF), yy - L[30, 1]) < 0.05 * WF)
+    h_cheek = _hue(Cb2, Cr2, cheek)
+    assert _hue(Cb2, Cr2, core) > h_cheek + 10.0
+    RE.use_consts({"SKIN_HUE": {"0": {"zone": ["glabella"], "k": 1.0, "tol": 1.0}}})
+    y0, cb0, cr0 = RE.process_ycc(Y.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb0, cr0, core) > h_cheek + 8.0, "between the brows alone the hollow is not reached"
+    RE.use_consts({"SKIN_HUE": {"0": {"zone": ["glabella", "root"], "k": 1.0, "tol": 1.0}}})
+    y1, cb1, cr1 = RE.process_ycc(Y.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb1, cr1, core) < h_cheek + 2.5, "with the root the patch has the face's hue"
+    assert np.array_equal(y1, Y), "the brightness is not touched"
+    inner = cv2.erode(eye, np.ones((3, 3), np.uint8)) > 0.5
+    moved = float(max(np.abs(cb1 - Cb2)[inner].max(), np.abs(cr1 - Cr2)[inner].max()))
+    assert moved < 1e-5 and float(np.abs(cb1 - Cb2)[core].mean()) > 0.005, "the eye's own opening is left (%.6f)" % moved
+    assert np.array_equal(cb1[cheek], Cb2[cheek]) and np.array_equal(cr1[cheek], Cr2[cheek]), "the cheek is not in the zone"
+
+
 def test_skin_hue_by_turns_the_whole_face(consts):
     """SKIN_HUE with `by` and the zone "face": a face red all over (nothing of its own to go by) is turned by that many degrees."""
     RE = consts
