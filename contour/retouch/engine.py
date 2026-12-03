@@ -11386,6 +11386,384 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
     return Y, Cb, Cr
 
 
+# (12/03, LNGSHOT WANNA GO main, the client's notes on a shoot without make-up: "목쪽에 파랗게 올라오는 부분 잡기" (003: under the jaw and down the
+# front of the neck), "수염난 느낌 없애기" (008: the upper lip)) a shaved beard's skin is greyer than the person's skin: on 003 the cheek holds Cb/Y
+# -0.12 and Cr/Y +0.15 at any brightness, the chin's front and the neck's front strip -0.06 / +0.07 (half the colour at the cheek's own brightness),
+# under the chin -0.04 / +0.04; nothing of the retouch looks at that (the redness stage takes colour down, the neck's tone match moves the whole neck
+# by a little). SKIN_CAST: {"<pid>" | "*": {} | {"k", "zone", "cap", "ref", "dark", "soft"}} (a cut's own constant; SKIN_CAST_ON: the values not
+# given). Inside the zones ("neck": the neck's mask, "jaw": the face's skin below the mouth's line, "lip": between the nose and the upper lip,
+# "face": all of the person's skin), on the person's own skin, a pixel less coloured along the skin's own hue than the face's skin is at that
+# brightness (the colour per brightness of the face's skin outside the zones, between its brightness percentiles `ref`) gets `k` of what is missing, at most `cap` (of
+# the colour planes' range). The brightness is not touched (a shade stays a shade), skin as coloured as it should be or more (a lip, a red nose) is
+# left alone, and so is what is darker than `dark` (a nostril, a strand, a stubble's dot). None = off.
+SKIN_CAST = None
+SKIN_CAST_ON = dict(k=0.7, zone=("neck", "jaw"), cap=0.04, ref=(20.0, 80.0), dark=(0.05, 0.12), soft=0.05, bright=(1.05, 1.3), edge=(0.01, 0.04))
+# (008, a face blurred by its own movement: along its edge the skin is mixed with the bright sky behind, greyer than skin for another reason, and
+# took the colour as a band) `bright`: nothing from this many times the brightness of the face's lit skin (its 90th percentile) on, all of it below
+# the first; `edge`: the stage comes in over this distance from the skin's edge (shares of the face's width)
+# ("코쪽이 특히 조금 빨갛게 올라옵니다" (003): the nose's tip holds no more red than the cheek, Cr +13 against +12 of 255 at a higher brightness, the
+# redness stage finds no excess; it is its hue that is redder, 61 degrees against the cheek's 54 (atan2(Cr, -Cb)): pink where the skin is orange)
+# SKIN_HUE: {"<pid>" | "*": {} | {"k", "zone", "tol", "cap", "to", ...}}: inside the zones (SKIN_CAST's, and "nose") a pixel redder in hue than the
+# face's skin outside the zones (or than `to`, a hue in degrees; or than the skin's own turned `by` degrees) by more than `tol` degrees is turned back by `k` of that, at most `cap`; its
+# brightness and how coloured it is along the skin's hue stay. None = off.
+SKIN_HUE = None
+SKIN_HUE_ON = dict(k=0.7, zone=("nose",), tol=3.0, cap=0.03, ref=(20.0, 80.0), dark=(0.05, 0.12), soft=0.05, bright=None, edge=(0.01, 0.04), to=None, by=0.0)
+# (013: "우진이 얼굴이 전체적으로 붉은 느낌이라": his face's hue is 64 degrees where the three beside him hold 56 to 59, the whole face, so nothing of his own
+# skin says what it should be) `by`: the hue the skin is taken to is this many degrees off the person's own (below 0: towards yellow), with the zone "face"
+# (the same notes, and "핏줄 같은 부분 자연스럽게", "코 수술 자국 처럼 보여서 자연스럽게 잡기" (109), "광대 자연스럽게" (096)) TONE_MARKS: a patch of
+# tone evened by hand: {"<pid>": [mark, ...]} (a cut's own constant), a mark = an ellipse on the face's landmarks (tone_mark_make: its centre
+# anchored as a face mark's, tri / bary; rx, ry: the radii as shares of the face's width; ang: degrees against the face's own across axis) in
+# which the brightness (y: 0..1) and the colour (c: 0..1) are taken to the smooth surface the person's skin round the ellipse gives (a membrane
+# through it, solved on a coarse grid: what is finer than the grid, the pores and the grain, stays). lean +1: the brightness only up (a shade, a
+# vein), -1: only down (a light). t0, t1: the frames it is on. Only on the person's own skin. None = off.
+TONE_MARKS = None
+TONE_MARK_GRID = 6.0          # the membrane's grid: this many cells across the ellipse's smaller radius
+TONE_MARK_SOFT = 0.4          # an ellipse's edge: soft over this share of its radii beyond it (a mark's own "soft" over it)
+
+
+def _job_skin(job, M, hY: int, wY: int) -> Optional[np.ndarray]:
+    """0..1 at Y's size: the person's own skin on this frame (the part layer's when the job has it, else the skin's and the neck's masks)."""
+    ok = getattr(job, "_part_ok", None)
+    if ok is not None and getattr(ok, "shape", None) == (hY, wY):
+        return np.clip(ok, 0.0, 1.0).astype(np.float32)
+    out = None
+    for nm_ in ("skin", "skinx", "neck"):
+        if job.masks.get(nm_) is not None:
+            m_ = np.clip(M(job.masks[nm_], (hY, wY)).astype(np.float32), 0.0, 1.0)
+            out = m_ if out is None else np.maximum(out, m_)
+    return out
+
+
+def _face_axes(L) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """The face's own axes from its landmarks: (across, down), unit vectors (down: the nose's root to the chin, which holds on a profile too);
+    None when those landmarks are not there."""
+    try:
+        if not np.isfinite(L[[8, 27]]).all():
+            return None
+        d = (L[8] - L[27]).astype(np.float64)
+        n = float(np.hypot(*d))
+        if n < 4.0:
+            return None
+        d /= n
+        return np.array([d[1], -d[0]], np.float32), d.astype(np.float32)
+    except Exception:
+        return None
+
+
+def _person_cfg(const, base: dict, pid) -> Optional[dict]:
+    """A per-person constant's values ({"<pid>" | "*": {} | {...}}) for a person, over `base`; None: not for this person."""
+    if not isinstance(const, dict):
+        return None
+    e = const.get(str(int(pid)), const.get("*"))
+    if e is None or e is False:
+        return None
+    c = dict(base)
+    if isinstance(e, dict):
+        c.update(e)
+    return c
+
+
+def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) -> Optional[np.ndarray]:
+    """0..1 on the piece r = (y0, y1, x0, x1) of Y: the zones of SKIN_CAST / SKIN_HUE ("face" | "all", "neck", "jaw", "lip", "nose"); None: none
+    of them can be laid (no such mask, no landmarks)."""
+    y0, y1, x0, x1 = r
+    zones = (zones,) if isinstance(zones, str) else tuple(zones or ())
+    z = None
+
+    def add(m_):
+        nonlocal z
+        z = m_ if z is None else np.maximum(z, m_)
+    if "face" in zones or "all" in zones:
+        add(np.ones((y1 - y0, x1 - x0), np.float32))
+    if "neck" in zones and job.masks.get("neck") is not None:
+        add(np.clip(M(job.masks["neck"], (hY, wY))[y0:y1, x0:x1].astype(np.float32), 0.0, 1.0))
+    sf = max(1.0, float(soft) * wf)
+    if "nose" in zones:
+        # (024, a face seen from below and soft: the part finder's nose is two crescents round the tip, the ridge its pimples sit on is not in
+        # it) the part's nose and the landmarks' nose, both where both are there
+        if job.masks.get("p_nose") is not None:
+            n_ = np.clip(M(job.masks["p_nose"], (hY, wY))[y0:y1, x0:x1].astype(np.float32), 0.0, 1.0)
+            if float(n_.max()) > 0.5:
+                add(np.clip(cv2.GaussianBlur(_grow(n_, 0.6 * sf), (0, 0), max(1.0, 0.5 * sf)), 0.0, 1.0))
+        if L is not None and np.isfinite(L[27:36]).all():
+            n_ = np.zeros((y1 - y0, x1 - x0), np.float32)
+            pts_ = L[27:36]
+            if np.isfinite(L[[39, 42]]).all():
+                # (a face seen from below: the landmarks' nose is short, its root well under the eyes) up to between the eyes' inner corners
+                pts_ = np.vstack([pts_, 0.5 * (L[39] + L[42])[None]])
+            hull = cv2.convexHull((pts_ - np.array([x0, y0], np.float32)).astype(np.float32))
+            cv2.fillConvexPoly(n_, np.round(hull).astype(np.int32), 1.0)
+            add(np.clip(cv2.GaussianBlur(_grow(n_, 1.2 * sf), (0, 0), max(1.0, 0.6 * sf)), 0.0, 1.0))
+    ax = _face_axes(L) if L is not None else None
+    if ax is not None and ("jaw" in zones or "lip" in zones):
+        u, d = ax
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+        pd = (xx - L[27, 0]) * d[0] + (yy - L[27, 1]) * d[1]
+        if "jaw" in zones and np.isfinite(L[[62, 66]]).all():
+            m0 = float(((L[62] + L[66]) * 0.5 - L[27]) @ d)
+            add(_ss(m0, m0 + sf, pd))
+        if "lip" in zones and np.isfinite(L[[33, 51, 48, 54]]).all():
+            pu = (xx - L[27, 0]) * u[0] + (yy - L[27, 1]) * u[1]
+            a_, b_ = float((L[33] - L[27]) @ d), float((L[51] - L[27]) @ d)
+            cu = float((L[51] - L[27]) @ u)
+            half = max(0.5 * abs(float((L[54] - L[48]) @ u)) + 0.03 * wf, 0.10 * wf)
+            add(_ss(a_ - 0.2 * sf, a_ + 0.8 * sf, pd) * (1.0 - _ss(b_ - 0.5 * sf, b_ + 0.5 * sf, pd)) * (1.0 - _ss(half, half + sf, np.abs(pu - cu))))
+    return z
+
+
+def _skin_cast_pass(Y, Cb, Cr, rf, y_per_src: float, M):
+    """SKIN_CAST and SKIN_HUE: see the constants."""
+    hY, wY = Y.shape
+    hC, wC = Cb.shape
+    same = (hC, wC) == (hY, wY)
+    for job in rf.jobs:
+        cc = _person_cfg(SKIN_CAST, SKIN_CAST_ON, job.pid)
+        ch = _person_cfg(SKIN_HUE, SKIN_HUE_ON, job.pid)
+        if (cc is None and ch is None) or job.wf_src <= 0:
+            continue
+        ok = _job_skin(job, M, hY, wY)
+        fm = job.masks.get("p_face") if job.masks.get("p_face") is not None else job.masks.get("skin")
+        if ok is None or fm is None:
+            continue
+        wf = float(job.wf_src) * y_per_src
+        r = _roi(ok, 4)
+        if r is None:
+            continue
+        y0, y1, x0, x1 = r
+        okr = ok[y0:y1, x0:x1]
+        L = np.asarray(job.face, np.float32)[:, :2] * y_per_src if job.face is not None else None
+        if same:
+            c0, c1, d0, d1 = y0, y1, x0, x1
+            Yc, okc = Y[y0:y1, x0:x1], okr
+        else:
+            c0, c1 = int(y0 * hC / hY), min(hC, int(np.ceil(y1 * hC / hY)))
+            d0, d1 = int(x0 * wC / wY), min(wC, int(np.ceil(x1 * wC / wY)))
+            if c1 - c0 < 2 or d1 - d0 < 2:
+                continue
+            Yc = cv2.resize(Y[y0:y1, x0:x1], (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+            okc = cv2.resize(okr, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+        fc = np.clip(M(fm, (hC, wC))[c0:c1, d0:d1].astype(np.float32), 0.0, 1.0) * okc
+        sel = (fc > 0.9) & (Yc > 0.06)
+        if int(sel.sum()) < 150:
+            continue
+        wfc = wf * (wC / float(wY))
+        dist = None
+        for c, hue in ((cc, False), (ch, True)):
+            if c is None or float(c.get("k", 0)) <= 0:
+                continue
+            z = _skin_zone(job, c.get("zone"), L, wf, M, hY, wY, r, float(c.get("soft", 0.05)))
+            if z is None:
+                continue
+            zc = z if same else cv2.resize(z, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+            okz, dz = okc, None
+            zs_ = c.get("zone")
+            if "nose" in ((zs_,) if isinstance(zs_, str) else tuple(zs_ or ())) and getattr(job, "_part_old", None) is not None:
+                # (024: the part layer's retouchable skin leaves the nostrils and the nose's wings out, and seen from below that is the tip and
+                # the ridge the pimples sit on) on the nose the skin is also what the masks held before the layer's (the wings in, softly; the
+                # eyes, the brows and the lips out)
+                zn = _skin_zone(job, ("nose",), L, wf, M, hY, wY, r, float(c.get("soft", 0.05)))
+                if zn is not None:
+                    tn = np.clip(job._part_old[y0:y1, x0:x1].astype(np.float32) * 1.4, 0.0, 1.0)
+                    nz = np.minimum(tn, zn)
+                    okz = np.maximum(okc, nz if same else cv2.resize(nz, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA))
+            cb, cr = Cb[c0:c1, d0:d1], Cr[c0:c1, d0:d1]
+            # the skin's own colour for its brightness: the face's skin outside the zones, between its brightness percentiles `ref`
+            out_ = sel & (zc < 0.05)               # (the zones' own grey or red is not what the skin is measured by)
+            if int(out_.sum()) < 150:
+                out_ = sel
+            lo, hi = c.get("ref", (20.0, 80.0))
+            q0, q1 = np.percentile(Yc[out_], [float(lo), float(hi)])
+            band = out_ & (Yc >= q0) & (Yc <= q1)
+            if int(band.sum()) < 80:
+                continue
+            rcb = float(np.median(cb[band] / Yc[band]))
+            rcr = float(np.median(cr[band] / Yc[band]))
+            nr = float(np.hypot(rcb, rcr))
+            if nr < 0.03:
+                continue                           # (a face without colour of its own: nothing to go by)
+            hb, hr = rcb / nr, rcr / nr
+            if hue and (c.get("to") is not None or c.get("by")):
+                # (the hue asked for, degrees, atan2(Cr, -Cb): `to` a hue, `by` so many degrees off the skin's own, below 0 towards yellow)
+                a_ = np.radians(float(c["to"])) if c.get("to") is not None else float(np.arctan2(hr, -hb)) + np.radians(float(c["by"]))
+                hb, hr = -float(np.cos(a_)), float(np.sin(a_))
+            dk = c.get("dark", (0.05, 0.12))
+            w = float(np.clip(c.get("k", 0.7), 0.0, 1.0)) * np.clip(zc, 0.0, 1.0) * _ss(0.3, 0.9, okz) * _ss(float(dk[0]), float(dk[1]), Yc)
+            br = c.get("bright")
+            if br is not None:
+                q9 = float(np.percentile(Yc[sel], 90.0))
+                w = w * (1.0 - _ss(float(br[0]) * q9, float(br[1]) * q9, Yc))
+            eg = c.get("edge")
+            if eg is not None and float(eg[1]) > 0:
+                if okz is not okc:
+                    dz = cv2.distanceTransform((okz > 0.5).astype(np.uint8), cv2.DIST_L2, 3)
+                elif dist is None:
+                    dist = cv2.distanceTransform((okc > 0.5).astype(np.uint8), cv2.DIST_L2, 3)
+                w = w * _ss(float(eg[0]) * wfc, float(eg[1]) * wfc, dz if dz is not None else dist)
+            along = cb * hb + cr * hr
+            if not hue:
+                da = np.clip(Yc * nr - along, 0.0, float(c.get("cap", 0.04)))
+                Cb[c0:c1, d0:d1] = cb + w * da * hb
+                Cr[c0:c1, d0:d1] = cr + w * da * hr
+            else:
+                # across the skin's hue, towards red (Cb and Cr both up): what is over the tolerance goes
+                qb, qr = hr, -hb
+                over = cb * qb + cr * qr
+                tol = float(np.tan(np.radians(float(c.get("tol", 3.0)))))
+                do = np.clip(over - tol * np.maximum(along, 0.0), 0.0, float(c.get("cap", 0.03)))
+                Cb[c0:c1, d0:d1] = cb - w * do * qb
+                Cr[c0:c1, d0:d1] = cr - w * do * qr
+    return Y, Cb, Cr
+
+
+def _tone_membrane(P: np.ndarray, hole: np.ndarray, valid: np.ndarray, cell: float) -> Optional[np.ndarray]:
+    """What a membrane through `hole` (bool) from the `valid` (bool) values round it would add to P's own smooth values: solved on a grid of `cell`
+    px (what is not valid and not in the hole is no neighbour), laid back smoothly. None: nothing round the hole to go by."""
+    h, w = P.shape
+    s = max(1.0, float(cell))
+    wc, hc = max(4, int(round(w / s))), max(4, int(round(h / s)))
+    vf, hf = valid.astype(np.float32), hole.astype(np.float32)
+    kn = np.maximum(vf, hf)
+    Wk = cv2.resize(kn, (wc, hc), interpolation=cv2.INTER_AREA)
+    Pc = cv2.resize(P.astype(np.float32) * kn, (wc, hc), interpolation=cv2.INTER_AREA) / np.maximum(Wk, 1e-6)
+    Hc = cv2.resize(hf, (wc, hc), interpolation=cv2.INTER_AREA) > 0.25
+    Vc = (cv2.resize(vf, (wc, hc), interpolation=cv2.INTER_AREA) > 0.5) & ~Hc
+    if not Hc.any() or int(Vc.sum()) < 4:
+        return None
+    ring = cv2.dilate(Hc.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & Vc
+    if int(ring.sum()) < 3:
+        return None
+    Hm = Pc.copy()
+    Hm[Hc] = float(Pc[ring].mean())
+    wgt = (Vc | Hc).astype(np.float32)
+    for _ in range(int(min(1200, max(150, 40 * float(Hc.sum()) ** 0.5)))):
+        num = np.zeros_like(Hm)
+        den = np.zeros_like(Hm)
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            num += np.roll(Hm * wgt, (dy, dx), (0, 1))
+            den += np.roll(wgt, (dy, dx), (0, 1))
+        Hm = np.where(Hc & (den > 0), num / np.maximum(den, 1e-6), Hm)
+    dc = np.where(Hc, Hm - Pc, 0.0).astype(np.float32)
+    return cv2.GaussianBlur(cv2.resize(dc, (w, h), interpolation=cv2.INTER_CUBIC), (0, 0), max(1.0, 0.6 * s))
+
+
+def _tone_patch(Y, Cb, Cr, cx: float, cy: float, rx: float, ry: float, ang: float, ok: np.ndarray, ky: float, kc: float, lean: int = 0,
+                soft: float = TONE_MARK_SOFT):
+    """One TONE_MARKS ellipse (centre and radii in Y's px, ang: radians) laid on the planes in place. ok: the person's skin, 0..1 at Y's size."""
+    hY, wY = Y.shape
+    hC, wC = Cb.shape
+    rx, ry = max(2.0, float(rx)), max(2.0, float(ry))
+    R = int(np.ceil(max(rx, ry) * (1.0 + soft) * 2.2)) + 8
+    x0, x1 = max(0, int(cx) - R), min(wY, int(cx) + R + 1)
+    y0, y1 = max(0, int(cy) - R), min(hY, int(cy) + R + 1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return
+    yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+    ca, sa = float(np.cos(ang)), float(np.sin(ang))
+    uu = (xx - cx) * ca + (yy - cy) * sa
+    vv = -(xx - cx) * sa + (yy - cy) * ca
+    dd = np.sqrt((uu / rx) ** 2 + (vv / ry) ** 2)
+    va = ok[y0:y1, x0:x1]
+    m = (1.0 - _ss(1.0, 1.0 + soft, dd)) * va
+    hole = (dd <= 1.0 + 0.5 * soft) & (va > 0.3)
+    val = (va > 0.6) & (dd > 1.0 + 0.5 * soft)
+    if not hole.any() or int(val.sum()) < 16:
+        return
+    cell = max(2.0, min(rx, ry) / max(2.0, float(TONE_MARK_GRID)))
+    if ky > 0:
+        dl = _tone_membrane(Y[y0:y1, x0:x1], hole, val, cell)
+        if dl is not None:
+            if lean > 0:
+                dl = np.maximum(dl, 0.0)
+            elif lean < 0:
+                dl = np.minimum(dl, 0.0)
+            Y[y0:y1, x0:x1] += float(ky) * m * dl
+    if kc > 0:
+        if (hC, wC) == (hY, wY):
+            c0, c1, d0, d1, mc, hc_, vc_, cellc = y0, y1, x0, x1, m, hole, val, cell
+        else:
+            c0, c1 = int(y0 * hC / hY), min(hC, int(np.ceil(y1 * hC / hY)))
+            d0, d1 = int(x0 * wC / wY), min(wC, int(np.ceil(x1 * wC / wY)))
+            if c1 - c0 < 4 or d1 - d0 < 4:
+                return
+            sz = (d1 - d0, c1 - c0)
+            mc = cv2.resize(m, sz, interpolation=cv2.INTER_AREA)
+            hc_ = cv2.resize(hole.astype(np.float32), sz, interpolation=cv2.INTER_AREA) > 0.5
+            vc_ = cv2.resize(val.astype(np.float32), sz, interpolation=cv2.INTER_AREA) > 0.5
+            cellc = max(1.5, cell * wC / wY)
+        for Cx in (Cb, Cr):
+            dl = _tone_membrane(Cx[c0:c1, d0:d1], hc_, vc_, cellc)
+            if dl is not None:
+                Cx[c0:c1, d0:d1] += float(kc) * mc * dl
+
+
+def tone_mark_make(L, x: float, y: float, rx_px: float, ry_px: float, ang_deg: float = 0.0, y_k: float = 0.5, c_k: float = 0.8, lean: int = 0,
+                   t0: int = 0, t1: int = -1, soft: Optional[float] = None, mid: str = "") -> Optional[dict]:
+    """A TONE_MARKS mark for an ellipse at (x, y) with radii rx_px, ry_px (source px) turned ang_deg (degrees, the picture's own: 0 = along x) on a
+    face whose landmarks on this frame are L: anchored as a face mark is, the radii and the angle kept against the face's width and its own axes."""
+    m = face_mark_make(L, x, y, max(float(rx_px), float(ry_px)), mid=mid)
+    Lq = np.asarray(L, np.float32)[:, :2]
+    ax = _face_axes(Lq)
+    if m is None or ax is None:
+        return None
+    wf = float(np.hypot(*(Lq[16] - Lq[0])))
+    u, _ = ax
+    m.pop("r", None)
+    m.update(kind="tone", rx=float(rx_px) / wf, ry=float(ry_px) / wf, ang=float(ang_deg) - float(np.degrees(np.arctan2(u[1], u[0]))),
+             y=float(y_k), c=float(c_k), lean=int(lean), t0=int(t0), t1=int(t1))
+    if soft is not None:
+        m["soft"] = float(soft)
+    return m
+
+
+def tone_mark_place(L, m: dict) -> Optional[Tuple[float, float, float, float, float]]:
+    """Where a TONE_MARKS mark lies on a frame whose landmarks are L ((68, 2+), any px): (x, y, rx, ry, angle in radians); None when its landmarks
+    are not there."""
+    try:
+        Lq = np.asarray(L, np.float32)[:, :2]
+        P = Lq[[int(i) for i in m["tri"]]]
+        ax = _face_axes(Lq)
+        if ax is None or not np.isfinite(P).all() or not np.isfinite(Lq[[0, 16]]).all():
+            return None
+        c = (np.asarray(m["bary"], np.float32)[:, None] * P).sum(0)
+        wf = float(np.hypot(*(Lq[16] - Lq[0])))
+        u, _ = ax
+        return float(c[0]), float(c[1]), float(m["rx"]) * wf, float(m["ry"]) * wf, float(np.arctan2(u[1], u[0]) + np.radians(float(m.get("ang", 0.0))))
+    except Exception:
+        return None
+
+
+def _tone_marks_pass(Y, Cb, Cr, rf, y_per_src: float, M):
+    """TONE_MARKS: see the constant."""
+    if not isinstance(TONE_MARKS, dict):
+        return Y, Cb, Cr
+    hY, wY = Y.shape
+    for job in rf.jobs:
+        ms = TONE_MARKS.get(str(int(job.pid)))
+        if not ms or job.face is None or job.wf_src <= 0:
+            continue
+        ok = _job_skin(job, M, hY, wY)
+        if ok is None:
+            continue
+        L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+        wf = float(job.wf_src) * y_per_src
+        for m in ms:
+            try:
+                if not (int(m.get("t0", 0)) <= int(rf.t) and (int(m.get("t1", -1)) < 0 or int(rf.t) <= int(m.get("t1", -1)))):
+                    continue
+                pl = tone_mark_place(L, m)
+                if pl is None:
+                    continue
+                g = _mark_fade(m, L, L[[int(i) for i in m["tri"]]], wf)
+                if g < 0.02:
+                    continue
+                _tone_patch(Y, Cb, Cr, pl[0], pl[1], pl[2], pl[3], pl[4], ok, g * float(m.get("y", 0.5)), g * float(m.get("c", 0.8)),
+                            int(m.get("lean", 0)), float(m.get("soft", TONE_MARK_SOFT)))
+            except Exception:
+                import traceback
+                traceback.print_exc()
+    return Y, Cb, Cr
+
+
 def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=None, marks=None):
     """The last pass (FINAL_*): see the constants. Y0/Cb0/Cr0: the planes as they came in. spots: {id(job): where the blemish stage filled a red
     spot, 0..1 at Y's size} (NOSE_PIMPLE). red_wide: {id(job): (dCb, dCr) of the redness stage with 홍조 넓게} (REDNESS_WIDE_NOSE). marks: {id(job):
@@ -12782,6 +13160,15 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
     if HAIR_GATE is not None:
         try:
             Y, Cb, Cr = _hair_gate_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, marks_filled_, src, dY0_)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    if TONE_MARKS is not None or SKIN_CAST is not None or SKIN_HUE is not None:
+        try:
+            if TONE_MARKS is not None:
+                Y, Cb, Cr = _tone_marks_pass(Y, Cb, Cr, rf, y_per_src, M)
+            if SKIN_CAST is not None or SKIN_HUE is not None:
+                Y, Cb, Cr = _skin_cast_pass(Y, Cb, Cr, rf, y_per_src, M)
         except Exception:
             import traceback
             traceback.print_exc()

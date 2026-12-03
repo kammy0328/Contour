@@ -1,0 +1,189 @@
+"""(12/03, LNGSHOT WANNA GO main) engine.SKIN_CAST (a shaved beard's grey skin given its colour back along the skin's own hue) and engine.TONE_MARKS
+(a patch of tone evened by hand, anchored on the face's landmarks). Both off (None) by default: nothing of them runs and the result is the same
+bit for bit."""
+from collections import defaultdict
+
+import cv2
+import numpy as np
+import pytest
+
+from baseline_util import face68
+
+H = W = 520
+WF = 220.0
+
+
+@pytest.fixture()
+def consts():
+    from contour.retouch import engine as RE
+    yield RE
+    RE.use_consts({})
+
+
+def _scene(RE, grey_chin=True, dark_patch=None):
+    """A face of even skin colour (texture on it) on a grey ground; the skin below the mouth greyer (a beard's shade) when grey_chin; dark_patch
+    (x, y, r): a soft darker disk on the cheek. Returns rgb 0..1, the frame, the landmarks."""
+    rng = np.random.default_rng(3)
+    lm = face68(260.0, 170.0, WF).astype(np.float32)
+    L = lm[:, :2]
+    c = L.mean(0)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    face = np.clip((0.62 * WF - np.hypot(xx - c[0], yy - c[1])) / 3.0 + 0.5, 0, 1)
+    neck = np.zeros((H, W), np.float32)
+    neck[int(c[1]):int(c[1] + 1.2 * WF), int(c[0] - 0.3 * WF):int(c[0] + 0.3 * WF)] = 1.0
+    skin = np.clip(np.maximum(face, neck), 0, 1)
+    tex = 0.02 * cv2.GaussianBlur(rng.standard_normal((H, W)).astype(np.float32), (0, 0), 1.2)
+    lum = 0.55 + tex - 0.15 * np.clip((yy - c[1]) / WF, 0, 1)             # darker down the face (a shade under the chin)
+    col = np.array([0.20, 0.0, -0.14], np.float32)                         # skin: r up, b down, about the luma
+    k = np.ones((H, W), np.float32)
+    mouth_y = float((L[62, 1] + L[66, 1]) * 0.5)
+    if grey_chin:
+        k = 1.0 - 0.6 * np.clip((yy - mouth_y) / 12.0, 0, 1)             # 40 % of the colour left below the mouth
+    rgb = lum[..., None] * (1.0 + k[..., None] * col[None, None, :])
+    if dark_patch is not None:
+        px, py, pr = dark_patch
+        rgb = rgb * (1.0 - 0.12 * np.clip((pr - np.hypot(xx - px, yy - py)) / (0.4 * pr) + 0.5, 0, 1))[..., None]
+    rgb = np.where(skin[..., None] > 0.5, rgb, 0.5)
+    v = defaultdict(float)                                                  # every slider at 0: only the two stages can move anything
+    masks = {"skin": skin.copy(), "skinx": skin.copy(), "neck": neck * (1.0 - face)}
+    from contour.retouch import skin as SK
+    job = RE.Job(p=0, pid=0, v=v, keep=0.3, scope="face,neck", grain_size=1.0, face=lm, face_w=1.0, scale=1500.0, masks=masks, wf_src=WF)
+    job.skin = SK.SkinJob(0, 0.0, 0.3, "face,neck", lm, 1.0, 1500.0, None)
+    return np.clip(rgb, 0, 1).astype(np.float32), RE.RetouchFrame(t=0, jobs=[job], proxy_wh=(W, H), src_wh=(W, H)), lm, skin
+
+
+def _work(RE, rgb, rf):
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    return RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0), (Y, Cb, Cr)
+
+
+def test_off_by_default():
+    from contour.retouch import engine as RE
+    assert RE.SKIN_CAST is None and RE.TONE_MARKS is None
+
+
+def test_skin_cast_gives_the_grey_chin_its_colour_and_leaves_the_rest(consts):
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE)
+    (y0, cb0, cr0), (Y, Cb, Cr) = _work(RE, rgb, rf)
+    assert np.array_equal(cb0, Cb) and np.array_equal(cr0, Cr) and np.array_equal(y0, Y), "off: nothing moves (every slider is at 0)"
+    rgb, rf, lm, skin = _scene(RE)
+    RE.use_consts({"SKIN_CAST": {"0": {"k": 1.0, "zone": ["jaw", "neck"], "edge": None}}})
+    (y1, cb1, cr1), _ = _work(RE, rgb, rf)
+    L = lm[:, :2]
+    c = L.mean(0)
+    chin = (slice(int(L[57, 1] + 0.06 * WF), int(L[8, 1] - 0.03 * WF)), slice(int(c[0] - 0.12 * WF), int(c[0] + 0.12 * WF)))
+    cheek = (slice(int(L[30, 1] - 0.05 * WF), int(L[30, 1] + 0.05 * WF)), slice(int(L[30, 0] + 0.2 * WF), int(L[30, 0] + 0.3 * WF)))
+    r_cheek = float((Cr[cheek] / Y[cheek]).mean())
+    assert float((Cr[chin] / Y[chin]).mean()) < 0.55 * r_cheek, "the scene: the chin has less than half the cheek's colour"
+    assert float((cr1[chin] / y1[chin]).mean()) > 0.9 * r_cheek, "with the stage it has the cheek's colour for its brightness"
+    assert np.array_equal(y1, Y), "the brightness is not touched"
+    assert float(np.abs(cr1 - Cr)[cheek].max()) < 1e-4 and float(np.abs(cb1 - Cb)[cheek].max()) < 1e-4, "the cheek, coloured as it should be, stays"
+    out = skin < 0.25
+    assert float(np.abs(cr1 - Cr)[out].max()) == 0.0, "nothing off the skin"
+    # another person's number: nothing
+    rgb, rf, lm, skin = _scene(RE)
+    RE.use_consts({"SKIN_CAST": {"7": {}}})
+    (y2, cb2, cr2), _ = _work(RE, rgb, rf)
+    assert np.array_equal(cr2, Cr) and np.array_equal(cb2, Cb)
+
+
+def test_skin_cast_only_adds_colour(consts):
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    RE.use_consts({"SKIN_CAST": {"*": {"k": 1.0, "zone": ["face"], "edge": None}}})
+    (y1, cb1, cr1), (Y, Cb, Cr) = _work(RE, rgb, rf)
+    sat0 = np.hypot(Cb, Cr)
+    sat1 = np.hypot(cb1, cr1)
+    assert float((sat0 - sat1).max()) < 1e-6, "no pixel loses colour"
+    assert float(np.abs(sat1 - sat0)[skin > 0.99].mean()) < 0.004, "and an evenly coloured face hardly moves"
+
+
+def test_tone_mark_evens_a_dark_patch_inside_its_ellipse_only(consts):
+    RE = consts
+    lm0 = face68(260.0, 170.0, WF).astype(np.float32)
+    px, py, pr = float(lm0[30, 0] + 0.27 * WF), float(lm0[30, 1] + 0.02 * WF), 0.06 * WF
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False, dark_patch=(px, py, pr))
+    m = RE.tone_mark_make(lm, px, py, 1.5 * pr, 1.5 * pr, 0.0, y_k=1.0, c_k=0.0, lean=1)
+    assert m is not None and m["kind"] == "tone" and len(m["tri"]) == 3 and abs(sum(m["bary"]) - 1.0) < 1e-4
+    pl = RE.tone_mark_place(lm, m)
+    assert abs(pl[0] - px) < 0.5 and abs(pl[1] - py) < 0.5 and abs(pl[2] - 1.5 * pr) < 0.5, "the mark lies where it was made"
+    RE.use_consts({"TONE_MARKS": {"0": [m]}})
+    (y1, cb1, cr1), (Y, Cb, Cr) = _work(RE, rgb, rf)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    d = np.hypot(xx - px, yy - py)
+    core = d < 0.5 * pr
+    ring = (d > 2.2 * pr) & (d < 2.8 * pr) & (skin > 0.99)
+    dip0 = float(Y[ring].mean() - Y[core].mean())
+    dip1 = float(y1[ring].mean() - y1[core].mean())
+    assert dip0 > 0.04, "the scene: the patch is darker than the skin round it"
+    assert dip1 < 0.35 * dip0, "the mark takes most of it to the skin round it"
+    far = d > 1.5 * pr * (1.0 + 2.5 * RE.TONE_MARK_SOFT) + 12
+    assert float(np.abs(y1 - Y)[far].max()) == 0.0, "nothing outside the ellipse and its soft edge"
+    assert np.array_equal(cb1, Cb) and np.array_equal(cr1, Cr), "c 0: the colour stays"
+    hp = lambda a: a - cv2.GaussianBlur(a, (0, 0), 1.0)                     # (finer than the membrane's grid: 6 cells across the radius)
+    assert float(np.abs(hp(y1) - hp(Y))[core].mean()) < 0.2 * float(np.abs(hp(Y))[core].mean()), "the skin's fine texture in the patch stays"
+    # the frames it is on
+    m2 = dict(m, t0=5, t1=9)
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False, dark_patch=(px, py, pr))
+    RE.use_consts({"TONE_MARKS": {"0": [m2]}})
+    (y2, _, _), _ = _work(RE, rgb, rf)
+    assert np.array_equal(y2, Y), "frame 0 is not in 5..9"
+
+
+def test_tone_mark_follows_the_face(consts):
+    RE = consts
+    lm = face68(260.0, 170.0, WF).astype(np.float32)
+    m = RE.tone_mark_make(lm, float(lm[30, 0] + 40.0), float(lm[30, 1] + 10.0), 20.0, 10.0, 15.0)
+    lm2 = lm.copy()
+    lm2[:, :2] = (lm[:, :2] - lm[30, :2]) * 1.5 + lm[30, :2] + np.array([30.0, -20.0], np.float32)     # the face larger and moved
+    a, b = RE.tone_mark_place(lm, m), RE.tone_mark_place(lm2, m)
+    assert abs(b[0] - (lm2[30, 0] + 60.0)) < 0.6 and abs(b[1] - (lm2[30, 1] + 15.0)) < 0.6
+    assert abs(b[2] - 1.5 * a[2]) < 0.2 and abs(b[3] - 1.5 * a[3]) < 0.2 and abs(b[4] - a[4]) < 1e-4
+
+
+def _hue(Cb, Cr, w):
+    return float(np.degrees(np.arctan2(float(Cr[w].mean()), -float(Cb[w].mean()))))
+
+
+def test_skin_hue_turns_a_red_nose_back_and_leaves_the_cheek(consts):
+    """SKIN_HUE: the nose's skin, redder in hue than the face's, is turned back to within the tolerance; the brightness and the cheek stay. The
+    nose is where the landmarks put it (their hull up to between the eyes) when the part layer holds none."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    nose = np.clip((0.07 * WF - np.hypot(xx - L[29, 0], yy - L[29, 1])) / 3.0 + 0.5, 0, 1)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    # a pink nose: its colour turned 12 degrees towards red (Cb up), the same strength
+    a = np.radians(12.0) * nose
+    Cb2 = Cb * np.cos(a) + Cr * np.sin(a)
+    Cr2 = Cr * np.cos(a) - Cb * np.sin(a)
+    core = nose > 0.9
+    cheek = (np.hypot(xx - (L[30, 0] + 0.28 * WF), yy - L[30, 1]) < 0.05 * WF)
+    h_cheek = _hue(Cb2, Cr2, cheek)
+    assert _hue(Cb2, Cr2, core) > h_cheek + 10.0, "the scene: the nose is 12 degrees redder"
+    RE.use_consts({"SKIN_HUE": {"0": {"zone": ["nose"], "k": 1.0, "tol": 2.0, "edge": None}}})
+    y1, cb1, cr1 = RE.process_ycc(Y.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb1, cr1, core) < h_cheek + 3.0, "the nose is within the tolerance of the face's hue"
+    assert np.array_equal(y1, Y), "the brightness is not touched"
+    assert np.array_equal(cb1[cheek], Cb2[cheek]) and np.array_equal(cr1[cheek], Cr2[cheek]), "the cheek is not in the zone"
+    far = skin < 0.25
+    assert np.array_equal(cb1[far], Cb2[far]) and np.array_equal(cr1[far], Cr2[far]), "nothing off the skin"
+
+
+def test_skin_hue_by_turns_the_whole_face(consts):
+    """SKIN_HUE with `by` and the zone "face": a face red all over (nothing of its own to go by) is turned by that many degrees."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    face = skin > 0.9
+    h0 = _hue(Cb, Cr, face)
+    RE.use_consts({"SKIN_HUE": {"0": {"zone": ["face"], "by": -6.0, "tol": 1.0, "k": 1.0, "cap": 0.05, "edge": None}}})
+    y1, cb1, cr1 = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    h1 = _hue(cb1, cr1, face)
+    assert h0 - 5.5 < h1 < h0 - 4.0, "turned by 6 degrees less the tolerance of 1 (%.1f -> %.1f)" % (h0, h1)
+    assert np.array_equal(y1, Y)
+    RE.use_consts({"SKIN_HUE": {"1": {"zone": ["face"], "by": -6.0}}})
+    y2, cb2, cr2 = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert np.array_equal(cb2, Cb) and np.array_equal(cr2, Cr), "another person's setting moves nothing here"
