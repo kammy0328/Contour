@@ -13044,6 +13044,7 @@ FRAME_SPOTS = None
 
 
 FRAME_SPOTS_BLOB = (0.3, 0.6)
+FRAME_SPOTS_BLOB_MAX = None      # (12/03) blob mode: a dark piece longer than this many spot sizes (2 r) is no spot and is left alone (None: any length, as it was)
 
 
 def _spot_blobs(P, x: float, y: float, r: float, R: float, lev: float) -> None:
@@ -13074,6 +13075,10 @@ def _spot_blobs(P, x: float, y: float, r: float, R: float, lev: float) -> None:
             for i in range(1, n):
                 sel = lab == i
                 keep[i] = float(th[sel].max()) >= peak * lev and float(dd[sel].min()) <= RR
+                if keep[i] and FRAME_SPOTS_BLOB_MAX is not None:
+                    # (FRAME_SPOTS_BLOB_MAX) a spot is round and small: what runs on longer than this many spot sizes (2 r) is a line or a shade's
+                    # notch (017 f193, f262: the jaw's shadow line beside a pimple was lifted 17 levels along 40 px), not a spot
+                    keep[i] = max(int(_st[i, cv2.CC_STAT_WIDTH]), int(_st[i, cv2.CC_STAT_HEIGHT])) <= float(FRAME_SPOTS_BLOB_MAX) * 2.0 * rr
             if not keep.any():
                 return
             mk = keep[lab].astype(np.float32)

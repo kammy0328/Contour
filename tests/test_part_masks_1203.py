@@ -192,3 +192,26 @@ def test_the_layers_parts_come_back_where_they_were_found():
     assert PL.DATA_FILE.is_file()
     d = np.load(str(PL.DATA_FILE))
     assert all((ph + "__text") in d.files for ph in PL.PHRASES)
+
+
+def test_blob_spots_leave_a_line_beside_the_spot(consts):
+    """FRAME_SPOTS_BLOB_MAX (017 f193, f262: the jaw's shadow line beside a pimple was lifted with it): off, a dark line within the search radius is
+    lifted as the spot is; on, the spot alone."""
+    RE = consts
+    yy, xx = np.mgrid[0:240, 0:240].astype(np.float32)
+    Y = np.full((240, 240), 600.0, np.float32)
+    Y -= 60 * np.exp(-((xx - 100) ** 2 + (yy - 100) ** 2) / (2 * 4.0 ** 2))          # the spot
+    Y -= 60 * np.exp(-((yy - 130) ** 2) / (2 * 2.5 ** 2))                           # a line 30 px below it
+    planes = [Y.astype(np.uint16), np.full((240, 240), 512, np.uint16), np.full((240, 240), 512, np.uint16)]
+
+    def lifts(mx):
+        RE.use_consts({"FRAME_SPOTS": {"0": [[100, 100, 6, 30]]}, "FRAME_SPOTS_BLOB_MAX": mx})
+        o = RE.frame_spots([p.copy() for p in planes], None, 1023.0, "yuv444p10le", 0)
+        d = o[0].astype(np.float32) - planes[0].astype(np.float32)
+        return float(d[100, 100]), float(d[127:134, 60:140].max())
+
+    assert RE.FRAME_SPOTS_BLOB_MAX is None
+    spot, line = lifts(None)
+    assert spot > 30 and line > 30
+    spot, line = lifts(2.2)
+    assert spot > 30 and line < 2
