@@ -14175,6 +14175,13 @@ def _const_target(k: str):
     if k.startswith("FW."):
         from ..warp import face as _FW      # (12/02) the face shape warp's constants (JAW_WEIGHT_LINEAR, JAW_KEEP_CONVEX)
         return _FW, k[3:]
+    if k.startswith("TM."):
+        # (12/03, WANNA GO main 021: a head whipping through a third of the frame from one frame to the next: the flow carried the
+        # neighbours' fill of a scab half a spot off, forward and backward alike, and the median cut this frame's fill in two, a disc's
+        # edge on the nose, f30) the steadying through time's constants (retouch.temporal: "TM.STEADY": false, a shot written as its
+        # frames were retouched, each on its own)
+        from . import temporal as _TM
+        return _TM, k[3:]
     return _sys.modules[__name__], k
 
 
