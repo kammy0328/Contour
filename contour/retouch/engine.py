@@ -11431,7 +11431,9 @@ SKIN_HUE_ON = dict(k=0.7, zone=("nose",), tol=3.0, cap=0.03, ref=(20.0, 80.0), d
 # vein), -1: only down (a light). t0, t1: the frames it is on. Only on the person's own skin; a mark with "on": "lip" ("upper_lip", "lower_lip":
 # that lip alone) lies on the lips instead (021 "입술 튼부분 자연스럽게 잡기": a pale peeled patch on the upper lip, many times a flake's width:
 # 입술 각질 leaves it), its skin the lips themselves. "cover": (lo, hi): the mark is on only as far as its ellipse is the person's skin (the
-# share of it; 096: hands and a sleeve sweep before the face, and a mark half under them evened the hand's edge into the cheek). None = off.
+# share of it; 096: hands and a sleeve sweep before the face, and a mark half under them evened the hand's edge into the cheek). "like": levels
+# (True: 10): the skin round the ellipse is only what is coloured as the skin in it, and what in it is another thing's colour is left (074: a
+# scab right under a cap's brim, whose teal the membrane took for skin). None = off.
 TONE_MARKS = None
 TONE_MARK_GRID = 6.0          # the membrane's grid: this many cells across the ellipse's smaller radius
 TONE_MARK_SOFT = 0.4          # an ellipse's edge: soft over this share of its radii beyond it (a mark's own "soft" over it)
@@ -11932,8 +11934,9 @@ def _tone_membrane(P: np.ndarray, hole: np.ndarray, valid: np.ndarray, cell: flo
 
 
 def _tone_patch(Y, Cb, Cr, cx: float, cy: float, rx: float, ry: float, ang: float, ok: np.ndarray, ky: float, kc: float, lean: int = 0,
-                soft: float = TONE_MARK_SOFT):
-    """One TONE_MARKS ellipse (centre and radii in Y's px, ang: radians) laid on the planes in place. ok: the person's skin, 0..1 at Y's size."""
+                soft: float = TONE_MARK_SOFT, like=None):
+    """One TONE_MARKS ellipse (centre and radii in Y's px, ang: radians) laid on the planes in place. ok: the person's skin, 0..1 at Y's size.
+    like: see TONE_MARKS ("like")."""
     hY, wY = Y.shape
     hC, wC = Cb.shape
     rx, ry = max(2.0, float(rx)), max(2.0, float(ry))
@@ -11951,6 +11954,31 @@ def _tone_patch(Y, Cb, Cr, cx: float, cy: float, rx: float, ry: float, ang: floa
     m = (1.0 - _ss(1.0, 1.0 + soft, dd)) * va
     hole = (dd <= 1.0 + 0.5 * soft) & (va > 0.3)
     val = (va > 0.6) & (dd > 1.0 + 0.5 * soft)
+    if like:
+        # (074: the scab lies on the nose right under a cap's brim, whose soft edge the skin's masks hold: the membrane took the brim's teal
+        # for skin round the ellipse and laid it on the nose) "like": 8-bit levels of colour (True: 10): the skin round the ellipse is only
+        # what is coloured as the skin in it (its median) within that; and in the ellipse what is less red or bluer than that skin by more
+        # (a brim, hair: no spot of the skin's, which is redder) is left as it is
+        try:
+            if (hC, wC) == (hY, wY):
+                cbp, crp = Cb[y0:y1, x0:x1], Cr[y0:y1, x0:x1]
+            else:
+                e0, e1 = int(y0 * hC / hY), min(hC, int(np.ceil(y1 * hC / hY)))
+                f0, f1 = int(x0 * wC / wY), min(wC, int(np.ceil(x1 * wC / wY)))
+                cbp = cv2.resize(Cb[e0:e1, f0:f1], (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+                crp = cv2.resize(Cr[e0:e1, f0:f1], (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+            cbp = cv2.GaussianBlur(np.ascontiguousarray(cbp, np.float32), (0, 0), 1.2)
+            crp = cv2.GaussianBlur(np.ascontiguousarray(crp, np.float32), (0, 0), 1.2)
+            core = (dd <= 1.0) & (va > 0.6)
+            if int(core.sum()) >= 16:
+                tl = (10.0 if like is True else float(like)) / 224.0
+                db, dr = cbp - float(np.median(cbp[core])), crp - float(np.median(crp[core]))
+                val = val & (np.maximum(np.abs(db), np.abs(dr)) <= tl)
+                oth = np.maximum(-dr, db)
+                m = m * (1.0 - _ss(tl, 1.6 * tl, oth))
+                hole = hole & (oth <= 1.6 * tl)
+        except Exception:
+            pass
     if not hole.any() or int(val.sum()) < 16:
         return
     cell = max(2.0, min(rx, ry) / max(2.0, float(TONE_MARK_GRID)))
@@ -12141,7 +12169,7 @@ def _tone_marks_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                     if g < 0.02:
                         continue
                 _tone_patch(Y, Cb, Cr, pl[0], pl[1], pl[2], pl[3], pl[4], okm, g * float(m.get("y", 0.5)), g * float(m.get("c", 0.8)),
-                            int(m.get("lean", 0)), float(m.get("soft", TONE_MARK_SOFT)))
+                            int(m.get("lean", 0)), float(m.get("soft", TONE_MARK_SOFT)), like=m.get("like"))
                 if has_old or lip_:
                     R_ = int(np.ceil(max(pl[2], pl[3]) * (1.0 + float(m.get("soft", TONE_MARK_SOFT))) * 1.2)) + 4
                     yy0, yy1, xx0, xx1 = max(0, int(pl[1]) - R_), min(hY, int(pl[1]) + R_ + 1), max(0, int(pl[0]) - R_), min(wY, int(pl[0]) + R_ + 1)

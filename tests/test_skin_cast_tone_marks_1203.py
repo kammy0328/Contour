@@ -405,3 +405,44 @@ def test_tone_mark_cover_goes_off_when_something_covers_its_ellipse(consts):
     y3, _, _ = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
     assert float(np.abs(y2 - Y).max()) > 0.01, "without `cover` the half covered mark still works on what skin is left"
     assert np.array_equal(y3, Y), "with `cover` it is off"
+
+
+def test_tone_mark_like_keeps_a_brim_s_colour_out_of_the_skin(consts):
+    """A TONE_MARKS mark whose ellipse reaches a cap's brim (teal) that the skin's masks hold: without "like" the membrane takes the brim for
+    skin round the ellipse and lays its colour on the skin; with it the skin's colour stays its own, the dark patch is still evened, and
+    the brim itself is left as it is. On skin alone the mark with "like" is the mark without."""
+    RE = consts
+    lm0 = face68(260.0, 170.0, WF).astype(np.float32)
+    cx_ = float(lm0[:, 0].mean())
+    patch = (float(lm0[2, 0] + 0.2 * WF * np.sign(cx_ - lm0[2, 0])), float(lm0[2, 1]), 0.04 * WF)      # on the cheek, in from the jaw's line
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False, dark_patch=patch)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    mark = RE.tone_mark_make(L, patch[0], patch[1], 0.07 * WF, 0.07 * WF, y_k=1.0, c_k=1.0, lean=1)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    RE.use_consts({"TONE_MARKS": {"0": [mark]}})
+    a = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, like=True)]}})
+    b = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert float(np.abs(a[0] - Y).max()) > 0.02
+    assert float(np.abs(b[0] - a[0]).max()) < 0.004 and float(np.abs(b[2] - a[2]).max()) < 0.004, "all skin round it: nothing changes with `like`"
+    # a teal brim over the ellipse's upper third; the masks still call it skin (their soft edge)
+    brim = yy < patch[1] - 0.025 * WF
+    rgb2 = np.where(brim[..., None], np.array([0.05, 0.42, 0.45], np.float32)[None, None, :], rgb).astype(np.float32)
+    rgb2 = cv2.GaussianBlur(rgb2, (0, 0), 1.0)
+    Y2, Cb2, Cr2 = RE.rgb_to_ycc(rgb2)
+    below = (np.hypot(xx - patch[0], yy - patch[1]) < 0.05 * WF) & (yy > patch[1] - 0.025 * WF + 4) & (skin > 0.9)      # the skin in the ellipse
+    onbrim = (np.hypot(xx - patch[0], yy - patch[1]) < 0.06 * WF) & (yy < patch[1] - 0.025 * WF - 4)
+    RE.use_consts({"TONE_MARKS": {"0": [mark]}})
+    c = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, like=True)]}})
+    d = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    lv = 224.0
+    bleed0 = float((Cr2 - c[2])[below].max()) * lv           # how much red the skin lost (towards the brim's teal), levels
+    bleed1 = float((Cr2 - d[2])[below].max()) * lv
+    assert bleed0 > 4.0, "without `like` the brim's colour comes onto the skin (%.1f levels)" % bleed0
+    assert bleed1 < 1.5, "with `like` the skin keeps its colour (%.1f levels)" % bleed1
+    assert float(np.abs(d[2] - Cr2)[onbrim].max()) * lv < 1.0 and float(np.abs(d[0] - Y2)[onbrim].max()) < 0.004, "the brim is left as it is"
+    assert float(np.abs(c[2] - Cr2)[onbrim].max()) * lv > 3.0, "(without `like` the brim took the skin's colour)"
+    core = np.hypot(xx - patch[0], yy - patch[1]) < 0.5 * patch[2]
+    assert float((d[0] - Y2)[core & below].mean()) > 0.02, "the dark patch is still evened"
