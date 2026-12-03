@@ -13044,7 +13044,8 @@ FRAME_SPOTS = None
 
 
 FRAME_SPOTS_BLOB = (0.3, 0.6)
-FRAME_SPOTS_BLOB_MAX = None      # (12/03) blob mode: a dark piece longer than this many spot sizes (2 r) is no spot and is left alone (None: any length, as it was)
+FRAME_SPOTS_BLOB_MAX = None      # (12/03) blob mode: what is dark over a straight piece this many spot sizes (2 r) long is a line or a shade and stays, only the dips shorter than that are spots (None: any dark piece within reach, as it was)
+FRAME_SPOTS_BLOB_OWN = 0.5       # (with FRAME_SPOTS_BLOB_MAX) a dip is a spot when it is at least this share of the whole lift at its deepest point (a cap on a deep shade is not)
 
 
 def _spot_blobs(P, x: float, y: float, r: float, R: float, lev: float) -> None:
@@ -13075,15 +13076,43 @@ def _spot_blobs(P, x: float, y: float, r: float, R: float, lev: float) -> None:
             for i in range(1, n):
                 sel = lab == i
                 keep[i] = float(th[sel].max()) >= peak * lev and float(dd[sel].min()) <= RR
-                if keep[i] and FRAME_SPOTS_BLOB_MAX is not None:
-                    # (FRAME_SPOTS_BLOB_MAX) a spot is round and small: what runs on longer than this many spot sizes (2 r) is a line or a shade's
-                    # notch (017 f193, f262: the jaw's shadow line beside a pimple was lifted 17 levels along 40 px), not a spot
-                    keep[i] = max(int(_st[i, cv2.CC_STAT_WIDTH]), int(_st[i, cv2.CC_STAT_HEIGHT])) <= float(FRAME_SPOTS_BLOB_MAX) * 2.0 * rr
+            ke = max(1, int(rr * 0.8))
+            se_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ke + 1, 2 * ke + 1))
+            if FRAME_SPOTS_BLOB_MAX is not None:
+                # (FRAME_SPOTS_BLOB_MAX; 017 f188..f262: the jaw's shadow, a dark band a spot's width across, lay beside a neck pimple and was
+                # lifted 17 levels along 40 px as "a blob", and where the two touched they were one piece) a spot is short every way: what of
+                # the closing's lift holds a straight piece FRAME_SPOTS_BLOB_MAX spot sizes (2 r) long, in any direction, is a line or a shade
+                # (an opening by lines), and so is all that hangs on it at its own depth (rebuilt under the lift: a band's flanks, its bends);
+                # what is left is the dips of their own, a spot beside or on a line as deep as it goes below the line's flank. Those are the
+                # blobs, found and lifted as before
+                L = max(5, int(round(float(FRAME_SPOTS_BLOB_MAX) * 2.0 * rr)) | 1)
+                mark = np.zeros_like(th)
+                c_ = L // 2
+                for a_ in range(8):
+                    k_ = np.zeros((L, L), np.uint8)
+                    dx_, dy_ = np.cos(np.pi * a_ / 8.0) * c_, np.sin(np.pi * a_ / 8.0) * c_
+                    cv2.line(k_, (int(round(c_ - dx_)), int(round(c_ - dy_))), (int(round(c_ + dx_)), int(round(c_ + dy_))), 1, 1)
+                    mark = np.maximum(mark, cv2.morphologyEx(th, cv2.MORPH_OPEN, k_))
+                k3 = np.ones((3, 3), np.uint8)
+                for _i in range(4 * max(th.shape)):
+                    nx = np.minimum(th, cv2.dilate(mark, k3))
+                    if not (nx > mark + 1e-4).any():
+                        break
+                    mark = nx
+                th0, th = th, th - mark
+                n, lab, _st, _ = cv2.connectedComponentsWithStats((th > thr * lev).astype(np.uint8), connectivity=8)
+                keep = np.zeros(n, bool)
+                for i in range(1, n):
+                    sel = lab == i
+                    v_ = np.where(sel, th, -1.0)
+                    py_, px_ = np.unravel_index(int(np.argmax(v_)), th.shape)
+                    # (a band's deepest stretch stands a little above the rest of it too: a sliver of 3 levels on a 20 level shadow. A spot
+                    # is mostly its own: its dip at least FRAME_SPOTS_BLOB_OWN of all the closing lifts there)
+                    keep[i] = float(v_[py_, px_]) >= max(peak * lev, float(FRAME_SPOTS_BLOB_OWN) * float(th0[py_, px_])) and float(dd[sel].min()) <= RR
             if not keep.any():
                 return
             mk = keep[lab].astype(np.float32)
-            ke = max(1, int(rr * 0.8))
-            mk = cv2.GaussianBlur(cv2.dilate(mk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ke + 1, 2 * ke + 1))), (0, 0), max(1.5, rr * 0.5))
+            mk = cv2.GaussianBlur(cv2.dilate(mk, se_), (0, 0), max(1.5, rr * 0.5))
             mk = np.clip(mk * 1.3, 0, 1) * np.clip((RR + rr - dd) / max(rr, 1.0), 0, 1)
             Pl[ya:yb, xa:xb] = roi + mk * th
             mY = (mk, (ya, yb, xa, xb))

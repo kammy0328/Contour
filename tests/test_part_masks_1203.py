@@ -208,10 +208,19 @@ def test_blob_spots_leave_a_line_beside_the_spot(consts):
         RE.use_consts({"FRAME_SPOTS": {"0": [[100, 100, 6, 30]]}, "FRAME_SPOTS_BLOB_MAX": mx})
         o = RE.frame_spots([p.copy() for p in planes], None, 1023.0, "yuv444p10le", 0)
         d = o[0].astype(np.float32) - planes[0].astype(np.float32)
-        return float(d[100, 100]), float(d[127:134, 60:140].max())
+        return float(d[100, 100]), float(max(d[127:134, 60:140].max(), d[117:124, 20:180].max()))
 
     assert RE.FRAME_SPOTS_BLOB_MAX is None
     spot, line = lifts(None)
     assert spot > 30 and line > 30
-    spot, line = lifts(2.2)
+    spot, line = lifts(1.2)
     assert spot > 30 and line < 2
+    # a deep line right beside the spot, the two one dark piece: the spot alone is still lifted
+    Y2 = np.full((240, 240), 600.0, np.float32)
+    Y2 -= 30 * np.exp(-((xx - 100) ** 2 + (yy - 100) ** 2) / (2 * 4.0 ** 2))
+    Y2 -= 90 * np.exp(-((yy - 120) ** 2) / (2 * 3.0 ** 2))
+    planes[0] = Y2.astype(np.uint16)
+    spot, line = lifts(1.2)
+    assert spot > 8 and line < 2
+    spot, line = lifts(None)
+    assert spot > 8 and line > 30
