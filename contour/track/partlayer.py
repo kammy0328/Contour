@@ -217,6 +217,7 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
     k = np.array([px.sx, px.sy], np.float32)
     todo: Dict[int, list] = {}
     lack: Dict[int, list] = {}              # frames where a person has no face to go by: [(pid, p)]
+    few: list = []                          # people seen on too few frames to be looked for elsewhere (FREE_MIN_SEEN)
     tracks = {}
     for p in range(P):
         pid = int(st.pids[p])
@@ -225,6 +226,12 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
         if persons is not None and pid not in persons:
             continue
         seen_ = np.flatnonzero(np.isfinite(ss))
+        if free and len(seen_) < FREE_MIN_SEEN:
+            # (009: "person 1" was the dog's face, taken for a face on one frame; the finder then found the dog's head for it on other frames,
+            # and the dog's muzzle, skin to the finder, was smoothed) a person whose face the tracks hold on fewer frames than this is not
+            # looked for where the tracks have nothing; faces found for them before are taken out
+            few.append(pid)
+            seen_ = seen_[:0]
         for t in (range(N) if frames is None else frames):
             t = int(t)
             if t < 0 or t >= N:
@@ -239,8 +246,24 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
             box = region_of(cs[t], float(ss[t]), w, h)
             if box is not None:
                 todo.setdefault(t, []).append((pid, box, None))
+    n_out = 0
+    for pid in few:
+        for fn in sorted(d.glob("[0-9]" * 6 + ".npz")):
+            try:
+                with np.load(str(fn)) as z:
+                    if ("f%d" % pid) not in z.files:
+                        continue
+                    row = {n: z[n] for n in z.files if n not in ("f%d" % pid, "g%d" % pid, "b%d" % pid, "m%d" % pid)}
+                tmp = fn.with_suffix(".part.npz")
+                np.savez_compressed(str(tmp), **row)
+                tmp.replace(fn)
+                n_out += 1
+            except Exception:
+                continue
+    if n_out:
+        tracker.__dict__.pop("_part_lru", None)
     if not todo and not lack:
-        return None
+        return dict(frames=0, crops=0, free=0, filled=0, dropped=n_out, seconds=0.0, empty=[], stats={}) if n_out else None
     pf = finder or PartFinder()
     t_start = time.time()
     done, empty, n_free = 0, [], 0
@@ -312,9 +335,10 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
     _state_file(d).write_text(json.dumps(dict(version=VERSION, phrases=list(PHRASES), frames=int(N), size=[w, h], region=REGION, down=DOWN,
                                               score=SCORE, made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
     tracker.__dict__.pop("_part_lru", None)
-    return dict(frames=len(ts), crops=done, free=n_free, filled=n_fill, seconds=round(time.time() - t_start, 1), empty=empty, stats=dict(pf.stats))
+    return dict(frames=len(ts), crops=done, free=n_free, filled=n_fill, dropped=n_out, seconds=round(time.time() - t_start, 1), empty=empty, stats=dict(pf.stats))
 
 
+FREE_MIN_SEEN = 8       # frames with landmarks a person needs in the cut for faces to be looked for where they have none (one frame: a false face)
 FREE_OFF = 0.7          # a face found without landmarks this many face sizes off where the frames round it have the face is another face (a dog's head)
 FREE_HOLD = 6           # frames: past the last face found (or before the first) the face is taken to stay where it was for this long
 FREE_FILL_SKIN = 0.02   # a frame filled in counts when this share of its crop is skin
@@ -480,8 +504,8 @@ def spread(box, m: np.ndarray, shape, names=PHRASES) -> Dict[str, np.ndarray]:
         big = np.float32(1e6)
         xs = np.arange(xa, xb, dtype=np.float32)
         ys = np.arange(ya, yb, dtype=np.float32)
-        dx = np.minimum(xs - x0 + 0.5 if x0 > 0 else big, x0 + s - xs - 0.5 if x0 + s < w else big)
-        dy = np.minimum(ys - y0 + 0.5 if y0 > 0 else big, y0 + s - ys - 0.5 if y0 + s < h else big)
+        dx = np.minimum(xs - x0 + 0.5 if x0 > 0 else np.full_like(xs, big), x0 + s - xs - 0.5 if x0 + s < w else np.full_like(xs, big))
+        dy = np.minimum(ys - y0 + 0.5 if y0 > 0 else np.full_like(ys, big), y0 + s - ys - 0.5 if y0 + s < h else np.full_like(ys, big))
         u = np.clip(np.minimum(dy[:, None], dx[None, :]) / fw, 0.0, 1.0)
         ins[ya:yb, xa:xb] = u * u * (3.0 - 2.0 * u)
     out["inside"] = ins

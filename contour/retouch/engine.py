@@ -10931,7 +10931,7 @@ def _neck_apply_mask(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, skin: np.nda
 #   what is far stronger than a neck line, a cast shadow's edge, a collar's).
 # A frame or a person the layer does not hold is worked as before. None = off (nothing reads the layer).
 PART_MASKS = None
-PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, hair_gate=0, neck_edges=(5.0, 8.0, 0.5, 0.75), shade=(0.80, 0.90, 0.02, 0.15), takeback=1.0)
+PART_MASKS_ON = dict(non=0.012, feat=0.02, edge=0.03, jaw=0.03, nose_grow=0.03, nose_smooth=0.5, hold_nose=0.13, hold_lips=0.10, hold_ear=0.10, rim=0.07, trust=1.0, hair_gate=0, neck_edges=(5.0, 8.0, 0.5, 0.75), shade=(0.80, 0.90, 0.02, 0.15), takeback=1.0, neck_rim=0.0, line_level=(0.004, 0.12), under_face=(0.05, 0.30))
 _PART_DEF = dict(PART_MASKS_ON, own=0.02)
 
 
@@ -11162,6 +11162,27 @@ def _part_apply(job, M, hY: int, wY: int, wf: float, Y: Optional[np.ndarray] = N
     job._part_ok = ok
     job._part_old = old
     job._part_deep = deep
+    # (12/03, 009 f21: the dark gap between a lit lock of hair and the lit nape, a hair's width outside the hair the layer found, was filled as a
+    # neck line, 16 levels; 014 f3: the collar's shade on the neck) the neck's LINE steps keep "neck_rim" face widths inside the skin as a whole
+    # (its edge: hair, cloth, a hand, the air); the neck's skin texture steps go to the edge as before
+    nr_ = float(c.get("neck_rim") or 0.0)
+    job._part_nrim = _feather_in(outm, 2.0 * nr_ * wf) if nr_ > 1e-4 else None
+    uf_ = c.get("under_face")
+    if uf_ and float(face.max()) > 0.5:
+        # (004 f74, 007 f279: the shade under the jaw, a dark wedge below the face's border, was lifted 4 levels by the neck's line steps; the
+        # landmarks' jaw line, which those steps keep off, lies elsewhere on such a face) the lines' steps come in below the face's border:
+        # none within "under_face"[0] face widths of the face the layer found, all from [1]
+        try:
+            r_ = _roi(ok, 4)
+            if r_ is not None:
+                a0, a1, b0, b1 = r_
+                dist = cv2.distanceTransform((face[a0:a1, b0:b1] < 0.5).astype(np.uint8), cv2.DIST_L2, 3) / max(wf, 1.0)
+                u_ = np.ones((hY, wY), np.float32)
+                u_[a0:a1, b0:b1] = _ss(float(uf_[0]), float(uf_[1]), dist)
+                job._part_nrim = u_ if job._part_nrim is None else (job._part_nrim * u_).astype(np.float32)
+        except Exception:
+            import traceback
+            traceback.print_exc()
     return True
 
 
@@ -12463,6 +12484,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             nz_ = neck_zone(lmj, (hY, wY), y_per_src, wf)
             if nz_ is not None:
                 mN = mN * nz_
+            if getattr(job, "_part_nrim", None) is not None and job._part_nrim.shape == mN.shape:
+                mN = (mN * job._part_nrim).astype(np.float32)           # (PART_MASKS "neck_rim": the lines' steps well inside the skin)
             if NECK_CLOTH_GATE is not None:
                 try:
                     cg_ = _skin_gate(Y, mN, *NECK_CLOTH_GATE)
@@ -12539,6 +12562,29 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 # NECK_TOPHAT[0] of the face width, long (the structure tensor's coherence), shallower than a strand of hair, off the jaw's line
                 try:
                     Y = _neck_tophat(Y, mN if jhc_ is None else mN * jhc_, wf, k)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+            if getattr(job, "_part_ok", None) is not None and _part_cfg().get("line_level") is not None:
+                # (PART_MASKS "line_level"; 009 f21: the neck lit from behind in two narrow strips, the skin between them at the neck's own
+                # level: a dark valley to the lines' steps, filled 16 levels up to the strips) a neck line is darker than the neck round it:
+                # the lines' steps lift a place no higher than the neck's own level there (the mean over [1] face widths without what is
+                # lighter than it: lit strips do not count) plus [0]
+                try:
+                    ll_ = _part_cfg()["line_level"]
+                    r_ = _roi(mN, int(2.0 * float(ll_[1]) * wf) + 6)
+                    if r_ is not None:
+                        a0, a1, b0, b1 = r_
+                        Yp = Y_pre_[a0:a1, b0:b1].astype(np.float32)
+                        wr = (mN[a0:a1, b0:b1] > 0.05).astype(np.float32)
+                        sg_ = max(2.0, float(ll_[1]) * wf)
+                        den = np.maximum(cv2.GaussianBlur(wr, (0, 0), sg_), 1e-3)
+                        B1 = cv2.GaussianBlur(Yp * wr, (0, 0), sg_) / den
+                        B = cv2.GaussianBlur(np.minimum(Yp, B1) * wr, (0, 0), sg_) / den
+                        top = np.maximum(Yp, B + float(ll_[0]))
+                        Yn = Y[a0:a1, b0:b1]
+                        Y = Y.astype(np.float32, copy=True)
+                        Y[a0:a1, b0:b1] = np.minimum(Yn, top)
                 except Exception:
                     import traceback
                     traceback.print_exc()

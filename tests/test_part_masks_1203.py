@@ -296,6 +296,11 @@ def test_skin_running_past_the_crop_fades_at_the_crops_edge(consts):
     assert ins[250, 299] < 0.05 and ins[100, 150] < 0.05 and ins[399, 150] < 0.05 and ins[250, 320] == 0.0
     fw = int(PL.EDGE_FADE * 300)
     assert ins[250, 299 - fw - 1] == 1.0 and 0.3 < ins[250, 299 - fw // 2] < 0.7
+    # a crop as tall as the picture (a big face): both of its sides up and down are the picture's own edges
+    P2 = PL.spread((100, 0, 300), m, (300, 600))
+    assert P2["inside"][0, 250] == 1.0 and P2["inside"][299, 250] == 1.0 and P2["inside"][150, 100] < 0.05 and P2["inside"][150, 399] < 0.05
+    P3 = PL.spread((0, 0, 300), m, (300, 300))
+    assert float(P3["inside"].min()) == 1.0
     pk = RE.part_masks(P, None, (500, 600), seed=(150.0, 250.0, 100.0))
     ok = pk["p_ok"]
     assert ok[250, 150] > 0.95 and ok[250, 2] > 0.95
