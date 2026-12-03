@@ -10986,6 +10986,7 @@ def part_masks(P: dict, lm: Optional[np.ndarray], shape, seed=None) -> Optional[
         except Exception:
             pass
     ok = g("skin") * (1.0 - non) * (1.0 - feat)
+    ins = np.ascontiguousarray(P["inside"][y0:y1, x0:x1]).astype(np.float32) if "inside" in P else None       # (the crop's edge is no skin's edge: faded)
     # this face's own skin: the pieces that lie on the face the landmarks describe (another face, a hand away from it are not)
     n_, lab = cv2.connectedComponents((ok > 0.5).astype(np.uint8), connectivity=8)
     if n_ <= 1:
@@ -11004,9 +11005,13 @@ def part_masks(P: dict, lm: Optional[np.ndarray], shape, seed=None) -> Optional[
     keep = np.flatnonzero(cnt >= max(16.0, 0.1 * cnt.max()))
     own = _grow(np.isin(lab, keep).astype(np.uint8), max(2.0, 0.01 * wf)).astype(np.float32)
     ok = (ok * own).astype(np.float32)
+    if ins is not None:
+        ok = ok * ins
     out = {}
     hold = np.maximum.reduce([_grow(g("nose"), c["hold_nose"] * wf), _grow(g("lips"), c["hold_lips"] * wf), _grow(g("ear"), c["hold_ear"] * wf)])
     out_ = (g("skin") * (1.0 - ext) * own).astype(np.float32)          # the skin as a whole (the eyes, the lips and the ear in it): its edge is the silhouette
+    if ins is not None:
+        out_ = out_ * ins
     for name, a in (("p_ok", ok), ("p_face", g("face") * own), ("p_nose", g("nose") * own), ("p_hold", hold * own), ("p_out", out_)):
         m = np.zeros(shape, np.float32)
         m[y0:y1, x0:x1] = a

@@ -184,7 +184,7 @@ def test_the_layers_parts_come_back_where_they_were_found():
     m = np.zeros((len(PL.PHRASES), PL.KEEP, PL.KEEP), np.uint8)
     m[PL.PHRASES.index("skin"), 100:200, 50:150] = 255
     out = PL.spread((40, 20, 576), m, (700, 900))
-    assert set(out) == set(PL.PHRASES)
+    assert set(out) == set(PL.PHRASES) | {"inside"}
     sk = out["skin"]
     assert sk[20 + 300, 40 + 200] > 0.99 and sk[20 + 100, 40 + 400] == 0.0 and sk[10, 10] == 0.0
     box = PL.region_of(np.array([450.0, 300.0]), 100.0, 900, 700)
@@ -279,3 +279,26 @@ def test_free_faces_gaps_are_filled_and_a_face_far_off_is_dropped(tmp_path):
     assert PL._fill_free(tmp_path, Px(), Finder(False), {0: (cs, ss)}, lack, 640, 480) == 0
     rows = {t: dict(np.load(str(PL._file(tmp_path, t)))) for t in range(5, 30)}
     assert not any("g7" in r for r in rows.values()) and "f7" not in rows[12] and "f7" in rows[13]
+
+
+def test_skin_running_past_the_crop_fades_at_the_crops_edge(consts):
+    """(001 f210, 002 f15: the skin part ended on the crop's straight edge) spread's "inside" falls to 0 at the crop's edges, not at an edge that
+    is the picture's own, and part_masks' skin follows it."""
+    from contour.track import partlayer as PL
+    RE = consts
+    m = np.zeros((len(PL.PHRASES), PL.KEEP, PL.KEEP), np.uint8)
+    m[PL.PHRASES.index("skin")] = 255                       # skin all over the crop
+    m[PL.PHRASES.index("face")] = 255
+    box = (0, 100, 300)                                     # its left side is the picture's own edge
+    P = PL.spread(box, m, (500, 600))
+    ins = P["inside"]
+    assert ins[250, 0] == 1.0 and ins[250, 150] == 1.0                          # the picture's edge, the middle
+    assert ins[250, 299] < 0.05 and ins[100, 150] < 0.05 and ins[399, 150] < 0.05 and ins[250, 320] == 0.0
+    fw = int(PL.EDGE_FADE * 300)
+    assert ins[250, 299 - fw - 1] == 1.0 and 0.3 < ins[250, 299 - fw // 2] < 0.7
+    pk = RE.part_masks(P, None, (500, 600), seed=(150.0, 250.0, 100.0))
+    ok = pk["p_ok"]
+    assert ok[250, 150] > 0.95 and ok[250, 2] > 0.95
+    assert ok[250, 298] < 0.05 and ok[102, 150] < 0.05 and ok[397, 150] < 0.05
+    d = np.abs(np.diff(ok[250, 200:300]))
+    assert d.max() < 0.15                                    # no step: a slope

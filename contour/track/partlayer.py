@@ -84,6 +84,7 @@ def region_of(c, wf: float, w: int, h: int) -> Optional[Tuple[int, int, int]]:
 
 GAP = 12                # frames: a face without landmarks for no longer than this, between frames that have them, is looked at where they put it
 SIZE_OFF = 1.5          # a face this many times larger or smaller than the frames round it (landmarks gone wrong on a frame) is placed by those frames
+EDGE_FADE = 0.08        # x the crop's side: the parts count less and less towards the crop's edge (spread: "inside")
 
 
 def face_boxes(st, p: int, k) -> Tuple[np.ndarray, np.ndarray]:
@@ -470,6 +471,20 @@ def spread(box, m: np.ndarray, shape, names=PHRASES) -> Dict[str, np.ndarray]:
             c = cv2.resize(m[PHRASES.index(n)], (s, s), interpolation=cv2.INTER_LINEAR)
             a[ya:yb, xa:xb] = c[ya - y0:yb - y0, xa - x0:xb - x0].astype(np.float32) * (1.0 / 255.0)
         out[n] = a
+    # (12/03, 001 f210, 002 f15: skin that runs on past the crop, a bare chest, a haze the finder takes for skin, ended on the crop's straight
+    # edge: a mask's line) "inside": 1 well inside the crop, falling to 0 over EDGE_FADE of its side at its edges; not at a side that is the
+    # picture's own edge
+    ins = np.zeros((h, w), np.float32)
+    if xb > xa and yb > ya:
+        fw = max(2.0, EDGE_FADE * s)
+        big = np.float32(1e6)
+        xs = np.arange(xa, xb, dtype=np.float32)
+        ys = np.arange(ya, yb, dtype=np.float32)
+        dx = np.minimum(xs - x0 + 0.5 if x0 > 0 else big, x0 + s - xs - 0.5 if x0 + s < w else big)
+        dy = np.minimum(ys - y0 + 0.5 if y0 > 0 else big, y0 + s - ys - 0.5 if y0 + s < h else big)
+        u = np.clip(np.minimum(dy[:, None], dx[None, :]) / fw, 0.0, 1.0)
+        ins[ya:yb, xa:xb] = u * u * (3.0 - 2.0 * u)
+    out["inside"] = ins
     return out
 
 
