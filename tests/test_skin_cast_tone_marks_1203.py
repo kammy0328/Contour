@@ -146,6 +146,67 @@ def _hue(Cb, Cr, w):
     return float(np.degrees(np.arctan2(float(Cr[w].mean()), -float(Cb[w].mean()))))
 
 
+def test_tone_mark_on_the_lip_evens_a_pale_patch_there(consts):
+    """A TONE_MARKS mark with "on": "lip": a pale patch on the lip is taken to the lip round it; without it the same mark does nothing there (the
+    lips are no skin of the masks); the skin beside the lips stays."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    lips = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(lips, [np.round(L[48:60]).astype(np.int32)], 1)
+    opening = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(opening, [np.round(L[60:68]).astype(np.int32)], 1)
+    lipm = (lips > 0) & (opening == 0)
+    assert int(lipm.sum()) > 300, "the scene: the lips have an area"
+    for k in ("skin", "skinx"):
+        rf.jobs[0].masks[k][lips > 0] = 0.0                                # the masks hold no lips
+    rgb = rgb.copy()
+    rgb[lipm] = rgb[lipm] * np.array([1.0, 0.72, 0.78], np.float32)        # the lips: redder than the skin
+    c = 0.5 * (L[51] + L[62])                                              # the upper lip's middle
+    patch = np.clip((0.022 * WF - np.hypot((xx - c[0]) * 0.6, yy - c[1])) / 2.0 + 0.5, 0, 1) * lipm
+    rgb = np.clip(rgb * (1.0 + 0.22 * patch[..., None]), 0, 1).astype(np.float32)   # the patch: paler
+    core = patch > 0.9
+    ring = lipm & (patch < 0.05) & (np.hypot(xx - c[0], yy - c[1]) < 0.09 * WF)
+    assert int(core.sum()) > 20 and int(ring.sum()) > 40
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    gap0 = float(Y[core].mean() - Y[ring].mean())
+    assert gap0 > 0.05, "the scene: the patch is paler than the lip round it"
+    P = L[[48, 54, 51]].astype(np.float64)
+    A = np.array([[P[0][0], P[1][0], P[2][0]], [P[0][1], P[1][1], P[2][1]], [1.0, 1.0, 1.0]])
+    bary = np.linalg.solve(A, np.array([c[0], c[1], 1.0]))
+    mark = dict(id="lip", kind="tone", tri=[48, 54, 51], bary=[float(v) for v in bary], t0=0, t1=-1, rx=0.06, ry=0.03, ang=0.0, y=1.0, c=1.0, lean=-1)
+    RE.use_consts({"TONE_MARKS": {"0": [mark]}})
+    y0, cb0, cr0 = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert np.array_equal(y0[core], Y[core]), "a mark not laid on the lips leaves the lips (no mask of the skin holds them)"
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, on="lip")]}})
+    y1, cb1, cr1 = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    gap1 = float(y1[core].mean() - y1[ring].mean())
+    assert gap1 < 0.6 * gap0, "on the lips the patch is taken towards the lip round it (%.3f -> %.3f)" % (gap0, gap1)
+    off = cv2.dilate(lips, np.ones((7, 7), np.uint8)) == 0                 # (the lips' own soft edge: a pixel or two)
+    assert np.array_equal(y1[off], Y[off]) and np.array_equal(cb1[off], Cb[off]), "nothing off the lips"
+    near = (lips == 0) & ~off
+    assert float(np.abs(y1[near] - Y[near]).max()) < 0.25 * gap0, "and next to nothing on their very edge"
+    # "upper_lip": the same on the upper lip, and the lower lip is no part of it
+    RE.use_consts({"TONE_MARKS": {"0": [dict(mark, on="upper_lip")]}})
+    y2, cb2, cr2 = RE.process_ycc(Y.copy(), Cb.copy(), Cr.copy(), rf, 1.0)
+    assert float(y2[core].mean() - y2[ring].mean()) < 0.6 * gap0
+    low = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(low, [np.round(np.vstack([L[48][None], 0.5 * (L[61] + L[67])[None], 0.5 * (L[62] + L[66])[None], 0.5 * (L[63] + L[65])[None], L[54:60]])).astype(np.int32)], 1)
+    low = cv2.erode(low, np.ones((7, 7), np.uint8)) > 0
+    assert int(low.sum()) > 50 and np.array_equal(y2[low], Y[low]), "the lower lip is left by a mark on the upper"
+    # the lips by what they look like: a dark opening inside the outer lips is no lip (the inner landmarks sit off the real edge)
+    wf_ = float(np.hypot(*(L[16] - L[0])))
+    Yd = Y.copy()
+    hole_ = cv2.dilate(opening, np.ones((9, 9), np.uint8)) > 0             # the real opening: wider than the inner landmarks say
+    Yd[hole_] = 0.02
+    zl = RE._lips_only(L, (H, W), wf_, Yd, Cb, Cr, "lip")
+    zg = RE._lips_only(L, (H, W), wf_, None, None, None, "lip")
+    edge_ = hole_ & (opening == 0) & (cv2.erode(lips, np.ones((5, 5), np.uint8)) > 0)
+    assert int(edge_.sum()) > 20
+    assert float(zl[edge_].mean()) < 0.2 < float(zg[edge_].mean()), "the dark margin is out with the planes given, in by the landmarks alone"
+
+
 def test_skin_hue_turns_a_red_nose_back_and_leaves_the_cheek(consts):
     """SKIN_HUE: the nose's skin, redder in hue than the face's, is turned back to within the tolerance; the brightness and the cheek stay. The
     nose is where the landmarks put it (their hull up to between the eyes) when the part layer holds none."""
@@ -275,3 +336,42 @@ def test_red_spots_take_a_scab_off_the_ridge_and_a_red_dot_off_the_wing(consts):
     RE.use_consts({"RED_SPOTS": {"3": {}}})
     y2, cb2, cr2 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
     assert np.array_equal(y2, Y2) and np.array_equal(cr2, Cr2), "another person's setting moves nothing here"
+
+
+def test_red_spots_outline_takes_a_red_dot_on_the_face_s_edge_against_a_brim(consts):
+    """RED_SPOTS `outline`: a red dot on the nose's ridge where the face ends against a cap's dark brim (above) and the sky (below): the masks
+    of the skin fade out before the outline and the brim's dark takes a nostril's margin, so by default the dot stays; with `outline` it loses
+    its red, and the brim and the sky stay as they are."""
+    RE = consts
+    rgb, rf, lm, skin = _scene(RE, grey_chin=False)
+    L = lm[:, :2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    Y, Cb, Cr = RE.rgb_to_ycc(rgb)
+    xo = float(L[30, 0] + 0.02 * WF)                                         # the outline: a line down the ridge's side
+    out_ = np.clip((xx - xo) / 1.5 + 0.5, 0, 1)                              # 1 off the face (a soft, 1.5 px edge)
+    brim = yy < float(L[29, 1] + 0.02 * WF)
+    bg_y = np.where(brim, 0.12, 0.9).astype(np.float32)                      # the brim's dark above, the sky below: both colourless
+    dot = np.array([xo - 0.014 * WF, float(L[28, 1] + 0.3 * (L[29, 1] - L[28, 1]))], np.float32)      # on the skin, right at the outline, under the brim
+    md = np.clip((0.012 * WF - np.hypot(xx - dot[0], yy - dot[1])) / 1.5 + 0.5, 0, 1)
+    a = np.radians(14.0) * md
+    Cb2 = Cb * np.cos(a) + Cr * np.sin(a)
+    Cr2 = (Cr * np.cos(a) - Cb * np.sin(a)) * (1.0 + 0.25 * md)
+    Y2 = Y * (1.0 - 0.08 * md)
+    Y2 = (Y2 * (1.0 - out_) + bg_y * out_).astype(np.float32)
+    Cb2 = (Cb2 * (1.0 - out_)).astype(np.float32)
+    Cr2 = (Cr2 * (1.0 - out_)).astype(np.float32)
+    fade = np.clip((xo - 0.03 * WF - xx) / (0.03 * WF), 0, 1)                # the masks: out within 0.03 face widths of the outline
+    for k in ("skin", "skinx"):
+        rf.jobs[0].masks[k] = (rf.jobs[0].masks[k] * fade).astype(np.float32)
+    cd = md > 0.9
+    ringd = (np.hypot(xx - dot[0], yy - dot[1]) < 0.035 * WF) & (md < 0.05) & (xx < xo - 3) & (yy > dot[1] - 0.02 * WF)
+    assert int(cd.sum()) > 8 and int(ringd.sum()) > 30
+    assert _hue(Cb2, Cr2, cd) > _hue(Cb2, Cr2, ringd) + 10.0, "the scene: the dot is red"
+    RE.use_consts({"RED_SPOTS": {"0": {}}})
+    y0, cb0, cr0 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb0, cr0, cd) > _hue(cb0, cr0, ringd) + 8.0, "by default the dot on the outline stays"
+    RE.use_consts({"RED_SPOTS": {"0": {"outline": True}}})
+    y1, cb1, cr1 = RE.process_ycc(Y2.copy(), Cb2.copy(), Cr2.copy(), rf, 1.0)
+    assert _hue(cb1, cr1, cd) < _hue(cb1, cr1, ringd) + 5.0, "with `outline` it is near the colour of the skin round it"
+    off = xx > xo + 4
+    assert np.array_equal(y1[off], Y2[off]) and np.array_equal(cb1[off], Cb2[off]) and np.array_equal(cr1[off], Cr2[off]), "the brim and the sky stay"
