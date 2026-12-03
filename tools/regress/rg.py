@@ -5,6 +5,8 @@ Runs on the PC (C:\DIAP_Test\regress, DIAP's own python, the GPU). The cases are
 
     python rg.py snap                      freeze the cases' inputs: the project file (the cases' cuts only), the cuts' analysis and proxies
                                            into snap\<project key>\ (once; a case whose input is there already is left alone)
+                                           and, for a project with "parts" (the folder of its cuts' part layers, track.partlayer), the cuts' layers
+                                           into snap\<project key>\parts\ (a run reads them from there: DIAP_PARTS_DIR)
     python rg.py run CODE RUN [CASES]      render every case (or those named, a,b,c) with the code CODE (code\CODE.zip: tools/regress/pack.py) into runs\RUN\
     python rg.py one CASE CODE RUN         one case (run starts one process a case: the engine reads a project's constants when it is imported)
     python rg.py compare RUN [BASE]        RUN against the approved results (BASE, default baseline): verdicts, sheets, runs\RUN\report.html / .json
@@ -127,6 +129,11 @@ def _fsig(p: str) -> dict:
         return {"path": p, "missing": True}
 
 
+def _parts_name(cut_name: str) -> str:
+    """A cut's folder under a part layer root (track.partlayer.dir_for with DIAP_PARTS_DIR)."""
+    return "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in str(cut_name or "cut"))
+
+
 def snap(cases: dict):
     """The projects' files as they are now, the cases' cuts only. A source that is gone where the project says is looked for under
     the project's 'relink' folders by its file name (IWALY: the batch's local copies are deleted after delivery, the originals are in toBT)."""
@@ -178,7 +185,16 @@ def snap(cases: dict):
                         say("relink", cd["name"], srcf, "->", cand)
                         cd["source"] = cd["info"]["path"] = srcf = cand
                         break
-            old["cuts"][cd["name"]] = {"id": cid, "source": _fsig(srcf), "proxy_files": n_px,
+            n_parts = 0
+            if pdef.get("parts"):          # (12/03, MG SUNRISE) the cut's part layer (PART_MASKS): kept outside the project folder by the job
+                ps, pd = Path(pdef["parts"]) / _parts_name(cd["name"]), SNAP / key / "parts" / _parts_name(cd["name"])
+                if not ps.is_dir():
+                    raise FileNotFoundError("part layer of %s: %s" % (cd["name"], ps))
+                if pd.exists():
+                    shutil.rmtree(pd)
+                shutil.copytree(ps, pd)
+                n_parts = sum(1 for f in pd.iterdir() if f.suffix == ".npz")
+            old["cuts"][cd["name"]] = {"id": cid, "source": _fsig(srcf), "proxy_files": n_px, "parts_files": n_parts,
                                        "mb": round(sum(f.stat().st_size for f in dd.rglob("*") if f.is_file()) / 2 ** 20, 1)}
             say("snap", key, cd["name"], old["cuts"][cd["name"]])
         d2 = dict(d)
@@ -278,6 +294,7 @@ def one(case_id: str, tag: str, run: str):
                     source=cut.info.path, offset=int(cut.info.offset or 0), a=a, b=b, fps=[cut.info.fps_num, cut.info.fps_den],
                     width=int(cut.info.width), height=int(cut.info.height), boxes=boxes, spots=case.get("spots", []),
                     source_sig=snapj["cuts"][cut.name]["source"], vals=case.get("vals") or {}, view=s.view_settings(cut).to_dict(),
+                    parts_dir=os.environ.get("DIAP_PARTS_DIR", ""),
                     project_consts=prj.engine_consts(cut) if hasattr(prj, "engine_consts") else {})
         s.open_cut(None)
     except Exception:
@@ -295,8 +312,10 @@ def run_all(tag: str, run: str, only=None):
     for case in cases["cases"]:
         if only and case["id"] not in only:
             continue
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CONTOUR_PREP_CACHE", "CONTOUR_ENGINE_CONST", "BR_", "IWALY_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CONTOUR_PREP_CACHE", "CONTOUR_ENGINE_CONST", "BR_", "IWALY_", "DIAP_PARTS_DIR"))}
         env["CONTOUR_ENGINE_CONST"] = json.dumps(consts_of(cases, case))
+        if (SNAP / case["project"] / "parts").is_dir():          # the frozen part layers of the project's cuts
+            env["DIAP_PARTS_DIR"] = str(SNAP / case["project"] / "parts")
         say("case", case["id"], case["project"], case["cut"], case["frames"])
         subprocess.run([sys.executable, os.path.abspath(__file__), "one", case["id"], tag, run], env=env, check=False)
     tree = (code / "TREE").read_text().strip() if (code / "TREE").exists() else tag

@@ -38,3 +38,5 @@ PC 폴더: `C:\DIAP_Test\regress` (`snap` 고정 입력, `code` 코드 zip, `run
 ## 케이스 추가
 
 오류를 고칠 때마다 그 프레임을 `cases.json`에 넣습니다 (같은 커밋에서). 프로젝트 상수(`CONTOUR_ENGINE_CONST`)나 메모리에서만 넣은 렌더 값이 있었다면 `consts`, `vals`에 그대로 적습니다. 그다음 `rg.py snap`으로 입력을 고정합니다.
+
+부위 레이어(`PART_MASKS`, `track.partlayer`)를 프로젝트 폴더 밖에 둔 작업은 `projects`의 그 프로젝트에 `"parts": "<레이어 폴더>"`를 적습니다. `snap`이 컷별 레이어를 `snap\<프로젝트>\parts\`로 고정하고, 실행은 거기서 읽습니다 (`DIAP_PARTS_DIR`). 프로젝트에 저장된 상수(프로젝트, 컷)는 스냅샷의 프로젝트 파일에 그대로 들어 있으므로 `consts`에 다시 적지 않습니다.

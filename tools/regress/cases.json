@@ -264,6 +264,11 @@
   "beep_prep": {
    "path": "Y:\\2611_LNGSHOT_BEEP_BEEP\\DIAP_PREP\\LNGSHOT_BEEP_BEEP_PREP.dpprj",
    "job": "2611 LNGSHOT BEEP BEEP (11/26 검수, 로그 편집본)"
+  },
+  "sunrise": {
+   "path": "Y:\\2611_MG_SUNRISE\\DIAP_BT\\MG_SUNRISE_BT.dpprj",
+   "job": "2611 MG SUNRISE (12/03 BTv2 2차 피드백, PART_MASKS)",
+   "parts": "C:\\DIAP_Test\\sunrise\\parts"
   }
  },
  "cases": [
@@ -962,6 +967,489 @@
    ],
    "vals": {},
    "spots": []
+  },
+  {
+   "id": "sunrise_c007_neck_cloth",
+   "project": "sunrise",
+   "cut": "007_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    36,
+    46
+   ],
+   "issue": "목·옷, 머리카락에 보정이 번짐 (12/03 s01, s02)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     38,
+     1922,
+     1025,
+     298
+    ],
+    [
+     44,
+     1811,
+     585,
+     162
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c007_neck_b",
+   "project": "sunrise",
+   "cut": "007_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    287,
+    293
+   ],
+   "issue": "목·옷에 보정이 번짐 (s03)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     289,
+     1385,
+     1260,
+     267
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c008_lip",
+   "project": "sunrise",
+   "cut": "008_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    87,
+    93
+   ],
+   "issue": "입에 보정 (s05)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     89,
+     1467,
+     907,
+     134
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c008_hand",
+   "project": "sunrise",
+   "cut": "008_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    310,
+    316
+   ],
+   "issue": "손에 보정 (s08)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     312,
+     1965,
+     1031,
+     207
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c008_rim",
+   "project": "sunrise",
+   "cut": "008_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    334,
+    340
+   ],
+   "issue": "얼굴 외곽 밝아짐, 코, 목 과함 (s07, s09)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     336,
+     2369,
+     758,
+     110
+    ],
+    [
+     338,
+     2328,
+     730,
+     123
+    ],
+    [
+     338,
+     2136,
+     945,
+     374
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c008_mole",
+   "project": "sunrise",
+   "cut": "008_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    427,
+    433
+   ],
+   "issue": "점 보임 (s10, FRAME_SPOTS)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     429,
+     1695,
+     790,
+     87
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c009_rim",
+   "project": "sunrise",
+   "cut": "009_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    14,
+    25
+   ],
+   "issue": "머리카락에 보정 (s11), 역광 띠 사이 목이 +17 밝아짐 (f18~24, line_level)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     14,
+     1145,
+     809,
+     160
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c009_dog",
+   "project": "sunrise",
+   "cut": "009_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    57,
+    63
+   ],
+   "issue": "강아지 코에 보정, 턱 윤곽 사라짐 (s13)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     59,
+     2931,
+     812,
+     267
+    ],
+    [
+     59,
+     2900,
+     1109,
+     293
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c009_gap",
+   "project": "sunrise",
+   "cut": "009_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    76,
+    88
+   ],
+   "issue": "강아지에 가린 구간 보정 빠짐, 강아지 주둥이 보정 (s14, PART_FREE, 사이 프레임 메움)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     76,
+     3466,
+     1252,
+     125
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c009_missing",
+   "project": "sunrise",
+   "cut": "009_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    93,
+    99
+   ],
+   "issue": "보정 누락, 여드름 (s15)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     95,
+     2697,
+     1124,
+     581
+    ],
+    [
+     95,
+     2942,
+     1154,
+     110
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c011_neck",
+   "project": "sunrise",
+   "cut": "011_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    28,
+    34
+   ],
+   "issue": "보정 누락, 목주름 (s16)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     30,
+     1212,
+     878,
+     220
+    ],
+    [
+     30,
+     1462,
+     1324,
+     384
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c011_background",
+   "project": "sunrise",
+   "cut": "011_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    64,
+    72
+   ],
+   "issue": "옷깃 뒤 초점 나간 밝은 물체가 피부로 잡혀 +7~8 밝아짐 (PART_NOT)",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c011_nape",
+   "project": "sunrise",
+   "cut": "011_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    76,
+    82
+   ],
+   "issue": "보정 누락, 여드름 (s17)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     78,
+     2400,
+     994,
+     367
+    ],
+    [
+     78,
+     2301,
+     955,
+     74
+    ],
+    [
+     78,
+     2359,
+     1032,
+     89
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c014_line",
+   "project": "sunrise",
+   "cut": "014_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    3,
+    10
+   ],
+   "issue": "마스크 라인, 밝아짐 (s19), 옷깃 그림자 선 (f3)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     8,
+     1801,
+     1039,
+     406
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c017_nose",
+   "project": "sunrise",
+   "cut": "017_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    143,
+    149
+   ],
+   "issue": "코끝, 코 아래 그림자 밝아짐, 점 재출현 (s22)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     145,
+     1747,
+     606,
+     68
+    ],
+    [
+     145,
+     1840,
+     658,
+     152
+    ],
+    [
+     145,
+     1942,
+     701,
+     89
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c017_jaw",
+   "project": "sunrise",
+   "cut": "017_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    186,
+    195
+   ],
+   "issue": "여드름 옆 턱 그림자 선 밝아짐, 마스크 경계 (s25, s26, FRAME_SPOTS_BLOB_MAX)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     188,
+     2194,
+     849,
+     100
+    ],
+    [
+     193,
+     2228,
+     839,
+     100
+    ],
+    [
+     193,
+     2264,
+     907,
+     100
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c017_pimple",
+   "project": "sunrise",
+   "cut": "017_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    227,
+    233
+   ],
+   "issue": "여드름 재출현, 보정 풀림 (s27)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     229,
+     2037,
+     823,
+     100
+    ],
+    [
+     229,
+     2050,
+     967,
+     100
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c017_chin",
+   "project": "sunrise",
+   "cut": "017_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    260,
+    266
+   ],
+   "issue": "턱선 밝아짐, 여드름, 옷·배경에 보정 (s28)",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     262,
+     2263,
+     789,
+     138
+    ],
+    [
+     262,
+     2225,
+     929,
+     220
+    ]
+   ],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c001_defocus",
+   "project": "sunrise",
+   "cut": "001_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    203,
+    211
+   ],
+   "issue": "초점 나간 얼굴의 윤곽 변화 (FOCUS_GATE: f205부터 보정 안 함)",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "sunrise_c004_underjaw",
+   "project": "sunrise",
+   "cut": "004_260824_MG_SUNRISE_MAIN_CLEAN_4K_PRORES44",
+   "frames": [
+    72,
+    78
+   ],
+   "issue": "턱 밑 그늘이 밝아짐 (under_face)",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d53~d62 (#59)"
   }
  ],
  "presets": {
