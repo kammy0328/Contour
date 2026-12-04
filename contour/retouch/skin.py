@@ -884,15 +884,104 @@ def _dark_guard(m: np.ndarray, rgb_u8: np.ndarray, lm: np.ndarray) -> np.ndarray
     return (m * (1.0 - zf * (1.0 - g))).astype(np.float32)
 
 
+MASK_ROI = 1.0     # (12/05) 1: the skin mask made on the region round the face (and the body regions) the same as over the whole picture; 0: the whole picture
+
+
+class _NeedFull(Exception):
+    """skin_mask on a region met what only the whole picture can tell (PARSE_FAR's skin running on past the face): made again on the whole."""
+
+
+def _skin_roi(job, rgb_proxy, sx, sy, person_alpha, model, parse, body_region, cover, prob0):
+    """skin_mask made on the region that holds every non-zero value of it (the face's outline with the forehead the parser may add, the side's
+    reach, the nose, the body regions; grown by the blurs) and what it reads round that (the dark guard's zone, the matte holes' reach), set into a
+    zero picture; None where that does not pay. (12/05, WANNA GO 074: a fifth of a render was this mask over the whole 2560 x 1440 picture.)
+    What depends on the whole picture is taken from it: the matte's holes (flood fill from the picture's corners), the parser's sure skin in all
+    (parse_trust_inside); PARSE_FAR's skin running on from the face makes it start again on the whole picture."""
+    h, w = rgb_proxy.shape[:2]
+    if MASK_ROI <= 0.5 or job.face is None or h * w <= 250000:
+        return None
+    lm = job.face.copy()
+    lm[:, 0] *= sx
+    lm[:, 1] *= sy
+    L = np.asarray(lm, np.float64)[:, :2]
+    if not np.isfinite(L).all():
+        return None
+    Wf = float(np.hypot(*(L[16] - L[0])))
+    if Wf <= 8:
+        return None
+    Wfs = max(Wf, 1.2 * float(np.hypot(*(L[8] - L[27]))))
+    P = [L]
+    for lift in (None, FOREHEAD_PARSED):
+        pg = face_polygon(lm, lift)
+        if pg is not None:
+            P.append(np.asarray(pg, np.float64))
+    P = np.vstack(P)
+    g = (max(SIDE_REACH[0] if SIDE_REACH is not None else 0.0, PARSE_REACH) + 0.08) * Wfs + 0.06 * Wf + 12
+    x0, x1 = P[:, 0].min() - g, P[:, 0].max() + g
+    y0, y1 = P[:, 1].min() - g, P[:, 1].max() + g
+    if body_region is not None:
+        nz = np.asarray(body_region) != 0
+        if nz.shape != (h, w):
+            return None
+        ry, rx = np.flatnonzero(nz.any(1)), np.flatnonzero(nz.any(0))
+        if len(ry):
+            gb = 0.04 * Wf + 8
+            x0, x1 = min(x0, rx[0] - gb), max(x1, rx[-1] + 1 + gb)
+            y0, y1 = min(y0, ry[0] - gb), max(y1, ry[-1] + 1 + gb)
+    x0, x1 = int(max(0, np.floor(x0))), int(min(w, np.ceil(x1)))
+    y0, y1 = int(max(0, np.floor(y0))), int(min(h, np.ceil(y1)))
+    # what is read round that: the dark guard's zone (DARK_ZONE face widths round the jaw's middle, blurred by 0.15 of the face width), the
+    # matte holes' reach (MATTE_HOLES of the face's height round the landmarks), the blurs
+    c = L[:17].mean(0)
+    zr = (DARK_ZONE if DARK_GUARD is not None else 0.0) * Wf + 0.65 * Wf
+    hr = (MATTE_HOLES if MATTE_HOLES is not None else 0.0) * Wfs + 0.1 * Wfs
+    X0 = int(max(0, np.floor(min(x0, c[0] - zr, L[:, 0].min() - hr) - 0.3 * Wf - 16)))
+    X1 = int(min(w, np.ceil(max(x1, c[0] + zr, L[:, 0].max() + hr) + 0.3 * Wf + 16)))
+    Y0 = int(max(0, np.floor(min(y0, c[1] - zr, L[:, 1].min() - hr) - 0.3 * Wf - 16)))
+    Y1 = int(min(h, np.ceil(max(y1, c[1] + zr, L[:, 1].max() + hr) + 0.3 * Wf + 16)))
+    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= 0.6 * h * w:
+        return None
+    if prob0 is None:
+        prob0 = face_skin_probability(rgb_proxy, model, lm if job.face_w > 0.3 else None, parse if job.face_w > 0.3 else None)
+    cut = lambda a: None if a is None or np.ndim(a) < 2 else np.asarray(a)[Y0:Y1, X0:X1]
+    pc = None
+    if parse is not None:
+        pc = {k: (v[Y0:Y1, X0:X1] if isinstance(v, np.ndarray) and v.shape[:2] == (h, w) else v) for k, v in parse.items()}
+    lmc = np.asarray(lm, np.float64).copy()
+    lmc[:, 0] -= X0
+    lmc[:, 1] -= Y0
+    ctx = dict(lm=lmc.astype(np.asarray(lm).dtype), off=(X0, Y0), full=(h, w), lm_full=lm,
+               alpha_full=person_alpha, parse_skin_full=None if parse is None else parse.get("skin"))
+    pa = person_alpha if person_alpha is None or np.ndim(person_alpha) < 2 else cut(person_alpha)
+    try:
+        loc = skin_mask(job, cut(rgb_proxy), sx, sy, pa, model, pc, cut(body_region), cut(cover), cut(prob0), _ctx=ctx)
+    except _NeedFull:
+        return None
+    out = np.zeros((h, w), np.float32)
+    out[y0:y1, x0:x1] = loc[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0]
+    return out
+
+
 def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_alpha: Optional[np.ndarray],
               model, parse: Optional[dict] = None, body_region: Optional[np.ndarray] = None,
-              cover: Optional[np.ndarray] = None, prob0: Optional[np.ndarray] = None) -> np.ndarray:
+              cover: Optional[np.ndarray] = None, prob0: Optional[np.ndarray] = None, _ctx: Optional[dict] = None) -> np.ndarray:
     """float32 0..1 at proxy resolution. prob0: the face's skin probability the caller already has for this very
     face, model and parse (the engine's frame state): not computed a second time. body_region: the chosen body regions (neck, shoulders, arms, hands,
-    legs) of this person, 0..1, added to the face. cover: an arm, leg or hand in front of the face (taken out)."""
+    legs) of this person, 0..1, added to the face. cover: an arm, leg or hand in front of the face (taken out).
+    _ctx: (made on a region, by _skin_roi) the region's landmarks and what of the whole picture it needs."""
+    if _ctx is None:
+        try:
+            o_ = _skin_roi(job, rgb_proxy, sx, sy, person_alpha, model, parse, body_region, cover, prob0)
+            if o_ is not None:
+                return o_
+        except Exception:
+            import traceback
+            traceback.print_exc()
     h, w = rgb_proxy.shape[:2]
     lm = None
-    if job.face is not None:
+    if _ctx is not None:
+        lm = _ctx["lm"].copy()
+    elif job.face is not None:
         lm = job.face.copy()
         lm[:, 0] *= sx
         lm[:, 1] *= sy
@@ -943,10 +1032,14 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                                 inn_ = float((sure_ & (wide > 0)).sum())
                                 out_ = float((sure_ & (wide == 0)).sum())
                                 if inn_ > 0 and out_ > PARSE_FAR * inn_:
+                                    if _ctx is not None:
+                                        raise _NeedFull()
                                     nl_, lab_ = cv2.connectedComponents(sure_, connectivity=8)
                                     hit_ = np.unique(lab_[(wide > 0) & (sure_ > 0)])
                                     far_ = np.isin(lab_, hit_[hit_ > 0]).astype(np.float32)
                                     region = np.maximum(region, cv2.GaussianBlur(far_ * np.clip(ps3_ / 0.6, 0, 1), (k, k), 0) * job.face_w)
+                            except _NeedFull:
+                                raise
                             except Exception:
                                 pass
             if SIDE_REACH is not None and job.face_w > 0.3:
@@ -1040,12 +1133,20 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
             try:
                 Wh_ = max(float(np.hypot(*(lm[16, :2] - lm[0, :2]))), 1.2 * float(np.hypot(*(lm[8, :2] - lm[27, :2]))))
                 b_ = (np.asarray(a_, np.float32) > 0.5).astype(np.uint8)
-                ff_ = b_.copy()
-                msk_ = np.zeros((h + 2, w + 2), np.uint8)
-                for sx_, sy_ in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+                if _ctx is not None:
+                    # (on a region: the flood fill goes from the whole picture's corners, over the whole matte with the region's own laid in)
+                    Hf_, Wf2_ = _ctx["full"]
+                    ox_, oy_ = _ctx["off"]
+                    bf_ = (np.asarray(_ctx["alpha_full"], np.float32) > 0.5).astype(np.uint8)
+                    bf_[oy_:oy_ + h, ox_:ox_ + w] = b_
+                else:
+                    Hf_, Wf2_, ox_, oy_, bf_ = h, w, 0, 0, b_
+                ff_ = bf_.copy()
+                msk_ = np.zeros((Hf_ + 2, Wf2_ + 2), np.uint8)
+                for sx_, sy_ in ((0, 0), (Wf2_ - 1, 0), (0, Hf_ - 1), (Wf2_ - 1, Hf_ - 1)):
                     if ff_[sy_, sx_] == 0:
                         cv2.floodFill(ff_, msk_, (sx_, sy_), 2)
-                holes_ = (ff_ == 0).astype(np.uint8)                 # neither the matte nor reached from outside: enclosed by the matte
+                holes_ = (ff_[oy_:oy_ + h, ox_:ox_ + w] == 0).astype(np.uint8)   # neither the matte nor reached from outside: enclosed by the matte
                 hz_ = np.zeros((h, w), np.uint8)
                 cv2.fillConvexPoly(hz_, cv2.convexHull(np.round(lm[:, :2]).astype(np.int32)), 255)
                 kz_ = max(3, int(2 * MATTE_HOLES * Wh_) | 1)
@@ -1093,7 +1194,10 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                 fzf_ = cv2.GaussianBlur(fz_.astype(np.float32) / 255.0, (0, 0), max(1.0, 0.02 * Wp_))
                 tp_ = float(parse["trust"])
                 if PARSE_FILL_INSIDE is not None and tp_ < 1.0 and cover is not None and float(np.asarray(cover, np.float32)[fz_ > 0].mean()) >= PARSE_FILL_COVER:
-                    tp_ = max(tp_, parse_trust_inside(parse["skin"], lm, (h, w)))      # (PARSE_FILL_INSIDE) sure skin that lies inside the face
+                    if _ctx is not None:
+                        tp_ = max(tp_, parse_trust_inside(_ctx["parse_skin_full"], _ctx["lm_full"], _ctx["full"]))
+                    else:
+                        tp_ = max(tp_, parse_trust_inside(parse["skin"], lm, (h, w)))      # (PARSE_FILL_INSIDE) sure skin that lies inside the face
                 ps_ = np.clip((parse["skin"].astype(np.float32) - PARSE_FILL[0]) / max(1e-6, PARSE_FILL[1] - PARSE_FILL[0]), 0, 1) * tp_
                 fill_ = region * fzf_ * ps_
                 if cover is not None:
