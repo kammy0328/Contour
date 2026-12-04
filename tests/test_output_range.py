@@ -49,7 +49,9 @@ def test_plain_render_keeps_the_source_s_primaries_and_transfer_tags(tmp_path, t
     W, H = 64, 48
     src = tmp_path / "src.mov"
     subprocess.run([M.ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={W}x{H}:rate=24", "-frames:v", "3",
-                    "-vf", "gblur=sigma=4,scale=out_range=tv:out_color_matrix=bt709", "-pix_fmt", "yuv444p10le", "-color_range", "tv",
+                    # (setparams: ffmpeg 8 and 9 write the file's tags from the frames' own, the output side's options alone give none)
+                    "-vf", "gblur=sigma=4,scale=out_range=tv:out_color_matrix=bt709,setparams=range=tv:colorspace=bt709:color_primaries=bt709"
+                    + (":color_trc=" + trc if trc else ""), "-pix_fmt", "yuv444p10le", "-color_range", "tv",
                     "-colorspace", "bt709", "-color_primaries", "bt709"] + (["-color_trc", trc] if trc else []) +
                    ["-c:v", "prores_ks", "-profile:v", "4", "-movflags", "+write_colr", str(src)], check=True)
     info = M.probe(str(src))
