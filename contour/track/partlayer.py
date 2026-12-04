@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import threading
+import os
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -132,10 +133,118 @@ class PartFinder:
         self.phr = [(ph, d[ph + "__text"].astype(np.float32), d[ph + "__text_pad"].astype(bool)) for ph in PHRASES]
         self.stats = dict(crops=0, encode_s=0.0, find_s=0.0)
 
+    BOUND = True        # (12/04) the encoder's outputs kept on the GPU for the phrases' finder runs (onnxruntime I/O binding), CUDA only
+
+    def _bound_ok(self) -> bool:
+        if not self.BOUND or getattr(self, "_bound_off", False) or os.environ.get("DIAP_PARTS_BOUND", "1") == "0":
+            return False
+        try:
+            e, f = getattr(self.seg.enc, "_s", None), getattr(self.finder.sess, "_s", None)
+            return e is not None and f is not None and getattr(self.seg.enc, "_ran", False) and getattr(self.finder.sess, "_ran", False) \
+                and e.get_providers()[0] == "CUDAExecutionProvider" and f.get_providers()[0] == "CUDAExecutionProvider" \
+                and not getattr(self.seg.enc, "_rtx", False) and not getattr(self.finder.sess, "_rtx", False)
+        except Exception:
+            return False
+
+    def _parts_bound(self, rgb: np.ndarray, box: Tuple[int, int, int]) -> np.ndarray:
+        return self._find_bound(self._encode_bound(rgb, box))
+
+    def parts_many(self, rgb: np.ndarray, boxes: list) -> list:
+        """parts() of several crops of one picture: the next crop encoded while this one's phrases are found (the encoder and the finder are
+        two sessions; j3026c: 1.27 -> 1.09 s a crop, the same numbers). One crop, or without the GPU way: parts() one by one."""
+        if len(boxes) < 2 or not self._bound_ok():
+            return [self.parts(rgb, b) for b in boxes]
+        from concurrent.futures import ThreadPoolExecutor
+        t0 = time.time()
+        try:
+            with ThreadPoolExecutor(1, thread_name_prefix="parts-enc") as ex:
+                nxt = ex.submit(self._encode_bound, rgb, boxes[0])
+                out = []
+                for k in range(len(boxes)):
+                    ov = nxt.result()
+                    if k + 1 < len(boxes):
+                        nxt = ex.submit(self._encode_bound, rgb, boxes[k + 1])
+                    out.append(self._find_bound(ov))
+                    del ov
+        except Exception as e:
+            self._bound_off = True
+            import sys
+            sys.stderr.write("PARTS BOUND off: %s\n" % str(e)[:300])
+            return [self.parts(rgb, b) for b in boxes]
+        self.stats["crops"] += len(boxes)
+        self.stats["find_s"] += time.time() - t0
+        return out
+
+    def _encode_bound(self, rgb: np.ndarray, box: Tuple[int, int, int]) -> dict:
+        """parts() with the encoder's three maps (about 120 MB) left on the GPU between the 10 phrases instead of sent back each time;
+        the same numbers (j3026d: 0 of 0..255 apart on 074's crops)."""
+        x0, y0, s = box
+        seg = self.seg
+        img = rgb[int(y0):int(np.ceil(y0 + s)), int(x0):int(np.ceil(x0 + s))]
+        interp = cv2.INTER_AREA if max(img.shape[:2]) > seg.SIZE else cv2.INTER_LINEAR
+        x = cv2.resize(img, (seg.SIZE, seg.SIZE), interpolation=interp).astype(np.float32) / 255.0 * 2.0 - 1.0
+        x = x.transpose(2, 0, 1)[None]
+        x = np.ascontiguousarray(x.astype(np.float16) if "float16" in seg.enc_in.type else x.astype(np.float32))
+        es = seg.enc._s
+        io = es.io_binding()
+        io.bind_cpu_input(seg.enc_in.name, x)
+        for n in seg.enc_out:
+            io.bind_output(n, "cuda")
+        lk = getattr(seg.enc, "_rtx_lock", None)
+        if lk is not None:
+            with lk:
+                es.run_with_iobinding(io)
+        else:
+            es.run_with_iobinding(io)
+        return dict(zip(seg.enc_out, io.get_outputs()))
+
+    def _find_bound(self, ov: dict) -> np.ndarray:
+        fs = self.finder.sess._s
+        outs = [o.name for o in fs.get_outputs()]
+        sig = lambda v: 1.0 / (1.0 + np.exp(-np.asarray(v, np.float32)))
+        out = np.zeros((len(self.phr), KEEP, KEEP), np.uint8)
+        base = self.finder.const
+        for i, (_, text, pad) in enumerate(self.phr):
+            io2 = fs.io_binding()
+            cst = dict(base, text=text, text_pad=pad)
+            for n in self.finder.names:
+                if n in ov:
+                    io2.bind_ortvalue_input(n, ov[n])
+                else:
+                    io2.bind_cpu_input(n, np.ascontiguousarray(cst[n]))
+            for n in outs:
+                io2.bind_output(n, "cpu")
+            fs.run_with_iobinding(io2)
+            r_ = dict(zip(outs, [v.numpy() for v in io2.get_outputs()]))
+            logits, presence, masks = r_[outs[0]], r_[outs[1]], r_[outs[3]]
+            sc = sig(logits[0]) * float(sig(presence.reshape(-1)[0]))
+            m = None
+            for k in np.argsort(-sc):
+                if sc[k] < SCORE:
+                    break
+                lg = masks[0, k].astype(np.float32)
+                m = lg if m is None else np.maximum(m, lg)
+            if m is not None:
+                if m.shape != (KEEP, KEEP):
+                    m = cv2.resize(m, (KEEP, KEEP), interpolation=cv2.INTER_LINEAR)
+                out[i] = np.round(255.0 / (1.0 + np.exp(-np.clip(m, -30, 30)))).astype(np.uint8)
+        return out
+
     def parts(self, rgb: np.ndarray, box: Tuple[int, int, int]) -> np.ndarray:
         """rgb uint8 (H, W, 3), box (x0, y0, side) -> uint8 (len(PHRASES), KEEP, KEEP): each part's share (0..255) over the box."""
         x0, y0, s = box
         t0 = time.time()
+        if self._bound_ok():
+            try:
+                out = self._parts_bound(rgb, box)
+                self.stats["crops"] += 1
+                self.stats["find_s"] += time.time() - t0
+                return out
+            except Exception as e:
+                # (once: the plain way for the rest of this finder's life)
+                self._bound_off = True
+                import sys
+                sys.stderr.write("PARTS BOUND off: %s\n" % str(e)[:300])
         enc = self.seg.encode(rgb, (x0, y0, x0 + s, y0 + s))
         t1 = time.time()
         out = np.zeros((len(self.phr), KEEP, KEEP), np.uint8)
@@ -174,6 +283,19 @@ def _find_faces(pf: "PartFinder", rgb: np.ndarray) -> list:
     finally:
         pf.finder.const = base
     return out
+
+
+def _replace(tmp: Path, fn: Path, tries: int = 40, wait: float = 0.25) -> None:
+    """tmp put in fn's place; on a shared drive (Y:) a file just written can be held a moment by the share or a scanner and the
+    replace refused (12/04, MG SUNRISE: a folder's rename refused once, fine a few seconds later): tried again for up to 10 s."""
+    for i in range(tries):
+        try:
+            tmp.replace(fn)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(wait)
 
 
 def _file(d: Path, t: int) -> Path:
@@ -256,7 +378,7 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
                     row = {n: z[n] for n in z.files if n not in ("f%d" % pid, "g%d" % pid, "b%d" % pid, "m%d" % pid)}
                 tmp = fn.with_suffix(".part.npz")
                 np.savez_compressed(str(tmp), **row)
-                tmp.replace(fn)
+                _replace(tmp, fn)
                 n_out += 1
             except Exception:
                 continue
@@ -308,8 +430,8 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
                     box = region_of(np.array([cx, cy], np.float32), float(sz), w, h)
                     if box is not None:
                         need.append((pid, box, np.array([cx, cy, sz], np.float32)))
-            for pid, box, fr_ in need:
-                m = pf.parts(rgb, box)
+            ms_ = pf.parts_many(rgb, [b_ for _, b_, _ in need]) if hasattr(pf, "parts_many") else [pf.parts(rgb, b_) for _, b_, _ in need]
+            for (pid, box, fr_), m in zip(need, ms_):
                 if fr_ is not None:
                     # a face found without landmarks counts when it has skin (the share of the part "face" that is the part "skin")
                     fa, sk = m[PHRASES.index("face")] > 127, m[PHRASES.index("skin")] > 127
@@ -324,7 +446,7 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
                     empty.append((int(t), int(pid)))
             tmp = fn.with_suffix(".part.npz")
             np.savez_compressed(str(tmp), **have)
-            tmp.replace(fn)
+            _replace(tmp, fn)
         if progress and (i % 8 == 0 or i == len(ts) - 1):
             progress((i + 1) / float(len(ts)), "얼굴 주변 영역 %d / %d" % (i + 1, len(ts)))
     n_fill = 0
@@ -433,7 +555,7 @@ def _fill_free(d: Path, px, pf: "PartFinder", tracks: dict, lack: dict, w: int, 
                 fn = _file(d, t)
                 tmp = fn.with_suffix(".part.npz")
                 np.savez_compressed(str(tmp), **new)
-                tmp.replace(fn)
+                _replace(tmp, fn)
                 cache[t] = new
     return n_fill
 

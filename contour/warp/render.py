@@ -206,6 +206,27 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
         import traceback
         traceback.print_exc()
         rep.warnings.append("몸 피부: 피부색 옷을 확인하지 못해 몸 파서의 구분만으로 보정했습니다 (" + str(e)[:140] + ")")
+    # (12/04, 1.30.0) a cut whose constants use the part layer (PART_MASKS) and has none (a new project, or one made by a job that kept it
+    # elsewhere): before, the render went on with the old masks and said nothing. Now the layer is made first, the work range's frames and
+    # the targets only, faces without landmarks too when PART_FREE is on; with SAM 3.1 missing, it is said
+    try:
+        if getattr(RE, "PART_MASKS", None) is not None and tracker is not None and getattr(tracker, "store", None) is not None \
+                and getattr(tracker.store, "has_face", False):
+            from ..track import partlayer as PLY
+            if not PLY.has(tracker):
+                if PLY.models_missing():
+                    rep.warnings.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
+                else:
+                    a_, b_ = cut.work_range
+                    tg_ = {int(p_.id) for p_ in cut.targets()} or None
+                    r_ = PLY.build(tracker, (lambda f, m: progress(0.0, m)) if progress else None, cancel, persons=tg_, frames=range(a_, b_),
+                                   free=getattr(RE, "PART_FREE", None) is not None)
+                    if r_ is None and not (cancel and cancel()):
+                        rep.warnings.append("부위 레이어를 만들지 못했습니다. 부위 레이어 없이 렌더했습니다")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        rep.warnings.append("부위 레이어: 만들지 못해 레이어 없이 렌더했습니다 (" + str(e)[:140] + ")")
     info = cut.info
     a, b = cut.work_range
     n = b - a
