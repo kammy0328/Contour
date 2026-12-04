@@ -53,5 +53,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "main da65571 (#59) + MG SUNRISE 20케이스 추가: 기존 37 동일, MG SUNRISE 20건 첫 기준 (납품한 BTv2와 픽셀 동일), 사용자 승인 (12/03)"
+ },
+ {
+  "tree": "49d2df32f099",
+  "code": "9e0fa9d08ba7",
+  "run": "R9_spotcut",
+  "at": "2026-12-04 21:36:11",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "spotcut-1204 (#62: WANNA GO 본편 엔진 상수, spotcut, 쓰기 색 태그, 긴 상수 파일 전달) + WANNA GO 본편 7케이스 추가: 기존 57 동일, 새 7건 첫 기준 (납품한 BTv1 렌더 파일과 픽셀 동일, 최대 차이 2레벨 미만). 사용자가 병합 판단을 맡김 (12/04), 시트 승인은 받지 않음"
  }
 ]
