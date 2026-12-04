@@ -806,6 +806,13 @@ class FrameWriter:
             m_ = m_ if m_ in _MAT_OK else ("bt709" if height >= 700 else "smpte170m")
             r_ = src_info.color_range if src_info is not None and src_info.color_range in ("tv", "pc") else "tv"
             in_tags = ["-colorspace", m_, "-color_range", r_]
+            # the source's primaries and transfer too: ffmpeg 9 writes the file's tags (the colr atom, ProRes' frame header) from what
+            # the frames coming in carry and drops the output side's -color_primaries / -color_trc (a 1-2-1 source came out 2-2-1,
+            # WANNA GO 12/04). Tags only: no conversion follows from them
+            if src_info is not None and src_info.color_primaries in _PRIM_OK:
+                in_tags += ["-color_primaries", src_info.color_primaries]
+            if src_info is not None and src_info.color_trc in _TRC_OK:
+                in_tags += ["-color_trc", src_info.color_trc]
         cmd = [ffmpeg_bin(), "-hide_banner", "-v", "error", "-nostdin", "-y",
                "-f", "rawvideo", "-pix_fmt", in_pix_fmt, "-s", f"{width}x{height}",
                "-framerate", f"{fps_num}/{fps_den}"] + in_tags + ["-i", "-"]
