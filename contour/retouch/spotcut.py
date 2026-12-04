@@ -34,6 +34,8 @@ DEFAULT = dict(
     far_skin=0.7,         # with this share of skin round it,
     far_margin=0.035,     # and this much round it as its rim (x the face's width)
     base=0.045,           # along the nose's base (the landmarks) and under it: none (x the face's width)
+    need_red=1.8,         # a spot's run: this much redder (Lab a - b, 8 bit steps) ...
+    need_dark=5.0,        # ... and this much darker (L, 8 bit steps) than the skin round it, both
     r=0.034,              # the radius given to a place
     max_spots=6,          # per face
     extend=True,          # a kept run is followed past its ends with the low bar
@@ -68,8 +70,9 @@ def _guess_skin(bgr: np.ndarray) -> np.ndarray:
     return 1.0 - (cv2.dilate(off, np.ones((5, 5), np.uint8)) > 0).astype(np.float32)
 
 
-def score_map(bgr: np.ndarray, skin: Optional[np.ndarray], wf_px: float, cfg=DEFAULT) -> np.ndarray:
-    """How far each px is out of the skin round it (redder across the skin's own colour, and darker). Off the skin: -99."""
+def score_map(bgr: np.ndarray, skin: Optional[np.ndarray], wf_px: float, cfg=DEFAULT, parts: Optional[dict] = None) -> np.ndarray:
+    """How far each px is out of the skin round it (redder across the skin's own colour, and darker). Off the skin: -99.
+    `parts`: filled with the two parts apart ("red", "dark": Lab's own 8 bit steps)."""
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     m = _guess_skin(bgr) if skin is None else np.clip(skin.astype(np.float32), 0.0, 1.0)
     m = (m > 0.5).astype(np.float32)
@@ -79,7 +82,10 @@ def score_map(bgr: np.ndarray, skin: Optional[np.ndarray], wf_px: float, cfg=DEF
 
     s0, s1 = max(1.0, float(cfg["fine"]) * wf_px), max(2.5, float(cfg["coarse"]) * wf_px)
     pur = lab[..., 1] - lab[..., 2]
-    s = nb(pur, s0) - nb(pur, s1) + float(cfg["dark"]) * (nb(lab[..., 0], s1) - nb(lab[..., 0], s0))
+    red, drk = nb(pur, s0) - nb(pur, s1), nb(lab[..., 0], s1) - nb(lab[..., 0], s0)
+    if parts is not None:
+        parts["red"], parts["dark"] = red, drk
+    s = red + float(cfg["dark"]) * drk
     # a nostril (wherever the landmarks put it: from below or from the side they do not hold its place): a compact dark piece, far darker
     # than the skin a way off at a nostril's own size (a scab's dark is averaged away there), with skin round it (a cap's brim, the
     # hair, the background are dark with no skin round them, and a scab right under a brim must stay, 074). It and its rim (red and dark
@@ -159,7 +165,7 @@ def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optiona
     c = dict(DEFAULT)
     c.update(cfg or {})
     F = sorted(frames, key=lambda f: f.t)
-    S, Z, WF, SH, C = {}, {}, {}, {}, {}
+    S, Z, WF, SH, C, PARTS = {}, {}, {}, {}, {}, {}
     by = {f.t: f for f in F}
     for f in F:
         if f.L is None or not np.isfinite(f.L[[0, 16] + list(NOSE)]).all():
@@ -168,7 +174,9 @@ def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optiona
         if wf < 8:
             continue
         Lc = (f.L - np.float32([f.x0, f.y0])) * f.sc
-        s = score_map(f.bgr, f.skin, wf, c)
+        pr = {}
+        s = score_map(f.bgr, f.skin, wf, c, pr)
+        PARTS[f.t] = pr
         z = _zone(f.bgr.shape, Lc, wf, c["zone"])
         S[f.t], Z[f.t], WF[f.t] = s, z, wf
         SH[f.t] = sharpness(f.bgr, f.skin, wf)
@@ -242,8 +250,18 @@ def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optiona
         hit = [t for t in sh if t in r.pts]
         share = len(hit) / float(len(sh)) if sh else 0.0
         mean = float(np.mean([r.pts[t][2] for t in seen]))
-        ok = len(seen) >= int(c["min_frames"]) and share >= float(c["min_share"])
-        kept.append((ok, len(seen) * mean, r, dict(first=a, last=b, seen=len(seen), share=round(share, 2), score=round(mean, 2))))
+        # a pimple is both: redder than the skin round it and darker. Red alone is a flush (RED_SPOTS' own search takes a red dot), dark
+        # alone a shade beside the wing or a crease; both were found beside the real ones on 074 and 102 and their marks lifted the wing's
+        # shade. The real ones there: red 1.9 and up, dark 6 and up
+        fx = [t for t in seen if sharp[t]] or seen
+        rd, dk = [], []
+        for t in fx:
+            x, y = crop(t, r.pts[t][0], r.pts[t][1])
+            xi, yi = int(np.clip(round(x), 0, S[t].shape[1] - 1)), int(np.clip(round(y), 0, S[t].shape[0] - 1))
+            rd.append(float(PARTS[t]["red"][yi, xi])); dk.append(float(PARTS[t]["dark"][yi, xi]))
+        rdm, dkm = float(np.median(rd)), float(np.median(dk))
+        ok = len(seen) >= int(c["min_frames"]) and share >= float(c["min_share"]) and rdm >= float(c["need_red"]) and dkm >= float(c["need_dark"])
+        kept.append((ok, len(seen) * mean, r, dict(first=a, last=b, seen=len(seen), share=round(share, 2), score=round(mean, 2), red=round(rdm, 1), dark=round(dkm, 1))))
     good = sorted([k for k in kept if k[0]], key=lambda k: -k[1])[: int(c["max_spots"])]
 
     out: Dict[str, List[List[float]]] = {}
@@ -287,7 +305,39 @@ def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optiona
         report.append(dict(meta, pts={int(t): [round(v, 2) for v in r.pts[t]] for t in sorted(r.pts)}))
     if info is not None:
         info["runs"] = report
+        info["landmarks"] = {int(t): by[t].L for t in ts}
         info["dropped"] = [k[3] for k in kept if not k[0]]
         info["sharp"] = {int(t): bool(sharp[t]) for t in ts}
         info["sharpness"] = {int(t): round(SH[t], 3) for t in ts}
+    return out
+
+
+def tone_marks(info: dict, face_turn=None, tri=(36, 45, 8), r: float = 0.03, y: float = 0.8, c: float = 0.85, lean: int = 1, like: bool = True,
+               tag: str = "sc", smooth: bool = True) -> List[dict]:
+    """The runs of cut_spots (its `info`) as TONE_MARKS: a mark a frame, made on that frame's own landmarks at the spot's own place (a mark
+    held by the landmarks alone slides off a pimple as the head turns or under a cap's brim: 074 by 30 px, 102 by 12). One set of values
+    did on 074 and 102 what the hand-set marks did. `face_turn`: the engine's (Lq) -> turn, for the marks' own field."""
+    out: List[dict] = []
+    for i, run in enumerate(info.get("runs") or []):
+        ts = sorted(run["pts"])
+        P = np.array([run["pts"][t][:2] for t in ts], np.float64)
+        if smooth and len(ts) > 2:
+            gaps = np.diff(ts)
+            Q = P.copy()
+            for k in range(1, len(ts) - 1):
+                if gaps[k - 1] == 1 and gaps[k] == 1:
+                    Q[k] = 0.25 * P[k - 1] + 0.5 * P[k] + 0.25 * P[k + 1]
+            P = Q
+        for k, t in enumerate(ts):
+            Lq = np.asarray(info["landmarks"][t], np.float64)[:, :2]
+            wf = float(np.hypot(*(Lq[16] - Lq[0])))
+            T = Lq[list(tri)]
+            A = np.array([[T[0][0], T[1][0], T[2][0]], [T[0][1], T[1][1], T[2][1]], [1.0, 1.0, 1.0]])
+            if abs(np.linalg.det(A)) < 1e-6:
+                continue
+            bary = np.linalg.solve(A, np.array([P[k][0], P[k][1], 1.0]))
+            ar = 0.5 * abs((T[1][0] - T[0][0]) * (T[2][1] - T[0][1]) - (T[1][1] - T[0][1]) * (T[2][0] - T[0][0]))
+            out.append(dict(id="%s%d_%03d" % (tag, i, t), kind="tone", tri=[int(v) for v in tri], bary=[float(v) for v in bary], t0=int(t), t1=int(t), note="",
+                            turn=float(face_turn(Lq)) if face_turn is not None else 0.0, area=float(ar / (wf * wf)),
+                            rx=float(r), ry=float(r), ang=0.0, y=float(y), c=float(c), lean=int(lean), like=bool(like)))
     return out

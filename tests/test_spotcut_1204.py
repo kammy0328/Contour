@@ -16,6 +16,7 @@ def _land(dx, dy):
     L[1:16] = np.linspace(L[0], L[16], 17)[1:16] + np.float32([0, 60])
     L[17:27] = np.linspace((40, 50), (200, 50), 10)
     L[36:68] = (120, 150)
+    L[36], L[45] = (80, 80), (160, 80)
     return L + np.float32([dx, dy])
 
 
@@ -93,3 +94,30 @@ def test_places_are_in_the_picture_s_px_whatever_the_crop():
         pa = min(a[t], key=lambda p: np.hypot(p[0] - (118.0 + int(t)), p[1] - 95.0))
         pb = min(b[t], key=lambda p: np.hypot(p[0] - (618.0 + int(t)), p[1] - 395.0))
         assert abs(pa[0] + 500.0 - pb[0]) < 1.5 and abs(pa[1] + 300.0 - pb[1]) < 1.5
+
+
+def test_red_alone_or_dark_alone_is_no_spot():
+    def fr(delta):
+        out = []
+        for t in range(8):
+            f = _frame(t, spot=None, nostril=False)
+            im = f.bgr.astype(np.float32)
+            yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+            im += np.exp(-((xx - 118) ** 2 + (yy - 95) ** 2) / (2 * 2.5 * 2.5))[..., None] * np.float32(delta)
+            out.append(SC.Frame(t, np.clip(im, 0, 255).astype(np.uint8), 0.0, 0.0, 1.0, f.L, f.skin))
+        return out
+    assert SC.cut_spots(fr((0, -14, 10))) == {}             # a flush: redder, no darker
+    assert SC.cut_spots(fr((-30, -30, -30))) == {}          # a shade: darker, no redder
+    assert len(SC.cut_spots(fr((0, -40, -22)))) == 8        # a pimple: both
+
+
+def test_tone_marks_a_mark_a_frame_at_the_spot_s_own_place():
+    fr = [_frame(t, dx=2.0 * t, dy=1.0 * t) for t in range(6)]
+    info = {}
+    SC.cut_spots(fr, None, info)
+    ms = SC.tone_marks(info, face_turn=lambda L: 0.0, smooth=False)
+    assert len(ms) == 6 and sorted(m["t0"] for m in ms) == list(range(6)) and all(m["t0"] == m["t1"] and m["kind"] == "tone" and m["like"] for m in ms)
+    for m in ms:
+        L = fr[m["t0"]].L
+        pt = sum(b * L[i] for b, i in zip(m["bary"], m["tri"]))
+        assert np.hypot(pt[0] - (118.0 + 2.0 * m["t0"]), pt[1] - (95.0 + 1.0 * m["t0"])) < 2.5
