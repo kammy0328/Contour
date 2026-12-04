@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "DIAP"
-APP_VERSION = "1.30.0"
+APP_VERSION = "1.30.1"
 
 
 def default_data_dir() -> Path:

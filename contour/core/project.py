@@ -878,6 +878,45 @@ class Project:
             except OSError:
                 pass
         tmp.replace(f)
+        self._save_consts_copy()
+
+    # (12/04, 1.30.0) the constants also in a file of their own (engine_const.json) that an older version does not know: 1.28 and 1.29 drop
+    # the constants they do not know from project.json when they save it, and a project delivered with them then renders otherwise in a
+    # later version. When project.json carries no constants at all but this file (written with an earlier save) does, they are taken from
+    # it (consts_restored). A save that leaves no constants writes the file empty, so constants taken out on purpose stay out.
+    CONSTS_FILE = "engine_const.json"
+
+    def _save_consts_copy(self) -> None:
+        cuts = {c.id: dict(c.engine_const) for c in self.cuts if c.engine_const}
+        f = self.folder / self.CONSTS_FILE
+        if not cuts and not self.engine_const and not f.exists():
+            return
+        try:
+            tmp = f.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"project": dict(self.engine_const or {}), "cuts": cuts, "saved": self.modified},
+                                      ensure_ascii=False), encoding="utf-8")
+            tmp.replace(f)
+        except OSError:
+            pass
+
+    def _restore_consts(self) -> None:
+        if self.engine_const or any(c.engine_const for c in self.cuts):
+            return
+        f = self.folder / self.CONSTS_FILE
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        by = {c.id: c for c in self.cuts}
+        n = 0
+        for cid, v in (d.get("cuts") or {}).items():
+            if cid in by and v:
+                by[cid].engine_const = dict(v)
+                n += 1
+        if d.get("project"):
+            self.engine_const = dict(d["project"])
+            n += 1
+        self.consts_restored = n
 
     @classmethod
     def load(cls, path: str) -> "Project":
@@ -898,6 +937,8 @@ class Project:
         prj.members = dict(d.get("members") or {})
         prj.member_cannot = list(d.get("member_cannot") or [])
         prj.engine_const = dict(d.get("engine_const") or {})
+        prj.consts_restored = 0
+        prj._restore_consts()
         return prj
 
     def engine_consts(self, cut: Optional[Cut]) -> dict:

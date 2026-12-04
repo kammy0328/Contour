@@ -416,11 +416,12 @@ def _cover_off(m: np.ndarray, cover: Optional[np.ndarray], lm: np.ndarray) -> np
         return m
 
 
+MASK_ROI_BODY = 1.0    # (12/04) 1: the tone mask with body regions (a neck retouched) made on the face's and the regions' box too (MASK_ROI); 0: the whole picture
 MASK_ROI = 1.0    # (11/24) 1: the fold bands, the under-eye crescents and the features' exclusion are made on the face's own region of the picture (the same result;
                  # a full-frame picture per person was most of their time: c034, 7 people, 20 s a frame)
 
 
-def _roi_face(lm, shape, reach: float, margin: float):
+def _roi_face(lm, shape, reach: float, margin: float, extra=None):
     """(inner (y0, y1, x0, x1), outer (Y0, Y1, X0, X1)) round the face's landmarks: inner holds every non-zero value of the mask (the landmarks' box grown by
     reach x the face width), outer what the mask reads round that (grown again by margin x the face width); None where it does not pay or cannot be."""
     h, w = shape
@@ -436,15 +437,28 @@ def _roi_face(lm, shape, reach: float, margin: float):
     x0 = int(max(0, np.floor(L[:, 0].min() - r))); x1 = int(min(w, np.ceil(L[:, 0].max() + r)))
     y0 = int(max(0, np.floor(L[:, 1].min() - r))); y1 = int(min(h, np.ceil(L[:, 1].max() + r)))
     mg = int(np.ceil(margin * Wf)) + 10
+    if extra is not None:
+        # the non-zero part of `extra` held too (the region grown to its box); the margin no less than what the masks blur by (psoft: 3 px,
+        # 25 taps)
+        nz = np.asarray(extra) != 0
+        if nz.shape != (h, w):
+            return None
+        ry, rx = np.flatnonzero(nz.any(1)), np.flatnonzero(nz.any(0))
+        if len(ry):
+            y0, y1 = min(y0, int(ry[0])), max(y1, int(ry[-1]) + 1)
+            x0, x1 = min(x0, int(rx[0])), max(x1, int(rx[-1]) + 1)
+        mg = max(mg, 16)
     X0, X1, Y0, Y1 = max(0, x0 - mg), min(w, x1 + mg), max(0, y0 - mg), min(h, y1 + mg)
     if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= 0.6 * h * w:
         return None
     return (y0, y1, x0, x1), (Y0, Y1, X0, X1)
 
 
-def _roi_call(fn, lm, shape, reach: float, margin: float, crops, *rest):
-    """fn(lm, shape, *crops, *rest) made on the face's region (_roi_face) and set into a zero picture of `shape`; None where the region does not apply."""
-    rr = _roi_face(lm, shape, reach, margin)
+def _roi_call(fn, lm, shape, reach: float, margin: float, crops, *rest, _with=None):
+    """fn(lm, shape, *crops, *rest) made on the face's region (_roi_face) and set into a zero picture of `shape`; None where the region does not apply.
+    _with: a mask whose non-zero part the result may hold too (body regions): the region grown to its box; its crop is the last of `crops`,
+    given to fn after `rest` (fn(lm, shape, *crops[:-1], *rest, crops[-1]))."""
+    rr = _roi_face(lm, shape, reach, margin, _with)
     if rr is None:
         return None
     (y0, y1, x0, x1), (Y0, Y1, X0, X1) = rr
@@ -452,7 +466,10 @@ def _roi_call(fn, lm, shape, reach: float, margin: float, crops, *rest):
     lmc[:, 0] -= X0
     lmc[:, 1] -= Y0
     cr = [None if a is None else a[Y0:Y1, X0:X1] for a in crops]
-    loc = fn(lmc.astype(np.asarray(lm).dtype), (Y1 - Y0, X1 - X0), *cr, *rest)
+    if _with is not None:
+        loc = fn(lmc.astype(np.asarray(lm).dtype), (Y1 - Y0, X1 - X0), *cr[:-1], *rest, cr[-1])
+    else:
+        loc = fn(lmc.astype(np.asarray(lm).dtype), (Y1 - Y0, X1 - X0), *cr, *rest)
     out = np.zeros(tuple(shape) + loc.shape[2:], loc.dtype)
     out[y0:y1, x0:x1] = loc[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0]
     return out
@@ -700,7 +717,21 @@ def tone_mask(lm: Optional[np.ndarray], shape, prob: np.ndarray, alpha: Optional
               face_w: float, fth: float = 1.5, body: Optional[np.ndarray] = None) -> np.ndarray:
     """Where skin brightness, tone, saturation and grain apply: the whole face (around the eyes too),
     softly; only the eyeballs and lips are left out. body: the chosen body regions (body_regions).
-    MASK_ROI (no body regions): made on the face's region, the same result."""
+    MASK_ROI: made on the face's region (with body regions: the face's and theirs together), the same result."""
+    if body is not None and lm is not None and MASK_ROI_BODY > 0.5:
+        # (12/04, WANNA GO 074: a third of a render's time was this mask made over the whole 2560 x 1440 picture for every person
+        # whose neck is retouched; a neck's region and the face's are a small part of it) the face's region and the body regions'
+        # box together, when that is still small
+        try:
+            from ..core.project import scope_set as _ss
+            if "face" in _ss(scope):
+                o_ = _roi_call(_tone_mask_full, lm, shape, 1.0 + 0.04 * 4.2 * max(fth, 0.5), 0.06, [prob, alpha, body], scope, face_w, fth,
+                               _with=body)
+                if o_ is not None:
+                    return o_
+        except Exception:
+            import traceback
+            traceback.print_exc()
     if body is None and lm is not None:
         try:
             from ..core.project import scope_set as _ss
@@ -1815,9 +1846,63 @@ NECK_PROTECT = 1.0         # how far the hair strands and paint the skin mask le
                            # lifted hairs lying over the neck as if they were creases: cut IWALY_c050)
 
 
+MASK_ROI_NECK = 1.0    # (12/04) 1: the neck's mask made on the region round the face and the neck's band (the same result); 0: the whole picture
+
+
+def _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse, protect):
+    """neck_mask made on the region that holds the band the neck can be (and what it is grown by), set into a zero picture; None where that
+    does not pay or cannot be. (12/04, WANNA GO 074: a fifth of a render was this mask over the whole 2560 x 1440 picture for every person.)
+    inner: the landmarks' box and the band's farthest reach from the chin (0.75 face widths down, the band's shift and half width at their
+    largest), grown by the parser's widening and the feather's blur; outer: what the blurs read round that."""
+    h, w = shape
+    if MASK_ROI <= 0.5 or MASK_ROI_NECK <= 0.5 or lm is None or h * w <= 250000:
+        return None
+    L = np.asarray(lm, np.float64)[:, :2]
+    if not np.isfinite(L).all():
+        return None
+    Wf = float(np.hypot(*(L[16] - L[0])))
+    if Wf <= 4:
+        return None
+    ex = (L[16] - L[0]) / Wf
+    down = np.array([-ex[1], ex[0]])
+    if (L[8] - L[27]) @ down < 0:
+        down = -down
+    # the band's foot: at most 0.75 face widths below the chin, across it (along ex, from the chin) as neck_mask puts it at most
+    g_, sh_, hw_ = 0.0, 0.0, 0.6 * Wf
+    if NECK_TURN is not None:
+        g_ = float(np.clip((face_turn(lm) - NECK_TURN[0]) / max(1e-3, NECK_TURN[1] - NECK_TURN[0]), 0.0, 1.0))
+        if g_ > 0:
+            uj_ = (L[3:14] - L[8]) @ ex
+            sh_ = g_ * 0.5 * float(uj_.min() + uj_.max())
+            hw_ = max(hw_, 0.45 * float(uj_.max() - uj_.min()))
+    span_ = g_ * (Wf + abs(sh_)) + 1.1 * hw_ * 1.25 + 0.05 * Wf
+    pts_ = [L[8] + down * dn + ex * (sh_ + sg * span_) for dn in (0.0, 0.8 * Wf) for sg in (-1.0, 1.0)]
+    P_ = np.vstack([L, np.array(pts_)])
+    grow = (max(NECK_PARSE_WIDE or 0.0, 0.0) + 4.0 * 0.035 * max(fth, 0.0)) * Wf + 8
+    x0 = int(max(0, np.floor(P_[:, 0].min() - grow))); x1 = int(min(w, np.ceil(P_[:, 0].max() + grow)))
+    y0 = int(max(0, np.floor(P_[:, 1].min() - grow))); y1 = int(min(h, np.ceil(P_[:, 1].max() + grow)))
+    mg = int(np.ceil(0.5 * Wf)) + 16
+    X0, X1, Y0, Y1 = max(0, x0 - mg), min(w, x1 + mg), max(0, y0 - mg), min(h, y1 + mg)
+    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= 0.6 * h * w:
+        return None
+    lmc = np.asarray(lm, np.float64).copy()
+    lmc[:, 0] -= X0
+    lmc[:, 1] -= Y0
+    cut = lambda a: None if a is None else a[Y0:Y1, X0:X1]
+    pc_ = None
+    if parse is not None:
+        pc_ = {k: (v[Y0:Y1, X0:X1] if isinstance(v, np.ndarray) and v.shape[:2] == (h, w) else v) for k, v in parse.items()}
+    loc = neck_mask(lmc.astype(np.asarray(lm).dtype), kp, widths, (Y1 - Y0, X1 - X0), sx, sy, cut(prob),
+                    None if alpha is None or np.ndim(alpha) == 0 else cut(alpha), fth, cut(rgb), hands, pc_,
+                    None if protect is None or np.shape(protect)[:2] != (h, w) else cut(protect), _off=(X0, Y0, (h, w)))
+    out = np.zeros(tuple(shape) + loc.shape[2:], loc.dtype)
+    out[y0:y1, x0:x1] = loc[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0]
+    return out
+
+
 def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: float, prob: np.ndarray,
               alpha, fth: float = 1.5, rgb: Optional[np.ndarray] = None, hands: Optional[np.ndarray] = None,
-              parse: Optional[dict] = None, protect: Optional[np.ndarray] = None) -> np.ndarray:
+              parse: Optional[dict] = None, protect: Optional[np.ndarray] = None, _off=None) -> np.ndarray:
     """The neck: from the underside of the jaw down to the neck base, as wide as the neck.
 
     Built from the face first (the jaw line and which way is down), because the shoulders are often the least
@@ -1826,6 +1911,15 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
     when they are where a neck would end. The skin colour model (re-centred on this frame's face) then keeps
     only skin: collar, necklace, hair falling beside the neck and the shirt stay out."""
     from ..warp import body as B
+    if _off is None:
+        try:
+            o_ = _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse, protect)
+            if o_ is not None:
+                return o_
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    ox_, oy_, _full = _off if _off is not None else (0, 0, None)      # (the region's corner and the whole picture's size: the body's points are in its pixels)
     h, w = shape
     L = lm[:, :2]
     if not np.isfinite(L[[0, 8, 16, 27]]).all():
@@ -1850,7 +1944,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
     if kp is not None:
         ls, rs = kp[S.L_SH, :2], kp[S.R_SH, :2]
         if np.isfinite(ls).all() and np.isfinite(rs).all():
-            N = np.array([(ls[0] + rs[0]) / 2 * sx, (ls[1] + rs[1]) / 2 * sy])
+            N = np.array([(ls[0] + rs[0]) / 2 * sx - ox_, (ls[1] + rs[1]) / 2 * sy - oy_])
             sw = float(np.hypot((ls[0] - rs[0]) * sx, (ls[1] - rs[1]) * sy))
             d = float((N - L[8]) @ down)
             if 1.2 * Wf < sw < 4.0 * Wf and 0.25 * Wf < d < 1.4 * Wf:
@@ -1995,17 +2089,32 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
     if hands is not None:
         # a hand or forearm in front of the neck is skin too, and the same person: carved out by its joints
         hm = np.zeros(shape, np.uint8)
+        polys_, lines_ = [], []
         for i0 in range(0, len(hands) - 20, 21):
             hpts = hands[i0:i0 + 21]
             q = hpts[np.isfinite(hpts[:, :2]).all(1), :2] * [sx, sy]
             if len(q) >= 5:
-                cv2.fillConvexPoly(hm, cv2.convexHull(np.round(q).astype(np.int32)), 255)
+                polys_.append(cv2.convexHull(np.round(q).astype(np.int32)))
+        lt_ = max(2, int(0.16 * Wf))
         if kp is not None:
             for wr, el in ((S.L_WR, S.L_EL), (S.R_WR, S.R_EL)):
                 a_, b_ = kp[wr, :2], kp[el, :2]
                 if np.isfinite(a_).all() and np.isfinite(b_).all():
-                    cv2.line(hm, (int(a_[0] * sx), int(a_[1] * sy)), (int(b_[0] * sx), int(b_[1] * sy)), 255,
-                             max(2, int(0.16 * Wf)))
+                    lines_.append(((int(a_[0] * sx), int(a_[1] * sy)), (int(b_[0] * sx), int(b_[1] * sy))))
+        if _off is None:
+            for q_ in polys_:
+                cv2.fillConvexPoly(hm, q_, 255)
+            for a_, b_ in lines_:
+                cv2.line(hm, a_, b_, 255, lt_)
+        elif polys_ or lines_:
+            # (on the region: drawn on a canvas of the whole picture, as without the region, and its part on the region laid in; a thick line cut
+            # at the region's edge is drawn a little differently by OpenCV)
+            cv_ = np.zeros(_full, np.uint8)
+            for q_ in polys_:
+                cv2.fillConvexPoly(cv_, q_, 255)
+            for a_, b_ in lines_:
+                cv2.line(cv_, a_, b_, 255, lt_)
+            hm[:] = cv_[oy_:oy_ + h, ox_:ox_ + w]
         if hm.any():
             d_ = max(3, int(0.05 * Wf) | 1)
             hm = cv2.dilate(hm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d_, d_)))
