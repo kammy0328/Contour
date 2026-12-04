@@ -14250,6 +14250,12 @@ def _env_consts() -> dict:
         return {}
     import json as _json
     import sys as _sys
+    if raw.startswith("@"):                 # (12/04) "@<file>": the JSON is in that file (too long for a variable: use_consts)
+        try:
+            with open(raw[1:], encoding="utf-8") as f:
+                raw = f.read()
+        except Exception:
+            return {}
     try:
         d = _json.loads(raw)
     except Exception:
@@ -14278,6 +14284,7 @@ ENV_CONSTS = _env_consts()
 # (11/30) a project's / cut's constants saved with the project (Project.engine_const, Cut.engine_const): use_consts puts them on the modules for
 # the cut being rendered or looked at, over the defaults and the environment's, and gives back what an earlier call set and this one does not.
 # The environment's CONTOUR_ENGINE_CONST is set to the same, so processes a render starts have them too. APPLIED: what is set now.
+ENV_CONST_MAX = 30000        # past this many characters the constants' JSON goes to a file (use_consts)
 APPLIED: dict = {}
 _CONST_BASE: dict = {}       # name -> its value before any use_consts (the default or the environment's)
 
@@ -14325,7 +14332,16 @@ def use_consts(d: Optional[dict]) -> dict:
     env = dict(ENV_CONSTS)
     env.update(done)
     if env:
-        os.environ["CONTOUR_ENGINE_CONST"] = _json.dumps(env)
+        js = _json.dumps(env)
+        if len(js) > ENV_CONST_MAX:
+            # (12/04, WANNA GO 102: a mark a frame for six spots, 144 marks) Windows holds a variable to 32767 characters and the set
+            # raised: the JSON goes to a file of this process's own and the variable names it ("@<file>", read by _env_consts)
+            import tempfile as _tf
+            fp = os.path.join(_tf.gettempdir(), "contour_engine_const_%d.json" % os.getpid())
+            with open(fp, "w", encoding="utf-8") as f:
+                f.write(js)
+            js = "@" + fp
+        os.environ["CONTOUR_ENGINE_CONST"] = js
     else:
         os.environ.pop("CONTOUR_ENGINE_CONST", None)
     return APPLIED

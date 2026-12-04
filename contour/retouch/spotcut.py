@@ -34,8 +34,9 @@ DEFAULT = dict(
     far_skin=0.7,         # with this share of skin round it,
     far_margin=0.035,     # and this much round it as its rim (x the face's width)
     base=0.045,           # along the nose's base (the landmarks) and under it: none (x the face's width)
-    need_red=1.8,         # a spot's run: this much redder (Lab a - b, 8 bit steps) ...
-    need_dark=5.0,        # ... and this much darker (L, 8 bit steps) than the skin round it, both
+    need_red=3.0,         # a spot's run on its own finding: this much redder (Lab a - b, 8 bit steps) ...
+    need_dark=10.0,       # ... and this much darker (L, 8 bit steps) than the skin round it, both (a faint one: a seed)
+    seed_reach=0.03,      # a run this near a seed (x the face's width) is the seed's
     r=0.034,              # the radius given to a place
     max_spots=6,          # per face
     extend=True,          # a kept run is followed past its ends with the low bar
@@ -160,8 +161,13 @@ def _refine(s: np.ndarray, cx: float, cy: float, win: float, floor: float) -> Op
     return (b0 + ix + 0.0, a0 + iy + 0.0, pk)
 
 
-def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optional[dict] = None) -> Dict[str, List[List[float]]]:
-    """-> RED_SPOTS' `at`: {"<frame>": [[x, y, r], ...]} (the picture's px). `info`: filled with the runs and what decided them."""
+def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optional[dict] = None,
+              seeds: Optional[List[Tuple[int, float, float]]] = None) -> Dict[str, List[List[float]]]:
+    """-> RED_SPOTS' `at`: {"<frame>": [[x, y, r], ...]} (the picture's px). `info`: filled with the runs and what decided them.
+    `seeds`: [(frame, x, y)] places someone pointed at (a client's note, a click): the run through each is kept whatever its strength
+    (on its own the search keeps only what is plainly a pimple: on 074 and 102 the wing's shade and a faint flush ran as steadily
+    through the shot as the faint one of the two real pimples, and nothing measured here told them apart); a seed with no run through
+    it is followed from its own place."""
     c = dict(DEFAULT)
     c.update(cfg or {})
     F = sorted(frames, key=lambda f: f.t)
@@ -260,8 +266,21 @@ def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optiona
             xi, yi = int(np.clip(round(x), 0, S[t].shape[1] - 1)), int(np.clip(round(y), 0, S[t].shape[0] - 1))
             rd.append(float(PARTS[t]["red"][yi, xi])); dk.append(float(PARTS[t]["dark"][yi, xi]))
         rdm, dkm = float(np.median(rd)), float(np.median(dk))
-        ok = len(seen) >= int(c["min_frames"]) and share >= float(c["min_share"]) and rdm >= float(c["need_red"]) and dkm >= float(c["need_dark"])
-        kept.append((ok, len(seen) * mean, r, dict(first=a, last=b, seen=len(seen), share=round(share, 2), score=round(mean, 2), red=round(rdm, 1), dark=round(dkm, 1))))
+        sd = None
+        for k, (st_, sx, sy) in enumerate(seeds or []):
+            if int(st_) in r.pts and np.hypot(r.pts[int(st_)][0] - sx, r.pts[int(st_)][1] - sy) <= float(c["seed_reach"]) * WF[int(st_)] / by[int(st_)].sc:
+                sd = k
+        ok = (len(seen) >= int(c["min_frames"]) and share >= float(c["min_share"]) and rdm >= float(c["need_red"]) and dkm >= float(c["need_dark"])) or sd is not None
+        kept.append((ok, (1e9 if sd is not None else 0.0) + len(seen) * mean, r,
+                     dict(first=a, last=b, seen=len(seen), share=round(share, 2), score=round(mean, 2), red=round(rdm, 1), dark=round(dkm, 1), seed=sd)))
+    got = {k[3]["seed"] for k in kept if k[3]["seed"] is not None}
+    for k, (st_, sx, sy) in enumerate(seeds or []):          # a seed nothing ran through: a run of its own from its place
+        if k in got or int(st_) not in S:
+            continue
+        r = Run()
+        r.pts[int(st_)] = (float(sx), float(sy), 0.0)
+        r.found[int(st_)] = True
+        kept.append((True, 1e9, r, dict(first=int(st_), last=int(st_), seen=1, share=0.0, score=0.0, red=0.0, dark=0.0, seed=k)))
     good = sorted([k for k in kept if k[0]], key=lambda k: -k[1])[: int(c["max_spots"])]
 
     out: Dict[str, List[List[float]]] = {}
@@ -287,17 +306,28 @@ def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optiona
             prev = max(u for u in r.pts if u < t)
             fill(prev, t)
         if c["extend"]:
+            # past its ends a run goes on only on what is still plainly there (half a candidate's bar), and no further than `gap`
+            # blurred frames (102 f12 on: the head whips, the low bar followed the nose's shade through the smear to the shot's end)
             for step in (1, -1):
                 edge = max(r.pts) if step > 0 else min(r.pts)
                 k = ts.index(edge) + step
-                miss = 0
-                while 0 <= k < len(ts) and miss <= int(c["gap"]):
-                    if fill(edge, ts[k], low_only=True):
+                miss = blur = 0
+                while 0 <= k < len(ts) and miss <= int(c["gap"]) and blur <= int(c["gap"]):
+                    if fill(edge, ts[k], low_only=True) and r.pts[ts[k]][2] >= max(float(c["low"]), 0.5 * float(c["thr"])):
                         edge = ts[k]
                         miss = 0
+                        blur = 0 if sharp[ts[k]] else blur + 1
                     else:
+                        r.pts.pop(ts[k], None)
+                        r.found.pop(ts[k], None)
                         miss += 1
                     k += step
+                # (the blurred frames at the very end of what was followed are given back)
+                while len(r.pts) > 1:
+                    e = max(r.pts) if step > 0 else min(r.pts)
+                    if sharp[e] or e in (seen[0], seen[-1]):
+                        break
+                    r.pts.pop(e); r.found.pop(e, None)
         for t in sorted(r.pts):
             px, py, _ = r.pts[t]
             out.setdefault(str(t), []).append([round(px, 1), round(py, 1), round(float(c["r"]) * _wf(by[t].L), 1)])

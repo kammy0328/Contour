@@ -121,3 +121,40 @@ def test_tone_marks_a_mark_a_frame_at_the_spot_s_own_place():
         L = fr[m["t0"]].L
         pt = sum(b * L[i] for b, i in zip(m["bary"], m["tri"]))
         assert np.hypot(pt[0] - (118.0 + 2.0 * m["t0"]), pt[1] - (95.0 + 1.0 * m["t0"])) < 2.5
+
+
+def test_constants_too_long_for_a_variable_go_through_a_file():
+    """102: 144 marks a frame's worth made CONTOUR_ENGINE_CONST longer than Windows' 32767 characters and the render's start raised."""
+    import json, os, subprocess, sys
+    from contour.retouch import engine as EN
+    before = os.environ.get("CONTOUR_ENGINE_CONST")
+    try:
+        short = {"TONE_MARKS": {"0": [dict(id="a", kind="tone")]}}
+        EN.use_consts(short)
+        assert os.environ["CONTOUR_ENGINE_CONST"] == json.dumps(dict(EN.ENV_CONSTS, **short))        # as it always was
+        big = {"TONE_MARKS": {"0": [dict(id="m%04d" % i, kind="tone", tri=[36, 45, 8], bary=[0.123456789, 0.2, 0.3], t0=i, t1=i) for i in range(600)]}}
+        EN.use_consts(big)
+        v = os.environ["CONTOUR_ENGINE_CONST"]
+        assert v.startswith("@") and len(v) < 400 and EN.TONE_MARKS == big["TONE_MARKS"]
+        # a process started now reads the same constants
+        code = "from contour.retouch import engine as EN; print(len(EN.TONE_MARKS['0']), EN.TONE_MARKS['0'][599]['id'])"
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        assert r.stdout.split() == ["600", "m0599"], r.stderr[-400:]
+    finally:
+        EN.use_consts({})
+        if before is None:
+            os.environ.pop("CONTOUR_ENGINE_CONST", None)
+        else:
+            os.environ["CONTOUR_ENGINE_CONST"] = before
+
+
+def test_a_faint_spot_is_kept_only_where_a_seed_points_at_it():
+    fr = [_frame(t, dx=1.0 * t, strength=0.3) for t in range(8)]
+    assert SC.cut_spots(fr) == {}                                      # too faint for the search's own bar
+    info = {}
+    at = SC.cut_spots(fr, None, info, seeds=[(2, 120.0, 95.0)])
+    assert sorted(int(t) for t in at) == list(range(8)) and info["runs"][0]["seed"] == 0
+    for t in range(8):
+        assert np.hypot(at[str(t)][0][0] - (118.0 + t), at[str(t)][0][1] - 95.0) < 3.0
+    # a seed elsewhere does not keep it
+    assert all(np.hypot(p[0] - (118.0 + int(t)), p[1] - 95.0) > 10 for t, v in SC.cut_spots(fr, seeds=[(2, 60.0, 180.0)]).items() for p in v)
