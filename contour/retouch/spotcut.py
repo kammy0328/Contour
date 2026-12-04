@@ -1,0 +1,293 @@
+"""Spots found over a whole shot, not frame by frame (12/04).
+
+A pimple that a frame's own search takes on the sharp frames and loses on a blurred one comes back for that frame; a fleck that only one
+frame's blur makes is taken on that frame alone. Here every frame's candidates (what is more purple-red and darker than the skin round
+it: Lab a - b, the means over the skin alone, so a coloured brim or a sky beside the face does not pull them) are linked through the
+shot (the next place: the last one moved as the nose's landmarks moved, then the nearest candidate), a run of them is a spot only if
+enough sharp frames show it, and a kept spot gets a place on every frame of its run (found again with a low bar where no candidate was,
+else carried). The result is RED_SPOTS' `at`: {"<frame>": [[x, y, r], ...]} in the picture's px. Nothing here touches a frame's pixels.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+NOSE = tuple(range(27, 36))
+
+DEFAULT = dict(
+    zone="nose",          # "nose": round the nose's landmarks | "face": inside the face's outline
+    fine=0.012,           # a spot's own scale, x the face's width
+    coarse=0.045,         # the skin round it
+    dark=0.15,            # how much being darker counts beside being redder
+    thr=3.0,              # a candidate: this far out of the skin round it
+    low=1.0,              # a kept spot found again on a frame without a candidate
+    link=0.035,           # a candidate this near the carried place is the same spot (x the face's width)
+    gap=3,                # frames a run may miss before it ends
+    min_frames=3,         # a spot: seen on at least this many frames ...
+    min_share=0.25,       # ... and on this share of its run's sharp frames
+    sharp=0.85,           # a sharp frame: its sharpness over this share of the shot's best
+    far=0.56,             # a nostril: a compact piece darker than this share of the skin a way off (a scab: 0.59 and up; 074, 102),
+    far_max=0.22,         # no larger than this (a brim, the hair),
+    far_skin=0.7,         # with this share of skin round it,
+    far_margin=0.035,     # and this much round it as its rim (x the face's width)
+    base=0.045,           # along the nose's base (the landmarks) and under it: none (x the face's width)
+    r=0.034,              # the radius given to a place
+    max_spots=6,          # per face
+    extend=True,          # a kept run is followed past its ends with the low bar
+)
+
+
+@dataclass
+class Frame:
+    t: int
+    bgr: np.ndarray                     # a crop of the picture round the face, uint8
+    x0: float                           # the crop's corner in the picture, px
+    y0: float
+    sc: float                           # crop px per picture px
+    L: np.ndarray                       # 68 x 2 landmarks, picture px
+    skin: Optional[np.ndarray] = None   # 0..1 over the crop; None: guessed from the colours
+
+
+@dataclass
+class Run:
+    pts: Dict[int, Tuple[float, float, float]] = field(default_factory=dict)   # t -> x, y (picture px), score
+    found: Dict[int, bool] = field(default_factory=dict)
+
+
+def _wf(L) -> float:
+    return float(np.hypot(*(L[16] - L[0])))
+
+
+def _guess_skin(bgr: np.ndarray) -> np.ndarray:
+    a = bgr.astype(np.float32)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    off = ((a[..., 0] > a[..., 2] + 6) | (lab[..., 0] < 14)).astype(np.uint8)
+    return 1.0 - (cv2.dilate(off, np.ones((5, 5), np.uint8)) > 0).astype(np.float32)
+
+
+def score_map(bgr: np.ndarray, skin: Optional[np.ndarray], wf_px: float, cfg=DEFAULT) -> np.ndarray:
+    """How far each px is out of the skin round it (redder across the skin's own colour, and darker). Off the skin: -99."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    m = _guess_skin(bgr) if skin is None else np.clip(skin.astype(np.float32), 0.0, 1.0)
+    m = (m > 0.5).astype(np.float32)
+
+    def nb(v, sg):
+        return cv2.GaussianBlur(v * m, (0, 0), sg) / np.maximum(1e-3, cv2.GaussianBlur(m, (0, 0), sg))
+
+    s0, s1 = max(1.0, float(cfg["fine"]) * wf_px), max(2.5, float(cfg["coarse"]) * wf_px)
+    pur = lab[..., 1] - lab[..., 2]
+    s = nb(pur, s0) - nb(pur, s1) + float(cfg["dark"]) * (nb(lab[..., 0], s1) - nb(lab[..., 0], s0))
+    # a nostril (wherever the landmarks put it: from below or from the side they do not hold its place): a compact dark piece, far darker
+    # than the skin a way off at a nostril's own size (a scab's dark is averaged away there), with skin round it (a cap's brim, the
+    # hair, the background are dark with no skin round them, and a scab right under a brim must stay, 074). It and its rim (red and dark
+    # against the wing: it scores as a pimple does, 102 f6~11) are no candidates
+    Lb = cv2.GaussianBlur(lab[..., 0], (0, 0), max(1.2, 0.012 * wf_px))
+    dk = (Lb < float(cfg.get("far", 0.56)) * nb(lab[..., 0], 0.12 * wf_px)).astype(np.uint8)
+    n, lb, st, _ = cv2.connectedComponentsWithStats(dk, connectivity=8)
+    kr = max(2, int(round(0.02 * wf_px)))
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr + 1, 2 * kr + 1))
+    hole = np.zeros(dk.shape, np.uint8)
+    H, W = dk.shape
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if max(w, h) > float(cfg.get("far_max", 0.22)) * wf_px or a < 9:
+            continue
+        u0, u1, v0, v1 = max(0, y - kr - 1), min(H, y + h + kr + 1), max(0, x - kr - 1), min(W, x + w + kr + 1)
+        ci = (lb[u0:u1, v0:v1] == i).astype(np.uint8)
+        ring = (cv2.dilate(ci, se) > 0) & (dk[u0:u1, v0:v1] == 0)
+        if int(ring.sum()) >= 8 and float(m[u0:u1, v0:v1][ring].mean()) >= float(cfg.get("far_skin", 0.7)):
+            hole[u0:u1, v0:v1] |= ci
+    k = max(1, int(round(float(cfg.get("far_margin", 0.035)) * wf_px)))
+    s[cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))) > 0] = -99.0
+    s[m < 0.5] = -99.0
+    return s
+
+
+def sharpness(bgr: np.ndarray, skin: Optional[np.ndarray], wf_px: float) -> float:
+    """The skin's detail at a pore's to a pimple's scale against its broad shading (a motion-blurred or defocused frame loses the
+    first; the finest scale is left out: grain and compression fill it on any frame), whatever the contrast of the light."""
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = max(1.0, 0.008 * wf_px)
+    b1, b3, b4, b12 = (cv2.GaussianBlur(g, (0, 0), k * m) for m in (1.0, 3.0, 4.0, 12.0))
+    m = _guess_skin(bgr) if skin is None else skin
+    sel = m > 0.5
+    if int(sel.sum()) < 50:
+        return 0.0
+    return float(np.abs(b1 - b3)[sel].mean() / max(1e-3, np.abs(b4 - b12)[sel].mean()))
+
+
+def _zone(shape, Lc: np.ndarray, wf_px: float, zone: str) -> np.ndarray:
+    z = np.zeros(shape[:2], np.uint8)
+    if not np.isfinite(Lc).all():
+        return z
+    if zone == "face":
+        hull = cv2.convexHull(np.vstack([Lc[0:17], Lc[17:27]]).astype(np.float32))
+        cv2.fillConvexPoly(z, hull.astype(np.int32), 1)
+        return z
+    hull = cv2.convexHull(Lc[list(NOSE)].astype(np.float32))
+    cv2.fillConvexPoly(z, hull.astype(np.int32), 1)
+    k = max(3, int(round(0.07 * wf_px)))
+    return cv2.dilate(z, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+
+
+def _peaks(s: np.ndarray, z: np.ndarray, thr: float, sep: float) -> List[Tuple[float, float, float]]:
+    k = max(1, int(round(sep)))
+    mx = cv2.dilate(s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+    ys, xs = np.nonzero((s >= mx) & (s >= thr) & (z > 0))
+    out = sorted(((float(s[y, x]), float(x), float(y)) for y, x in zip(ys, xs)), reverse=True)
+    return [(x, y, v) for v, x, y in out[:40]]
+
+
+def _refine(s: np.ndarray, cx: float, cy: float, win: float, floor: float) -> Optional[Tuple[float, float, float]]:
+    h, w = s.shape
+    a0, a1, b0, b1 = int(max(0, cy - win)), int(min(h, cy + win + 1)), int(max(0, cx - win)), int(min(w, cx + win + 1))
+    if a1 - a0 < 3 or b1 - b0 < 3:
+        return None
+    sub = s[a0:a1, b0:b1]
+    iy, ix = np.unravel_index(int(np.argmax(sub)), sub.shape)
+    pk = float(sub[iy, ix])
+    if pk < floor:
+        return None
+    return (b0 + ix + 0.0, a0 + iy + 0.0, pk)
+
+
+def cut_spots(frames: Iterable[Frame], cfg: Optional[dict] = None, info: Optional[dict] = None) -> Dict[str, List[List[float]]]:
+    """-> RED_SPOTS' `at`: {"<frame>": [[x, y, r], ...]} (the picture's px). `info`: filled with the runs and what decided them."""
+    c = dict(DEFAULT)
+    c.update(cfg or {})
+    F = sorted(frames, key=lambda f: f.t)
+    S, Z, WF, SH, C = {}, {}, {}, {}, {}
+    by = {f.t: f for f in F}
+    for f in F:
+        if f.L is None or not np.isfinite(f.L[[0, 16] + list(NOSE)]).all():
+            continue
+        wf = _wf(f.L) * f.sc
+        if wf < 8:
+            continue
+        Lc = (f.L - np.float32([f.x0, f.y0])) * f.sc
+        s = score_map(f.bgr, f.skin, wf, c)
+        z = _zone(f.bgr.shape, Lc, wf, c["zone"])
+        S[f.t], Z[f.t], WF[f.t] = s, z, wf
+        SH[f.t] = sharpness(f.bgr, f.skin, wf)
+        # (a nostril seen from the side is no darker than a scab, 102 f6~11: what lies along the nose's base by the landmarks, and
+        # under it, is left out too)
+        bs = float(c.get("base", 0.045) or 0.0)
+        if bs > 0:
+            bz = np.zeros(s.shape, np.uint8)
+            cv2.polylines(bz, [Lc[31:36].astype(np.int32)], False, 1, max(1, int(round(2 * bs * wf))))
+            lowp = np.vstack([Lc[31:36], Lc[35] + (Lc[33] - Lc[30]), Lc[31] + (Lc[33] - Lc[30])]).astype(np.int32)
+            cv2.fillPoly(bz, [lowp], 1)
+            s[bz > 0] = -99.0
+        C[f.t] = _peaks(s, z, float(c["thr"]), 0.02 * wf)
+    ts = sorted(S)
+    if not ts:
+        return {}
+    best = float(np.percentile(list(SH.values()), 90)) or 1.0
+    sharp = {t: SH[t] >= float(c["sharp"]) * best for t in ts}
+
+    def pic(t, x, y):
+        f = by[t]
+        return f.x0 + (x + 0.5) / f.sc, f.y0 + (y + 0.5) / f.sc
+
+    def crop(t, px, py):
+        f = by[t]
+        return (px - f.x0) * f.sc - 0.5, (py - f.y0) * f.sc - 0.5
+
+    def carry(t_from, t_to, px, py):
+        d = by[t_to].L[list(NOSE)].astype(np.float64).mean(0) - by[t_from].L[list(NOSE)].astype(np.float64).mean(0)
+        k = _wf(by[t_to].L) / max(1e-6, _wf(by[t_from].L))
+        n0 = by[t_from].L[list(NOSE)].astype(np.float64).mean(0)
+        return n0[0] + d[0] + (px - n0[0]) * k, n0[1] + d[1] + (py - n0[1]) * k
+
+    runs: List[Run] = []
+    live: List[Tuple[Run, int]] = []                     # (run, the last frame it was seen on)
+    for i, t in enumerate(ts):
+        cand = [pic(t, x, y) + (v,) for x, y, v in C[t]]
+        used = set()
+        nxt = []
+        for run, tl in sorted(live, key=lambda r: -len(r[0].pts)):
+            px, py, _ = run.pts[tl]
+            gx, gy = carry(tl, t, px, py)
+            lim = float(c["link"]) * WF[t] / by[t].sc
+            bj, bd = -1, lim
+            for j, (qx, qy, qv) in enumerate(cand):
+                d = float(np.hypot(qx - gx, qy - gy))
+                if j not in used and d <= bd:
+                    bj, bd = j, d
+            if bj >= 0:
+                used.add(bj)
+                run.pts[t] = cand[bj]
+                run.found[t] = True
+                nxt.append((run, t))
+            elif t - tl <= int(c["gap"]):
+                nxt.append((run, tl))
+        for j, q in enumerate(cand):
+            if j not in used and sharp[t]:              # (a blurred frame's own flecks begin nothing)
+                r = Run()
+                r.pts[t] = q
+                r.found[t] = True
+                runs.append(r)
+                nxt.append((r, t))
+        live = nxt
+
+    kept = []
+    for r in runs:
+        seen = sorted(r.pts)
+        a, b = seen[0], seen[-1]
+        span = [t for t in ts if a <= t <= b]
+        sh = [t for t in span if sharp[t]]
+        hit = [t for t in sh if t in r.pts]
+        share = len(hit) / float(len(sh)) if sh else 0.0
+        mean = float(np.mean([r.pts[t][2] for t in seen]))
+        ok = len(seen) >= int(c["min_frames"]) and share >= float(c["min_share"])
+        kept.append((ok, len(seen) * mean, r, dict(first=a, last=b, seen=len(seen), share=round(share, 2), score=round(mean, 2))))
+    good = sorted([k for k in kept if k[0]], key=lambda k: -k[1])[: int(c["max_spots"])]
+
+    out: Dict[str, List[List[float]]] = {}
+    report = []
+    for _, _, r, meta in good:
+        seen = sorted(r.pts)
+        # the frames between: found again with the low bar round the carried place, else the carried place itself
+        def fill(t_from, t, low_only=False):
+            px, py, _ = r.pts[t_from]
+            gx, gy = carry(t_from, t, px, py)
+            cx, cy = crop(t, gx, gy)
+            q = _refine(S[t], cx, cy, float(c["link"]) * WF[t], float(c["low"]))
+            if q is not None and Z[t][int(q[1]), int(q[0])] > 0:
+                r.pts[t] = pic(t, q[0], q[1]) + (q[2],)
+                r.found[t] = True
+                return True
+            if low_only:
+                return False
+            r.pts[t] = (gx, gy, 0.0)
+            r.found[t] = False
+            return True
+        for t in [t for t in ts if seen[0] < t < seen[-1] and t not in r.pts]:
+            prev = max(u for u in r.pts if u < t)
+            fill(prev, t)
+        if c["extend"]:
+            for step in (1, -1):
+                edge = max(r.pts) if step > 0 else min(r.pts)
+                k = ts.index(edge) + step
+                miss = 0
+                while 0 <= k < len(ts) and miss <= int(c["gap"]):
+                    if fill(edge, ts[k], low_only=True):
+                        edge = ts[k]
+                        miss = 0
+                    else:
+                        miss += 1
+                    k += step
+        for t in sorted(r.pts):
+            px, py, _ = r.pts[t]
+            out.setdefault(str(t), []).append([round(px, 1), round(py, 1), round(float(c["r"]) * _wf(by[t].L), 1)])
+        meta.update(first_out=min(r.pts), last_out=max(r.pts), carried=sum(1 for t in r.found if not r.found[t]))
+        report.append(dict(meta, pts={int(t): [round(v, 2) for v in r.pts[t]] for t in sorted(r.pts)}))
+    if info is not None:
+        info["runs"] = report
+        info["dropped"] = [k[3] for k in kept if not k[0]]
+        info["sharp"] = {int(t): bool(sharp[t]) for t in ts}
+        info["sharpness"] = {int(t): round(SH[t], 3) for t in ts}
+    return out
