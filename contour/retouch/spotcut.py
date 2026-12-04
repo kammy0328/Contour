@@ -371,3 +371,39 @@ def tone_marks(info: dict, face_turn=None, tri=(36, 45, 8), r: float = 0.03, y: 
                             turn=float(face_turn(Lq)) if face_turn is not None else 0.0, area=float(ar / (wf * wf)),
                             rx=float(r), ry=float(r), ang=0.0, y=float(y), c=float(c), lean=int(lean), like=bool(like)))
     return out
+
+
+def marks_for_cut(prj, cut, pid: int, seeds: Optional[List[Tuple[int, float, float]]] = None, cfg: Optional[dict] = None,
+                  info: Optional[dict] = None, **mark_kw) -> List[dict]:
+    """A person's nose spots of a shot as TONE_MARKS (a mark a frame): the shot's own frames read from its source (a crop round the
+    face), the face's landmarks from the shot's tracks. Frames and seeds: the shot's own frame numbers (0 = its first), places in the
+    source's px. The marks are for `cut.engine_const["TONE_MARKS"][str(pid)]`; nothing is written here."""
+    from pathlib import Path
+
+    from ..core import media as M
+    from ..track.store import TrackStore
+    from . import engine as EN
+    st = TrackStore.load(Path(prj.cut_dir(cut)) / "tracks.npz")
+    if st is None or not st.has(int(pid)) or not st.has_face:
+        return []
+    F = st.face[st.index(int(pid))][:, :, :2].astype(np.float32)
+    mi = cut.info
+    W, H = int(mi.width), int(mi.height)
+    frames: List[Frame] = []
+    for t in range(min(int(mi.frames), len(F))):
+        L = F[t]
+        if not np.isfinite(L).all():
+            continue
+        wf = _wf(L)
+        if wf < 40:
+            continue
+        x0, y0 = int(max(0, L[:, 0].min() - 0.25 * wf)), int(max(0, L[:, 1].min() - 0.45 * wf))
+        x1, y1 = int(min(W, L[:, 0].max() + 0.25 * wf)), int(min(H, L[:, 1].max() + 0.15 * wf))
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            continue
+        rgb = M.read_frame_rgb(mi, t)            # (the reader adds the shot's own offset in its source)
+        bgr = np.ascontiguousarray((np.clip(rgb[y0:y1, x0:x1, ::-1], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8))
+        frames.append(Frame(t, bgr, float(x0), float(y0), 1.0, L))
+    inf = info if info is not None else {}
+    cut_spots(frames, cfg, inf, seeds=seeds)
+    return tone_marks(inf, face_turn=EN.face_turn, **mark_kw)
