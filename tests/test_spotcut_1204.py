@@ -68,8 +68,10 @@ def test_a_nostril_and_its_rim_are_no_spot():
 
 def test_what_one_frame_alone_shows_is_no_spot():
     fr = [_frame(t, spot=None, nostril=False, fleck=((126.0, 104.0) if t == 3 else None)) for t in range(8)]
+    assert SC.cut_spots(fr) == {}
+    # (and with every frame counted as sharp: the run of one frame is dropped by its length)
     info = {}
-    assert SC.cut_spots(fr, None, info) == {}
+    assert SC.cut_spots(fr, dict(sharp=0.0), info) == {}
     assert len(info["dropped"]) >= 1
 
 
