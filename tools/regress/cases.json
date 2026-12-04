@@ -269,6 +269,11 @@
    "path": "Y:\\2611_MG_SUNRISE\\DIAP_BT\\MG_SUNRISE_BT.dpprj",
    "job": "2611 MG SUNRISE (12/03 BTv2 2차 피드백, PART_MASKS)",
    "parts": "C:\\DIAP_Test\\sunrise\\parts"
+  },
+  "wannago_main": {
+   "path": "Y:\\2611_LNGSHOT_WANNAGO\\MAIN\\DIAP_BT\\LNGSHOT_WANNAGO_MAIN_BT.dpprj",
+   "job": "2611 LNGSHOT WANNA GO 본편 (12/04 BTv1, PART_MASKS, 컷별 engine_const)",
+   "parts": "C:\\DIAP_Test\\wannago_main\\parts"
   }
  },
  "cases": [
@@ -1450,6 +1455,104 @@
    "vals": {},
    "spots": [],
    "fixed_in": "d53~d62 (#59)"
+  },
+  {
+   "id": "wgmain_c074_brim",
+   "project": "wannago_main",
+   "cut": "074_LNGSHOT_COLOR_NOGRAIN",
+   "frames": [
+    6,
+    12
+   ],
+   "issue": "모자챙 밑 코 뾰루지: 랜드마크 표시가 미끄러져 남음 → 프레임별 톤 표시 (TONE_MARKS like)",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "wgmain_c102_turn",
+   "project": "wannago_main",
+   "cut": "102_LNGSHOT_COLOR_NOGRAIN",
+   "frames": [
+    6,
+    12
+   ],
+   "issue": "고개 돌릴 때 코 뾰루지 2개가 남음 → 프레임별 톤 표시",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "wgmain_c094_outline",
+   "project": "wannago_main",
+   "cut": "094_LNGSHOT_COLOR_NOGRAIN",
+   "frames": [
+    20,
+    26
+   ],
+   "issue": "아래에서 본 코 윤곽선 위 뾰루지가 일부 프레임에서 빠짐 → RED_SPOTS at, outline, at_side",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "wgmain_c030_defocus",
+   "project": "wannago_main",
+   "cut": "030_LNGSHOT_COLOR_NOGRAIN",
+   "frames": [
+    66,
+    72
+   ],
+   "issue": "초점 밖 얼굴의 턱 가장자리에 어두운 조각 (잡티 100) → 그 인물 잡티 0",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "wgmain_c021_whip",
+   "project": "wannago_main",
+   "cut": "021_LNGSHOT_COLOR_NOGRAIN",
+   "frames": [
+    24,
+    30
+   ],
+   "issue": "휩 프레임에서 메움이 원반 모양, f25~27 뾰루지 남음 → 표시 두 구간",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "wgmain_c096_sleeve",
+   "project": "wannago_main",
+   "cut": "096_LNGSHOT_COLOR_NOGRAIN",
+   "frames": [
+    3,
+    9
+   ],
+   "issue": "광대 톤 표시가 얼굴을 가린 소매 위에 켜짐 → 가림 판정 (cover_layer)",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "wgmain_c008_nose",
+   "project": "wannago_main",
+   "cut": "008_LNGSHOT_COLOR_NOGRAIN",
+   "frames": [
+    0,
+    6
+   ],
+   "issue": "블러 프레임에서 코 여드름이 돌아옴, 흐린 콧구멍이 메워짐 → 표시 + RED_SPOTS",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "d64~d71 (#61)"
   }
  ],
  "presets": {
