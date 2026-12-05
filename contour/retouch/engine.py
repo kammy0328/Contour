@@ -416,6 +416,7 @@ def _cover_off(m: np.ndarray, cover: Optional[np.ndarray], lm: np.ndarray) -> np
         return m
 
 
+ROI_MAX_SHARE = 0.85   # (12/05) a mask is made on its region while that is below this share of the picture (was 0.6; the same result either way)
 MASK_ROI_BODY = 1.0    # (12/04) 1: the tone mask with body regions (a neck retouched) made on the face's and the regions' box too (MASK_ROI); 0: the whole picture
 MASK_ROI = 1.0    # (11/24) 1: the fold bands, the under-eye crescents and the features' exclusion are made on the face's own region of the picture (the same result;
                  # a full-frame picture per person was most of their time: c034, 7 people, 20 s a frame)
@@ -449,7 +450,7 @@ def _roi_face(lm, shape, reach: float, margin: float, extra=None):
             x0, x1 = min(x0, int(rx[0])), max(x1, int(rx[-1]) + 1)
         mg = max(mg, 16)
     X0, X1, Y0, Y1 = max(0, x0 - mg), min(w, x1 + mg), max(0, y0 - mg), min(h, y1 + mg)
-    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= 0.6 * h * w:
+    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= ROI_MAX_SHARE * h * w:
         return None
     return (y0, y1, x0, x1), (Y0, Y1, X0, X1)
 
@@ -1883,7 +1884,7 @@ def _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse
     y0 = int(max(0, np.floor(P_[:, 1].min() - grow))); y1 = int(min(h, np.ceil(P_[:, 1].max() + grow)))
     mg = int(np.ceil(0.5 * Wf)) + 16
     X0, X1, Y0, Y1 = max(0, x0 - mg), min(w, x1 + mg), max(0, y0 - mg), min(h, y1 + mg)
-    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= 0.6 * h * w:
+    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= ROI_MAX_SHARE * h * w:
         return None
     lmc = np.asarray(lm, np.float64).copy()
     lmc[:, 0] -= X0
@@ -3102,6 +3103,23 @@ def _pm_box(v):
     return False
 
 
+STEADY_BOX_ARRAYS = True   # (12/05) a mask given as a whole array (this frame's own, made just now) has its box measured (where it is not 0), so its
+                           # steadying is worked there too (a fifth of the masks' time went to the whole frame's median); False: as before
+
+
+def _arr_box(a):
+    """_pm_box of a whole array: (y0, y1, x0, x1) of where it is not 0, None when it is 0 everywhere, False when it is not a 2-D array."""
+    a = np.asarray(a)
+    if a.ndim != 2:
+        return False
+    nz = a != 0
+    ry = np.flatnonzero(nz.any(1))
+    if not len(ry):
+        return None
+    rx = np.flatnonzero(nz[ry[0]:ry[-1] + 1].any(0))
+    return (int(ry[0]), int(ry[-1]) + 1, int(rx[0]), int(rx[-1]) + 1)
+
+
 def _box_union(a, b):
     return (min(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), max(a[3], b[3]))
 
@@ -3230,6 +3248,8 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
             return o_
         fr = [o_]                               # the mask on this frame's geometry: its own, then each neighbour's carried here
         box = _pm_box(m0) if STEADY_BOX else False      # where a frame can be other than 0: (y0, y1, x0, x1), None (nowhere), False (not known)
+        if box is False and STEADY_BOX and STEADY_BOX_ARRAYS:
+            box = _arr_box(o_)
         for _, js, A in nbrs:
             ms = js.masks.get(n)
             # that frame had none (below threshold): counts as empty
@@ -3245,6 +3265,8 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
             fr.append(cv2.warpAffine(ms_a, A, (shp[1], shp[0]), flags=cv2.INTER_LINEAR, borderValue=0))
             if box is not False:
                 bs_ = _pm_box(ms)
+                if bs_ is False and STEADY_BOX_ARRAYS:
+                    bs_ = _arr_box(ms_a)
                 if bs_ is False:
                     box = False
                 elif bs_ is not None:

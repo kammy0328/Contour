@@ -441,9 +441,19 @@ def _encoder_fast(d: Path, enc_path: Path) -> Path:
         dst = d / "image-encoder-gpu2.onnx"
         if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
             import shutil
-            tmp = d / "image-encoder-gpu2.onnx.part"
+            # (a file of this process's own: the render's apply processes open the encoder at the same moment)
+            tmp = d / ("image-encoder-gpu2.onnx.%d.part" % os.getpid())
             shutil.copyfile(src, tmp)
-            os.replace(tmp, dst)
+            try:
+                os.replace(tmp, dst)
+            except OSError:
+                # (another process put it there meanwhile and has it open: that one is the same file)
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                if not (dst.is_file() and dst.stat().st_size == src.stat().st_size):
+                    return enc_path
         return dst
     except Exception:
         return enc_path
@@ -470,13 +480,22 @@ def _finder_fast(d: Path, path: Path) -> Path:
             if dst.is_file() and mark.is_file() and mark.read_text(encoding="utf-8").strip() == stamp:
                 return dst
             from .onnx_patch import upsample_patch
-            tmp = d / "finder-gpu2.onnx.part"
+            tmp = d / ("finder-gpu2.onnx.%d.part" % os.getpid())     # (this process's own: others may make it at the same moment)
             n = upsample_patch(str(path), str(tmp))
             if n <= 0:
                 os.remove(tmp)
                 return path
-            os.replace(tmp, dst)
-            mark.write_text(stamp, encoding="utf-8")
+            try:
+                os.replace(tmp, dst)
+            except OSError:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                return path
+            mtmp = d / ("finder-gpu2.src.%d.part" % os.getpid())
+            mtmp.write_text(stamp, encoding="utf-8")
+            os.replace(mtmp, mark)
         return dst
     except Exception:
         return path

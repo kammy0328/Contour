@@ -176,3 +176,6 @@ def apply(app: QApplication) -> None:
     app.setStyleSheet(stylesheet())
     from . import motion
     motion.install(app)
+    # (12/05) the cycle collector on this (the UI) thread only: a Qt object freed by it on a worker thread crashed the app later (gcguard)
+    from . import gcguard
+    gcguard.install(app)

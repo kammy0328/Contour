@@ -74,6 +74,20 @@ def project(tmp_path):
     return prj
 
 
+@pytest.fixture(autouse=True)
+def _gc_after_each_test():
+    """(12/05) with the UI's cycle collector on (contour.ui.gcguard: automatic collection off, a timer collects on the UI thread), a test
+    that runs no event loop collects nothing: the cycles of each test are collected after it, on this (the main) thread."""
+    yield
+    try:
+        from contour.ui import gcguard
+        if gcguard.installed():
+            import gc
+            gc.collect()
+    except Exception:
+        pass
+
+
 @pytest.fixture(scope="session")
 def qapp():
     from PySide6.QtWidgets import QApplication

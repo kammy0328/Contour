@@ -933,6 +933,7 @@ def _dark_guard(m: np.ndarray, rgb_u8: np.ndarray, lm: np.ndarray) -> np.ndarray
     return (m * (1.0 - zf * (1.0 - g))).astype(np.float32)
 
 
+ROI_MAX_SHARE = 0.85   # (12/05) a mask is made on its region while that is below this share of the picture (was 0.6; the same result either way)
 MASK_ROI = 1.0     # (12/05) 1: the skin mask made on the region round the face (and the body regions) the same as over the whole picture; 0: the whole picture
 
 
@@ -988,7 +989,7 @@ def _skin_roi(job, rgb_proxy, sx, sy, person_alpha, model, parse, body_region, c
     X1 = int(min(w, np.ceil(max(x1, c[0] + zr, L[:, 0].max() + hr) + 0.3 * Wf + 16)))
     Y0 = int(max(0, np.floor(min(y0, c[1] - zr, L[:, 1].min() - hr) - 0.3 * Wf - 16)))
     Y1 = int(min(h, np.ceil(max(y1, c[1] + zr, L[:, 1].max() + hr) + 0.3 * Wf + 16)))
-    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= 0.6 * h * w:
+    if not (x1 > x0 and y1 > y0) or (X1 - X0) * (Y1 - Y0) >= ROI_MAX_SHARE * h * w:
         return None
     if prob0 is None:
         prob0 = face_skin_probability(rgb_proxy, model, lm if job.face_w > 0.3 else None, parse if job.face_w > 0.3 else None)
