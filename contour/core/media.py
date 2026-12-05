@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import weakref
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -514,26 +515,47 @@ class FrameReader:
                                       stdin=subprocess.DEVNULL, bufsize=self.layout.frame_bytes * 2,
                                       creationflags=_CREATE_NO_WINDOW)
         self._q: "queue.Queue" = queue.Queue(maxsize=max(1, prefetch))
-        self._err = b""
-        self._stop = False
-        self._t = threading.Thread(target=self._pump, daemon=True)
+        self._errbox = [b""]
+        # (12/05) the threads hold the process, the queue and a weak reference, not the reader: a reader let go without close() (a session
+        # dropped, a proxy never closed) is freed, and freeing it ends its ffmpeg process (__del__). Before, its own threads kept it, its
+        # paused ffmpeg process and its queued frames for the rest of the session (CI's crash dumps: eight such threads)
+        self._halt = threading.Event()
+        wself = weakref.ref(self)
+        self._t = threading.Thread(target=FrameReader._pump_w, args=(wself, self._proc, self._q, self._halt, self.layout.frame_bytes, self.count),
+                                   daemon=True)
         self._t.start()
-        self._errt = threading.Thread(target=self._drain_err, daemon=True)
+        self._errt = threading.Thread(target=FrameReader._drain_w, args=(self._proc, self._errbox), daemon=True)
         self._errt.start()
         self.read_count = 0
 
-    def _drain_err(self):
+    @property
+    def _stop(self) -> bool:
+        return self._halt.is_set()
+
+    @_stop.setter
+    def _stop(self, v) -> None:
+        if v:
+            self._halt.set()
+        else:
+            self._halt.clear()
+
+    @property
+    def _err(self) -> bytes:
+        return self._errbox[0]
+
+    @staticmethod
+    def _drain_w(proc, box) -> None:
         try:
-            self._err = self._proc.stderr.read() or b""
+            box[0] = proc.stderr.read() or b""
         except Exception:
             pass
 
-    def _pump(self):
-        nb = self.layout.frame_bytes
-        out = self._proc.stdout
+    @staticmethod
+    def _pump_w(wself, proc, q, halt, nb, count) -> None:
+        out = proc.stdout
         try:
-            for _ in range(self.count):
-                if self._stop:
+            for _ in range(count):
+                if halt.is_set() or wself() is None:
                     break
                 chunks = []
                 got = 0
@@ -546,20 +568,37 @@ class FrameReader:
                 if got < nb:
                     break
                 buf = b"".join(chunks)
-                # never blocked for good on a full queue: a reader closed while its queue was full left this thread
+                # never blocked for good on a full queue: a reader closed (or let go) while its queue was full left this thread
                 # (and the frames it held) behind for the rest of the session
-                while not self._stop:
+                while not halt.is_set():
                     try:
-                        self._q.put(buf, timeout=0.2)
+                        q.put(buf, timeout=0.2)
                         break
                     except queue.Full:
+                        if wself() is None:
+                            halt.set()
+                            break
                         continue
         finally:
+            if wself() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
             try:
-                self._q.put_nowait(None)
+                q.put_nowait(None)
             except queue.Full:
-                if not self._stop:
-                    self._q.put(None)
+                if not halt.is_set():
+                    q.put(None)
+
+    def __del__(self):
+        # (let go without close(): its process ends; the pump thread sees the weak reference gone and stops)
+        try:
+            if not self._halt.is_set():
+                self._halt.set()
+                self._proc.kill()
+        except Exception:
+            pass
 
     def read(self) -> Optional[List[np.ndarray]]:
         buf = self._q.get()

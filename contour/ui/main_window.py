@@ -167,6 +167,41 @@ def resolve_task(session, pid: int, t: int = 0, frame_end: Optional[int] = None,
     return run
 
 
+class _Handoff(QObject):
+    """(12/05) What a worker thread hands to a window, through an object that is never deleted (made once, on the UI thread). The thread used
+    to check that the window was alive (shiboken6.isValid) and then emit the window's own signal: a window deleted between the two (closed
+    while a cut opened on a thread, a project switched) took the process down (a segfault, the release's tests 12/04 and 12/05). Here the
+    emit is always on a living object; on the UI thread the window is looked up by a weak reference and checked there, where it cannot go
+    away meanwhile."""
+    done = Signal(object, str, object)          # (a weak reference to the window, its method's name, the arguments)
+
+
+_HANDOFF: list = []
+
+
+def _handoff() -> "_Handoff":
+    if not _HANDOFF:
+        h_ = _Handoff()
+        h_.done.connect(_handed)
+        _HANDOFF.append(h_)
+    return _HANDOFF[0]
+
+
+def _handed(wref, name: str, args) -> None:
+    w = wref()
+    try:
+        import shiboken6
+        alive = w is not None and shiboken6.isValid(w)
+    except Exception:
+        alive = w is not None
+    if not alive:
+        if name == "_cut_opened_bg" and args and args[-1] is not None:
+            sh_ = args[-1]
+            threading.Thread(target=lambda: sh_.open_cut(None), name="diap-closecut", daemon=True).start()
+        return
+    getattr(w, name)(*args)
+
+
 class MainWindow(QMainWindow):
     _open_done = Signal(int, str, object)      # (open sequence, cut id, the session it was opened in): a cut opened on a thread
     _relinked = Signal(int, object, str)       # (relink sequence, (project, snapshot, plan, quiet), error): people linked on a thread
@@ -256,6 +291,7 @@ class MainWindow(QMainWindow):
         self.cutlist.setMaximumWidth(340)
         self._open_done.connect(self._cut_opened_bg)
         self._relinked.connect(self._relink_done)
+        self._hand = _handoff()                 # (made here, on the UI thread)
         self.cutlist.cutSelected.connect(self._open_cut_clicked)
         self.cutlist.addRequested.connect(self.add_cuts)
         self.cutlist.action.connect(self._cut_action)
@@ -1162,6 +1198,9 @@ class MainWindow(QMainWindow):
         self.tlstrip.set_current(cut.id)
         self._open_wait(True, cut.name)
 
+        import weakref
+        hand, wref = self._hand, weakref.ref(self)
+
         def work():
             sh_ = None
             try:
@@ -1170,23 +1209,8 @@ class MainWindow(QMainWindow):
                 sh_.open_cut(cut)
             except Exception:
                 traceback.print_exc()
-            try:
-                import shiboken6
-                alive = shiboken6.isValid(self)
-            except Exception:
-                alive = True
-            if not alive:                       # the window was closed meanwhile: nobody to hand it to
-                if sh_ is not None:
-                    try:
-                        sh_.open_cut(None)
-                    except Exception:
-                        pass
-                return
-            try:
-                self._open_done.emit(seq, cid, sh_)
-            except RuntimeError:
-                if sh_ is not None:
-                    sh_.open_cut(None)
+            # (handed over on the UI thread, where a window that was closed meanwhile is seen and the cut closed again: _handed)
+            hand.done.emit(wref, "_cut_opened_bg", (seq, cid, sh_))
         threading.Thread(target=work, name="diap-opencut", daemon=True).start()
 
     def _cut_opened_bg(self, seq: int, cid: str, sh):
@@ -2646,6 +2670,9 @@ class MainWindow(QMainWindow):
                 self.toast(f"인물 연결 실패: {e}", "error")
             return None
 
+        import weakref
+        hand, wref = self._hand, weakref.ref(self)
+
         def work():
             pl, err = None, ""
             try:
@@ -2656,12 +2683,7 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 traceback.print_exc()
                 err = str(e)
-            try:
-                import shiboken6
-                if shiboken6.isValid(self):      # the window closed meanwhile: nobody to hand it to
-                    self._relinked.emit(seq, (prj, snap, pl, quiet), err)
-            except RuntimeError:
-                pass
+            hand.done.emit(wref, "_relink_done", (seq, (prj, snap, pl, quiet), err))     # (a window closed meanwhile: nobody gets it)
         self.saved_lbl.start(self.RELINKING)     # (the top bar: it goes on behind the work; the save after it takes its place)
         threading.Thread(target=work, name="diap-relink", daemon=True).start()
         return None
