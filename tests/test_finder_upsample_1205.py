@@ -27,6 +27,23 @@ def test_upsample_patch_same(tmp_path):
         assert np.array_equal(ya, yb)
 
 
+def test_upsample_patch_sizes(tmp_path):
+    # the finder's form: sizes given (the 4th input), no scales
+    g = helper.make_graph([helper.make_node("Relu", ["x"], ["r"]),
+                           helper.make_node("Resize", ["r", "", "", "sz"], ["y"], mode="nearest", coordinate_transformation_mode="asymmetric",
+                                            nearest_mode="floor")],
+                          "g", [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, 6, 6])],
+                          [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 3, 12, 12])],
+                          [numpy_helper.from_array(np.array([1, 3, 12, 12], np.int64), "sz")])
+    m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 23)])
+    m.ir_version = 10
+    a_, b_ = str(tmp_path / "a.onnx"), str(tmp_path / "b.onnx")
+    onnx.save(m, a_)
+    assert upsample_patch(a_, b_) == 1
+    x = np.random.RandomState(5).normal(0, 1, (1, 3, 6, 6)).astype(np.float32)
+    assert np.array_equal(ort.InferenceSession(a_).run(None, {"x": x})[0], ort.InferenceSession(b_).run(None, {"x": x})[0])
+
+
 def test_other_resize_kept(tmp_path):
     g = helper.make_graph([helper.make_node("Resize", ["x", "", "sc"], ["y"], mode="linear")], "g",
                           [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, 4, 4])],

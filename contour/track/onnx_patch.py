@@ -83,14 +83,20 @@ def upsample_patch(src, dst) -> int:
         at = {a.name: helper.get_attribute_value(a) for a in n.attribute}
         at = {a: (v.decode() if isinstance(v, bytes) else v) for a, v in at.items()}
         ins = list(n.input) + [""] * (4 - len(n.input))
-        sc = numpy_helper.to_array(inits[ins[2]]) if ins[2] in inits else None
         x = ins[0]
         s4 = shp.get(x, [])
+        f = None
+        if len(s4) == 4 and all(d > 0 for d in s4):
+            if ins[2] in inits and not ins[3]:
+                f = [float(v) for v in numpy_helper.to_array(inits[ins[2]]).ravel()]          # scales
+            elif ins[3] in inits and not ins[2]:
+                z = [int(v) for v in numpy_helper.to_array(inits[ins[3]]).ravel()]            # sizes: whole multiples of the input's
+                if len(z) == 4 and all(z[i] % s4[i] == 0 for i in range(4)):
+                    f = [float(z[i] // s4[i]) for i in range(4)]
         ok = (at.get("mode") == "nearest" and at.get("coordinate_transformation_mode") == "asymmetric" and at.get("nearest_mode") == "floor"
-              and not at.get("antialias", 0) and at.get("keep_aspect_ratio_policy", "stretch") == "stretch" and not ins[1] and not ins[3]
-              and sc is not None and sc.shape == (4,) and len(s4) == 4 and all(d > 0 for d in s4))
+              and not at.get("antialias", 0) and at.get("keep_aspect_ratio_policy", "stretch") == "stretch" and not ins[1]
+              and "axes" not in at and f is not None and len(f) == 4)
         if ok:
-            f = [float(v) for v in sc]
             ok = f[0] == 1.0 and f[1] == 1.0 and f[2] == f[3] and f[2] == int(f[2]) and int(f[2]) >= 2
         if not ok:
             out.append(n); continue
