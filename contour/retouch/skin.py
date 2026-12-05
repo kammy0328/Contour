@@ -350,20 +350,37 @@ def face_prior(lm: Optional[np.ndarray], rgb_u8: np.ndarray, model) -> Optional[
     poly = face_polygon(lm)
     if poly is None:
         return None
-    h, w = rgb_u8.shape[:2]
-    reg = np.zeros((h, w), np.uint8)
-    cv2.fillPoly(reg, [np.round(poly * 4).astype(np.int32)], 255, lineType=cv2.LINE_AA, shift=2)
+    H, W = rgb_u8.shape[:2]
     Wf = float(np.hypot(*(lm[16, :2] - lm[0, :2])))
+    # (12/05) worked on the outline's box grown by the blurs' reach (0 outside it, as on the whole picture): the same numbers
+    X0, Y0, X1, Y1 = 0, 0, W, H
+    if PRIOR_ROI:
+        g = int(4 * max(1.0, 0.025 * Wf) + 4 * max(1.0, 0.01 * Wf)) + 16
+        X0, Y0 = max(0, int(np.floor(poly[:, 0].min())) - g), max(0, int(np.floor(poly[:, 1].min())) - g)
+        X1, Y1 = min(W, int(np.ceil(poly[:, 0].max())) + 1 + g), min(H, int(np.ceil(poly[:, 1].max())) + 1 + g)
+        if X1 <= X0 or Y1 <= Y0:
+            X0, Y0, X1, Y1 = 0, 0, W, H
+    h, w = Y1 - Y0, X1 - X0
+    reg = np.zeros((h, w), np.uint8)
+    q = np.round(poly * 4).astype(np.int32) - np.array([4 * X0, 4 * Y0], np.int32)
+    cv2.fillPoly(reg, [q], 255, lineType=cv2.LINE_AA, shift=2)
     # a little inside the jaw line and hairline: the outline is where skin meets background or hair
     k = max(1, int(0.03 * Wf))
     reg = cv2.erode(reg, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
     pr = cv2.GaussianBlur(reg.astype(np.float32) / 255.0, (0, 0), max(1.0, 0.025 * Wf))
     yref = model[2] if model is not None and len(model) > 2 else None
     if yref is not None and yref > 8:
-        y = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        y = cv2.cvtColor(np.ascontiguousarray(rgb_u8[Y0:Y1, X0:X1]), cv2.COLOR_RGB2GRAY).astype(np.float32)
         y = cv2.GaussianBlur(y, (0, 0), max(1.0, 0.01 * Wf))
         pr *= np.clip((y - 0.35 * yref) / (0.25 * yref), 0, 1)
-    return pr.astype(np.float32)
+    if (h, w) == (H, W):
+        return pr.astype(np.float32)
+    out = np.zeros((H, W), np.float32)
+    out[Y0:Y1, X0:X1] = pr
+    return out
+
+
+PRIOR_ROI = True     # (12/05) face_prior worked on the face outline's box (the same result); False: on the whole picture
 
 
 _TEX_MIN = 1.2          # floor of the cheeks' fine-structure level on a dark face (code values)
@@ -762,6 +779,38 @@ def soft_paint(rgb_u8: np.ndarray, lm: Optional[np.ndarray]) -> Optional[np.ndar
     if pm is None:
         return sm
     Wf = float(np.hypot(*(lm[16, :2] - lm[0, :2])))
+    if PAINT_ROI:
+        # (12/05: a tenth of a render was this over the whole 2560 x 1440 picture, for maps that are 0 outside the face's box) the same work
+        # on the box of what is not 0 in either map, grown by what the steps below read round a piece (the wide black-hat, the neck
+        # lines' brightness blur) and by the paint's feather: the same numbers, the rest 0 as before
+        try:
+            h, w = pm.shape
+            nz = (pm != 0) | (sm != 0)
+            ry, rx = np.flatnonzero(nz.any(1)), np.flatnonzero(nz.any(0))
+            if not len(ry):
+                return _neck_lines_back(np.maximum(pm, sm).astype(np.float32), rgb_u8, lm, Wf)
+            g = int(max(9, int(0.07 * Wf) | 1) + 4 * max(2.0, 0.03 * Wf) + 4 * max(0.9, 0.005 * Wf)) + 24
+            Y0, Y1 = max(0, int(ry[0]) - g), min(h, int(ry[-1]) + 1 + g)
+            X0, X1 = max(0, int(rx[0]) - g), min(w, int(rx[-1]) + 1 + g)
+            if (Y1 - Y0) * (X1 - X0) < 0.8 * h * w:
+                lmc = np.asarray(lm, np.float64).copy()
+                lmc[:, 0] -= X0
+                lmc[:, 1] -= Y0
+                loc = _soft_paint_join(pm[Y0:Y1, X0:X1], sm[Y0:Y1, X0:X1], np.ascontiguousarray(rgb_u8[Y0:Y1, X0:X1]),
+                                       lmc.astype(np.asarray(lm).dtype), Wf)
+                out = np.zeros((h, w), np.float32)
+                out[Y0:Y1, X0:X1] = loc
+                return out
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    return _soft_paint_join(pm, sm, rgb_u8, lm, Wf)
+
+
+PAINT_ROI = True     # (12/05) soft_paint's joining of the paint and the strands worked on their box (the same result); False: on the whole picture
+
+
+def _soft_paint_join(pm, sm, rgb_u8, lm, Wf):
     n, lab, stats, _ = cv2.connectedComponentsWithStats((pm > 0.5).astype(np.uint8), connectivity=8)
     if n > 1:
         near = cv2.dilate((sm > 0.3).astype(np.uint8), np.ones((5, 5), np.uint8))
