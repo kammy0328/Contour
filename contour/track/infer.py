@@ -449,6 +449,39 @@ def _encoder_fast(d: Path, enc_path: Path) -> Path:
         return enc_path
 
 
+FIND_FAST = True    # (12/05) the finder with its nearest upsamples written as Expand (finder-gpu2.onnx, made here) on CUDA; False: as before
+_find_lock = __import__("threading").Lock()
+
+
+def _finder_fast(d: Path, path: Path) -> Path:
+    """(12/05) finder-gpu.onnx with its two 2x nearest upsamples (Resize, which onnxruntime's CUDA provider has no kernel for at opset 23:
+    they ran on the CPU, the maps copied off the GPU and back on every run) written as Reshape, Expand, Reshape (onnx_patch.upsample_patch):
+    the same numbers. Made once beside it (needs the onnx package, as finder-gpu.onnx itself); on CUDA only; DIAP_SAM_FIND_FAST=0: as before."""
+    try:
+        if not FIND_FAST or os.environ.get("DIAP_SAM_FIND_FAST", "1") == "0" or not path.is_file():
+            return path
+        names = [p if isinstance(p, str) else p[0] for p in M.providers()]
+        if "CUDAExecutionProvider" not in names:
+            return path
+        dst = d / "finder-gpu2.onnx"
+        mark = d / "finder-gpu2.src"
+        stamp = "%d %d" % (path.stat().st_size, int(path.stat().st_mtime))
+        with _find_lock:
+            if dst.is_file() and mark.is_file() and mark.read_text(encoding="utf-8").strip() == stamp:
+                return dst
+            from .onnx_patch import upsample_patch
+            tmp = d / "finder-gpu2.onnx.part"
+            n = upsample_patch(str(path), str(tmp))
+            if n <= 0:
+                os.remove(tmp)
+                return path
+            os.replace(tmp, dst)
+            mark.write_text(stamp, encoding="utf-8")
+        return dst
+    except Exception:
+        return path
+
+
 class Segmenter31:
     """SAM 3.1 image predictor (ONNX export by smile-forge, SAM License): same contract as Segmenter.
 
@@ -550,7 +583,7 @@ class Finder31:
         from pathlib import Path
         d = M.ensure_model(key)
         alt = os.environ.get("DIAP_SAM_FINDER", "")              # another build of the finder (Mac Core ML: the fixed inputs folded in)
-        self.sess = M.session_kept(Path(alt) if alt and Path(alt).is_file() else d / "finder-gpu.onnx")
+        self.sess = M.session_kept(Path(alt) if alt and Path(alt).is_file() else _finder_fast(d, d / "finder-gpu.onnx"))
         txt = np.load(str(Path(__file__).parent / "data" / "sam31_text_person.npz"))
         self.const = {"text": txt["text"].astype(np.float32), "text_pad": txt["text_pad"],
                       "box_tokens": np.zeros((0, 1, 256), np.float32)}

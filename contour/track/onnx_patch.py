@@ -63,5 +63,51 @@ def patch(src, dst, load_external=False):
     return k
 
 
+def upsample_patch(src, dst) -> int:
+    """(12/05) Resize nodes that are a whole-number nearest upsample (mode nearest, asymmetric, floor, scales 1, 1, k, k, a 4-D input of known
+    size) written as Reshape, Expand and Reshape: the same values (each pixel repeated k x k), and CUDA runs them; at opset 23 onnxruntime's
+    CUDA provider has no Resize, and the SAM 3.1 finder's two upsamples ran on the CPU with their maps copied off the GPU and back on every
+    run. Returns how many were written so."""
+    m = onnx.load(src)
+    try:
+        inf = onnx.shape_inference.infer_shapes(m, strict_mode=False)
+        vis = list(inf.graph.value_info) + list(inf.graph.input) + list(inf.graph.output)
+    except Exception:
+        vis = list(m.graph.value_info) + list(m.graph.input) + list(m.graph.output)
+    shp = {v.name: [d.dim_value if d.HasField("dim_value") else 0 for d in v.type.tensor_type.shape.dim] for v in vis}
+    inits = {t.name: t for t in m.graph.initializer}
+    out, k = [], 0
+    for n in m.graph.node:
+        if n.op_type != "Resize":
+            out.append(n); continue
+        at = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        at = {a: (v.decode() if isinstance(v, bytes) else v) for a, v in at.items()}
+        ins = list(n.input) + [""] * (4 - len(n.input))
+        sc = numpy_helper.to_array(inits[ins[2]]) if ins[2] in inits else None
+        x = ins[0]
+        s4 = shp.get(x, [])
+        ok = (at.get("mode") == "nearest" and at.get("coordinate_transformation_mode") == "asymmetric" and at.get("nearest_mode") == "floor"
+              and not at.get("antialias", 0) and at.get("keep_aspect_ratio_policy", "stretch") == "stretch" and not ins[1] and not ins[3]
+              and sc is not None and sc.shape == (4,) and len(s4) == 4 and all(d > 0 for d in s4))
+        if ok:
+            f = [float(v) for v in sc]
+            ok = f[0] == 1.0 and f[1] == 1.0 and f[2] == f[3] and f[2] == int(f[2]) and int(f[2]) >= 2
+        if not ok:
+            out.append(n); continue
+        r = int(f[2])
+        N, C, H, W = s4
+        p = f"ups{k}_"; k += 1
+        m.graph.initializer.extend([numpy_helper.from_array(np.array([N, C, H, 1, W, 1], np.int64), p + "s1"),
+                                    numpy_helper.from_array(np.array([N, C, H, r, W, r], np.int64), p + "ex"),
+                                    numpy_helper.from_array(np.array([N, C, H * r, W * r], np.int64), p + "sh")])
+        out += [helper.make_node("Reshape", [x, p + "s1"], [p + "u"], name=p + "r1"),
+                helper.make_node("Expand", [p + "u", p + "ex"], [p + "e"], name=p + "expand"),
+                helper.make_node("Reshape", [p + "e", p + "sh"], [n.output[0]], name=p + "reshape")]
+    del m.graph.node[:]
+    m.graph.node.extend(out)
+    onnx.save(m, dst)
+    return k
+
+
 if __name__ == "__main__":
     print(patch(sys.argv[1], sys.argv[2], len(sys.argv) > 3), "attention nodes replaced")
