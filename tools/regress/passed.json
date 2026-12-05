@@ -108,5 +108,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "debug-1205: UI 스레드 GC, 리더 누수, 스레드 결과 전달, 마스크 안정화 박스. 64케이스 전부 동일 (12/05)"
+ },
+ {
+  "tree": "f745d032d2b3",
+  "code": "ae82f4de832f",
+  "run": "R15b_freeze",
+  "at": "2026-12-05 20:07:18",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "debug2-1205: 저장 시 복구 파일 이름 삭제, torch 확인 import 없이. 64케이스 전부 동일 (12/05)"
  }
 ]

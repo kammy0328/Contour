@@ -969,9 +969,20 @@ class MainWindow(QMainWindow):
             # the recovery copies go once they are out of date: only when the autosave wrote one since (the search of
             # every cut's folder for them took seconds on a network drive, on every save)
             pp = str(self.session.project.path)
-            if getattr(self, "_recovery_at", None) != pp or getattr(self, "_recovery_written", True):
+            mine = getattr(self, "_recovery_files", None)
+            if getattr(self, "_recovery_at", None) == pp and mine is not None:
+                # (12/05) the files this window's autosave wrote, by name: no search of every cut's folder (on Y: it held the screen
+                # 5 to 21 s, freeze.log 11/18 to 11/26)
+                for f in list(mine):
+                    try:
+                        Path(f).unlink()
+                    except OSError:
+                        pass
+                mine.clear()
+            elif getattr(self, "_recovery_at", None) != pp or getattr(self, "_recovery_written", True):
                 self._clear_recovery(Path(pp))
-                self._recovery_at, self._recovery_written = pp, False
+                self._recovery_at, self._recovery_files = pp, set()
+            self._recovery_written = False
             self._collect_learning()
         except Exception:
             traceback.print_exc()
@@ -1012,6 +1023,7 @@ class MainWindow(QMainWindow):
             tmp = d / "recovery.json.tmp"
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             tmp.replace(d / "recovery.json")
+            self._note_recovery(prj, d / "recovery.json")
             (d / f"project_{time.strftime('%Y%m%d_%H%M%S')}.json").write_text(
                 json.dumps(data["project"], ensure_ascii=False, indent=1), encoding="utf-8")
             keep = max(1, int(getattr(settings(), "autosave_keep", 10)))
@@ -1021,9 +1033,16 @@ class MainWindow(QMainWindow):
             tr = self.session.tracker
             if tr is not None and tr.store is not None and cut is not None:
                 tr.store.save(prj.cut_dir(cut) / "tracks.recovery.npz")
+                self._note_recovery(prj, prj.cut_dir(cut) / "tracks.recovery.npz")
             self.saved_lbl.done(f"복구본 자동 저장 {time.strftime('%H:%M')}")
         except Exception:
             pass
+
+    def _note_recovery(self, prj, path) -> None:
+        """(12/05) a recovery file this window's autosave wrote: save() removes it by name. When the project's leftovers were not cleared yet
+        in this window (_recovery_at), the first save searches the folders once, as before."""
+        if getattr(self, "_recovery_at", None) == str(prj.path) and getattr(self, "_recovery_files", None) is not None:
+            self._recovery_files.add(str(path))
 
     def _emergency_save(self, *_):
         try:
