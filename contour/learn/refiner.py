@@ -575,12 +575,19 @@ def geo_aug(img: np.ndarray, t: np.ndarray, rng, max_deg: float = 15.0, scale=(0
     return out, ((q - [w / 2.0, h / 2.0]) / CROP).astype(np.float32)
 
 
+_TORCH = []
+
+
 def torch_available() -> bool:
-    try:
-        import torch  # noqa: F401
-        return True
-    except Exception:
-        return False
+    """Whether torch is installed. (12/05) Asked on the UI thread after an analysis (maybe_self_train): importing torch there to answer held
+    the screen 5.5 to 5.9 s (freeze.log 11/18 to 11/21). Found without importing it; the training imports it on its own thread."""
+    if not _TORCH:
+        try:
+            import importlib.util
+            _TORCH.append(importlib.util.find_spec("torch") is not None)
+        except Exception:
+            _TORCH.append(False)
+    return _TORCH[0]
 
 
 def train_new_version(progress: Optional[Callable[[float, str], None]] = None, epochs: int = 40,
