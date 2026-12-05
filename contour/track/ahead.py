@@ -32,9 +32,17 @@ def frames_ahead() -> int:
     import os
     v = os.environ.get("DIAP_AHEAD", "")
     try:
-        return max(0, int(v)) if v != "" else int(N)
+        n = max(0, int(v)) if v != "" else int(N)
     except ValueError:
-        return int(N)
+        n = int(N)
+    try:
+        # (12/05) low-memory mode (core.memguard: 설정, or a render's that is under way): every frame read on the spot
+        from ..core import memguard as MG
+        if v == "" and MG.low():
+            return 0
+    except Exception:
+        pass
+    return n
 
 
 _ANALYSIS = object()

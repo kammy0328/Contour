@@ -55,6 +55,7 @@ class AppSettings:
     view: str = ""
     proxy_long_side: int = 1920
     gpu: str = "auto"                     # auto | cuda | dml | coreml | cpu (which a model gets: track/backend.py)
+    low_memory: bool = False              # (12/05) always in low-memory mode (core/memguard.py): one person, one mask, one frame at a time, small caches
     render_parallel: str = "auto"         # (1.26.3) auto: the people of a frame prepared side by side as the RAM allows (core/perf.py); off: one after the other
     rtx: str = "off"                      # (1.27) auto: the models checked on NVIDIA's TensorRT for RTX run on it where the GPU takes it (RTX 30 and later; track/backend.py);
                                           # off (the default, for the user to switch on: 설정 > TensorRT RTX 가속): CUDA only. An analysis with it is a third faster, its mattes

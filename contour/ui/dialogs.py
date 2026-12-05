@@ -216,6 +216,24 @@ class SettingsDialog(QDialog):
         self.rtx.setEnabled(self.gpu.currentData() in ("auto", "cuda"))
         if _sys.platform == "win32" or _sys.platform.startswith("linux"):
             form.addRow("", rrow)
+        # (12/05) a computer that is always short of memory (8 to 16 GB, or always with other programs open): core/memguard.py
+        self.lowmem = QCheckBox("저메모리 모드")
+        self.lowmem.setChecked(bool(getattr(s, "low_memory", False)))
+        try:
+            from ..core import perf as _PF
+            _ram = _PF.ram_gb()
+            lm_txt = f"이 컴퓨터 RAM {_ram:.0f} GB" + (" · 켜는 것을 권장" if 0 < _ram < 20 else "")
+        except Exception:
+            lm_txt = ""
+        self.lowmem.setToolTip("렌더할 때 한 사람·한 마스크·한 프레임씩 처리하고, 다음 프레임 미리 만들기를 끄고, 프레임·재생 캐시를 줄입니다. "
+                               "결과는 같고 느려집니다.\n꺼 두어도 렌더 중 메모리가 부족해지면(다른 프로그램을 같이 켠 경우 등) 그 렌더는 "
+                               "자동으로 이렇게 바뀌고, 메모리 부족으로 실패한 프레임은 기다렸다가 다시 처리합니다.")
+        lmrow = QWidget()
+        lml_ = QHBoxLayout(lmrow)
+        lml_.setContentsMargins(0, 0, 0, 0)
+        lml_.addWidget(self.lowmem)
+        lml_.addWidget(Wd.label(lm_txt, "Faint", 11), 1)
+        form.addRow("메모리", lmrow)
         mb = QPushButton("모델 관리…")
         mb.setToolTip("작업별로 필요한 모델과 이 컴퓨터에 있는 모델, 모델 패키지 가져오기(인터넷 없이 폴더·zip에서)")
         mb.clicked.connect(self._models)
@@ -386,6 +404,7 @@ class SettingsDialog(QDialog):
             s.gpu = self.gpu.currentData()
             from ..track.models import reset_providers
             reset_providers()
+        s.low_memory = self.lowmem.isChecked()
         rtx = "auto" if self.rtx.isChecked() else "off"
         if str(getattr(s, "rtx", "off") or "off") != rtx:
             s.rtx = rtx

@@ -107,20 +107,54 @@ def _off() -> bool:
         return False
 
 
+PERSON_GB = 0.8      # (12/05) what one more person prepared side by side takes at its peak (LNGSHOT 024, 4 faces, 4K: 9.7 -> 12.5 GB with 4)
+
+
+def _short() -> tuple:
+    """(low mode on, GB free now or -1): what memguard says (12/05)."""
+    try:
+        from . import memguard as MG
+        return MG.low(), MG.free_gb()
+    except Exception:
+        return False, -1.0
+
+
+def _reduced() -> bool:
+    try:
+        from . import memguard as MG
+        return MG.reduced()
+    except Exception:
+        return False
+
+
 def prep_threads(ram: Optional[float] = None, cores: Optional[int] = None) -> int:
-    """People of one frame prepared side by side (engine.PREP_THREADS when it is not set)."""
+    """People of one frame prepared side by side (engine.PREP_THREADS when it is not set). (12/05) In low mode one; else no more than the
+    memory free now has room for (PERSON_GB each above the render's reserve): other programs open take from it."""
     e = _env_int("CONTOUR_PREP_THREADS")
     if e is not None:
         return max(1, e)
     if _off():
         return 1
+    lowm, free = _short() if ram is None else (False, -1.0)
+    if lowm:
+        return 1
     ram = ram_gb() if ram is None else float(ram)
     cores = int(cores or os.cpu_count() or 1)
     if ram >= 28 and cores >= 8:
-        return 4
-    if ram >= 20 and cores >= 4:
-        return 2
-    return 1
+        n = 4
+    elif ram >= 20 and cores >= 4:
+        n = 2
+    else:
+        n = 1
+    if free >= 0 and n > 1:
+        n = max(1, min(n, int((free - RENDER_RESERVE_GB) // PERSON_GB)))
+    if _reduced():
+        try:
+            from . import memguard as MG
+            n = min(n, int(MG.REDUCED_PREP))
+        except Exception:
+            n = min(n, 2)
+    return n
 
 
 def mask_threads(people: int, ram: Optional[float] = None, cores: Optional[int] = None) -> int:
@@ -130,6 +164,15 @@ def mask_threads(people: int, ram: Optional[float] = None, cores: Optional[int] 
         return max(0, e)
     if _off():
         return 0
+    if ram is None:
+        lowm, free = _short()
+        try:
+            from . import memguard as MG
+            tight = MG.TIGHT_GB
+        except Exception:
+            tight = 4.0
+        if lowm or (0 <= free < tight) or _reduced():
+            return 0                     # (12/05) one mask after the other when memory is short
     ram = ram_gb() if ram is None else float(ram)
     cores = int(cores or os.cpu_count() or 1)
     if ram >= 28 and cores >= 8:
@@ -262,6 +305,8 @@ class FrameGate:
             self._hinted = True
             self.per = self.PER_MP[1 if whole else 0] * self.mp
             between = 4.0 + 0.4 * self.people               # what the render holds between frames (pools, the masks kept, frames read ahead)
+            if _reduced():
+                between = 2.5 + 0.3 * self.people           # (12/05, memguard reduced: nothing made ahead, the frames' cache small, fewer frames read)
             free, p = self._free(), self._proc()
             if free < 0:
                 n = self.workers
@@ -270,6 +315,18 @@ class FrameGate:
                 room = free + took - self.reserve - between  # (what the render has taken so far is part of `between`)
                 n = int(max(1, min(self.workers, room // self.per)))
             self.slots = self.first = n
+            self._changed, self._least = self._clock(), float("inf")
+            self._cond.notify_all()
+
+    def to_one(self) -> None:
+        """(12/05, memguard) one frame retouched at a time from now on: out of memory, or low mode."""
+        with self._cond:
+            if self.slots > 1:
+                self.shrunk += 1
+            self.slots = 1
+            self.workers = 1                 # (not given back while this render runs)
+            self.on = True                   # (also where the gate was off: CONTOUR_FRAME_GATE=0)
+            self._hinted = True
             self._changed, self._least = self._clock(), float("inf")
             self._cond.notify_all()
 
@@ -419,6 +476,10 @@ def raw_ahead(people: int = 1, ram: Optional[float] = None, cores: Optional[int]
             pass
     if _off():
         return 0, 0
+    if ram is None:
+        lowm, free = _short()
+        if lowm or (0 <= free < RAW_AHEAD_MIN_FREE_GB + 2.0) or _reduced():
+            return 0, 0                  # (12/05) nothing made ahead when the render starts short of memory
     ram = ram_gb() if ram is None else float(ram)
     cores = int(cores or os.cpu_count() or 1)
     if ram >= 28 and cores >= 18:
