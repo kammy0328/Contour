@@ -26,6 +26,7 @@ DIAP runs these programs and models. The models are downloaded on first use (설
 | SAM 2.1 (Meta; ONNX exports by onnx-community, square-zero-labs) | fallback masks, video tracking | Apache-2.0 |
 | Robust Video Matting (PeterL1n) | soft hair edges of the person matte | GPL-3.0 (its terms apply when DIAP is handed to others; DIAP is used in house) |
 | DIAP spot detector (shipped, `spotnet_v1.onnx`) | blemish finding | DIAP's own |
+| DIAP part model (shipped, `partnet_v1.onnx`, learn/partnet.py) | the part layer (skin, face, hair, clothing, hand, lips, nose, ear, eye, eyebrow) where SAM 3.1 is not downloaded or the fast model is chosen | DIAP's own; taught by SAM 3.1's answers on DIAP's own projects (SAM License: what SAM 3.1's output teaches may be used commercially); ResNet-34 start from torchvision's ImageNet weights (BSD-3-Clause) |
 
 ## Not used unless switched on by hand (non-commercial)
 

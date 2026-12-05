@@ -234,6 +234,15 @@ class SettingsDialog(QDialog):
         lml_.addWidget(self.lowmem)
         lml_.addWidget(Wd.label(lm_txt, "Faint", 11), 1)
         form.addRow("메모리", lmrow)
+        # (12/06) who makes a cut's part layer (track.partlayer.part_model)
+        self.partm = QComboBox()
+        self.partm.addItem("자동 (SAM 3.1, 없으면 빠른 부위 모델)", "auto")
+        self.partm.addItem("빠른 부위 모델 (시험)", "student")
+        self.partm.setCurrentIndex(max(0, self.partm.findData(str(getattr(s, "part_model", "auto") or "auto"))))
+        self.partm.setToolTip("부위 레이어(피부·입술·눈·눈썹·코·손 등 10개 부위)를 만드는 모델입니다.\n"
+                              "자동: SAM 3.1(얼굴당 약 0.7초)로 만들고, SAM 3.1이 없을 때만 앱에 들어 있는 빠른 부위 모델을 씁니다.\n"
+                              "빠른 부위 모델: SAM 3.1의 결과로 학습한 모델, 얼굴당 약 20ms. 피부·얼굴은 SAM과 비슷하고 눈·눈썹·역광 머리는 덜 정확합니다(시험). 이미 만든 레이어는 그대로 씁니다.")
+        form.addRow("부위 레이어", self.partm)
         mb = QPushButton("모델 관리…")
         mb.setToolTip("작업별로 필요한 모델과 이 컴퓨터에 있는 모델, 모델 패키지 가져오기(인터넷 없이 폴더·zip에서)")
         mb.clicked.connect(self._models)
@@ -405,6 +414,7 @@ class SettingsDialog(QDialog):
             from ..track.models import reset_providers
             reset_providers()
         s.low_memory = self.lowmem.isChecked()
+        s.part_model = str(self.partm.currentData() or "auto")
         rtx = "auto" if self.rtx.isChecked() else "off"
         if str(getattr(s, "rtx", "off") or "off") != rtx:
             s.rtx = rtx

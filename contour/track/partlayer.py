@@ -59,6 +59,46 @@ def ready() -> bool:
         return False
 
 
+# (12/06) the part student (learn/partnet.py): a small network taught by SAM 3.1's answers, the same ten parts round a face in some tens of ms
+# (SAM 3.1: about 0.7 s). Shipped with the app; used where settings.part_model says, and where SAM 3.1 is not downloaded.
+STUDENT_FILE = Path(__file__).resolve().parent / "data" / "partnet_v1.onnx"
+
+
+def student_ready() -> bool:
+    return STUDENT_FILE.is_file()
+
+
+def part_model() -> str:
+    """'student' or 'sam31': which makes a new part layer. settings.part_model 'auto' (default): SAM 3.1 when downloaded, else the student
+    (v1 on held-out footage: skin and face as SAM 3.1's, eyes, brows and backlit hair less sure); 'student' asks for it. DIAP_PART_MODEL overrides."""
+    import os
+    v = os.environ.get("DIAP_PART_MODEL", "")
+    if not v:
+        try:
+            from ..core.settings import settings
+            v = getattr(settings(), "part_model", "auto") or "auto"
+        except Exception:
+            v = "auto"
+    if v == "student" and student_ready():
+        return "student"
+    if ready() or not student_ready():
+        return "sam31"
+    return "student"
+
+
+def can_build() -> bool:
+    """A part layer can be made now (the student shipped, or SAM 3.1 downloaded)."""
+    return DATA_FILE.is_file() and (student_ready() or ready())
+
+
+def make_finder():
+    """The finder part_model() names."""
+    if part_model() == "student":
+        from ..learn.partnet import PartStudent
+        return PartStudent(str(STUDENT_FILE))
+    return PartFinder()
+
+
 def face_size(lm: np.ndarray) -> float:
     L = np.asarray(lm, np.float32)[:, :2]
     return max(float(np.hypot(*(L[16] - L[0]))), 1.2 * float(np.hypot(*(L[8] - L[27]))))
@@ -386,7 +426,10 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
         tracker.__dict__.pop("_part_lru", None)
     if not todo and not lack:
         return dict(frames=0, crops=0, free=0, filled=0, dropped=n_out, seconds=0.0, empty=[], stats={}) if n_out else None
-    pf = finder or PartFinder()
+    pf = finder or make_finder()
+    student = getattr(pf, "MODEL", "sam31") == "student"
+    if student:
+        free = False                 # the student looks at a face's box only: it cannot find faces on the whole picture
     t_start = time.time()
     done, empty, n_free = 0, [], 0
     ts = sorted(set(todo) | set(lack))
@@ -455,7 +498,7 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
         if n_fill is None:
             return None
     _state_file(d).write_text(json.dumps(dict(version=VERSION, phrases=list(PHRASES), frames=int(N), size=[w, h], region=REGION, down=DOWN,
-                                              score=SCORE, made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
+                                              score=SCORE, model="student" if student else "sam31", made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
     tracker.__dict__.pop("_part_lru", None)
     return dict(frames=len(ts), crops=done, free=n_free, filled=n_fill, dropped=n_out, seconds=round(time.time() - t_start, 1), empty=empty, stats=dict(pf.stats))
 

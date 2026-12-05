@@ -130,5 +130,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "mem-1205: 메모리 부족 대응 (memguard). 64케이스 전부 동일 (12/05)"
+ },
+ {
+  "tree": "addc07cb53ef",
+  "code": "67f06dda2e3d",
+  "run": "R17_partnet",
+  "at": "2026-12-06 07:30:16",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "partnet-1206: 빠른 부위 모델 (SAM 3.1 없을 때/선택 시). 64케이스 전부 동일 (12/06)"
  }
 ]

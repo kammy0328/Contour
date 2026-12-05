@@ -162,6 +162,7 @@ def main(argv=None) -> int:
         data, onnx = ROOT / "contour" / "track" / "data", ROOT / "assets" / "onnx"
         # the models that are part of the app, each with an input of the kind it gets in use
         files = {"spotnet_v1.onnx": (data / "spotnet_v1.onnx", lambda: {"x": f32(1, 4, 128, 128)}),
+                 "partnet_v1.onnx": (data / "partnet_v1.onnx", lambda: {"image": f32(1, 3, 320, 320) * 4 - 2}),
                  "mp_selfie_multiclass_256.onnx": (data / "mp_selfie_multiclass_256.onnx",
                                                    lambda: {"input_29": f32(1, 256, 256, 3)}),
                  "warp_plane.onnx": (onnx / "warp_plane.onnx",
