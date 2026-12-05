@@ -416,6 +416,39 @@ class Segmenter:
         return masks[bi].astype(np.float32), float(iou[bi])
 
 
+ENC_FAST = True     # (12/05) the encoder with its ConvTranspose written as MatMul (data/sam31_encoder_gpu2.onnx) on CUDA; False: as before
+
+
+def _encoder_fast(d: Path, enc_path: Path) -> Path:
+    """(12/05) SAM 3.1's encoder graph with its six 2x2 transposed convolutions written as a matrix product and a reshuffle
+    (tools/models/sam31_encoder_gpu2.py): at opset 23 onnxruntime's CUDA provider has no ConvTranspose and they ran on the CPU, 0.25 s
+    of the 0.47 s an encode took; written so the whole encoder runs on the GPU (0.18 s). It reads the same weights file. Put beside the
+    weights when the graph there is the one it was made from (this folder's image-encoder-gpu.onnx is ours, same size) and the GPU is
+    CUDA; anything else, or DIAP_SAM_ENC_FAST=0: the graph as before. fp16 products: the outputs differ by fp16 rounding (the part
+    layer's masks by at most 1/255 on 0.1 % of values)."""
+    try:
+        if not ENC_FAST or os.environ.get("DIAP_SAM_ENC_FAST", "1") == "0" or enc_path.name != "image-encoder-gpu.onnx":
+            return enc_path
+        names = [p if isinstance(p, str) else p[0] for p in M.providers()]
+        if "CUDAExecutionProvider" not in names:
+            return enc_path
+        here = Path(__file__).parent / "data"
+        src, base = here / "sam31_encoder_gpu2.onnx", here / "sam31_encoder_gpu.onnx"
+        if not (src.is_file() and base.is_file() and enc_path.is_file() and (d / "image-encoder.onnx.data").is_file()):
+            return enc_path
+        if enc_path.stat().st_size != base.stat().st_size:
+            return enc_path
+        dst = d / "image-encoder-gpu2.onnx"
+        if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
+            import shutil
+            tmp = d / "image-encoder-gpu2.onnx.part"
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
+        return dst
+    except Exception:
+        return enc_path
+
+
 class Segmenter31:
     """SAM 3.1 image predictor (ONNX export by smile-forge, SAM License): same contract as Segmenter.
 
@@ -432,6 +465,8 @@ class Segmenter31:
         alt = os.environ.get("DIAP_SAM_ENCODER", "")          # another build of the encoder (tests)
         if alt and Path(alt).is_file():
             enc_path = Path(alt)
+        else:
+            enc_path = _encoder_fast(d, enc_path)
         # (1.27) the sessions are the process's own (models.session_kept): the person matte, the clothes pass and a matte
         # made again after an edit use the same ones; the encoder's runs take turns
         self.enc = M.session_kept(enc_path if enc_path.is_file() else d / "image-encoder.onnx")
