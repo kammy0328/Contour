@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 import cv2
+import os
 import numpy as np
 
 from . import field as F
@@ -169,6 +170,15 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
     finally:
         M.READER_THREADS, M.ENCODE_THREADS = keep_
         RE.use_consts(consts_before)
+        try:
+            # (12/05) low mode and the small caches are this render's: the next starts from what the computer has then
+            from ..core import memguard as MG
+            if os.environ.get("DIAP_LOW_MEMORY", "") != "1":
+                MG.set_low(False)
+            MG.set_reduced(False)
+            MG.restore()
+        except Exception:
+            pass
 
 
 def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progress: Progress = None,
@@ -384,6 +394,60 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             n_workers = n_ra
             gate = PF.FrameGate(n_workers, people=sum(1 for p_ in cut.targets()) or 1, megapixels=W * H / 1e6)
 
+    # (12/05) other programs open, or a computer with little memory: core.memguard. Low mode (one at a time everywhere, small caches) from the
+    # start when one frame's work does not fit what is free; out of memory in a frame: that frame again in low mode after a wait; memory
+    # critical: no new frame until the frames under way finish. The frames come out the same, only slower.
+    from ..retouch import rawahead as RA
+    from ..core import memguard as MG
+    people_ = sum(1 for p_ in cut.targets()) or 1
+    mg_ = {"oom": 0, "waits": 0, "waited": False}
+
+    def tell(msg):
+        if progress:
+            try:
+                progress(rep.frames / max(1, n), msg)
+            except Exception:
+                pass
+
+    def low_now(reason):
+        if MG.set_low(True, reason):
+            rep.warnings.append("메모리 부족 대응: " + reason + " → 한 사람·한 프레임씩, 미리 만들기 끔, 캐시 축소 (결과는 같고 느려짐)")
+        gate.to_one()
+        if tracker is not None:
+            RA.stop_for_render(tracker)      # (frames made ahead hold memory; made in line from here)
+        MG.squeeze()
+
+    if MG.on():
+        free0 = MG.free_gb()
+        # graded (j3039b: low mode from 5 GB free took 2.4x the time, where fewer side by side was enough): under need_low one at a time
+        # everywhere; between need_low and need_full fewer side by side (perf: people by the memory free, no masks side by side under
+        # TIGHT_GB, nothing made ahead, the gate's frames by its room), said once; above it as before
+        need_full = 4.0 + 0.4 * people_ + 0.42 * W * H / 1e6     # (perf.FrameGate: what a render holds between frames and a frame on the whole picture)
+        need_low = MG.LOW_START_GB + 0.25 * people_ + 0.06 * W * H / 1e6
+        if MG.low():
+            low_now(MG.why() or "저메모리 모드 (DIAP_LOW_MEMORY)")
+        elif 0 <= free0 < need_low:
+            low_now(f"남은 메모리 {free0:.1f} GB")
+        elif 0 <= free0 < need_full:
+            MG.set_reduced(True)
+            MG.squeeze()                     # (the decoded frames' cache small: room for a second frame retouched at once)
+            rep.warnings.append(f"메모리 부족 대응: 남은 메모리 {free0:.1f} GB → 동시 처리를 줄이고 미리 만들기 끔 (결과는 같음)")
+
+    def with_retry(t_, fn):
+        """fn() again after a wait in low mode when it ran out of memory (memguard.RETRIES times)."""
+        tries = 0
+        while True:
+            try:
+                return fn()
+            except Exception as e:
+                if not (MG.on() and MG.is_oom(e)) or tries >= MG.RETRIES or (cancel and cancel()):
+                    raise
+                tries += 1
+                mg_["oom"] += 1
+                low_now(f"프레임 {t_}에서 메모리 부족")
+                MG.wait_for(MG.LOW_GB, timeout=MG.WAIT_S if not mg_["waited"] else MG.WAIT_AGAIN_S, tell=tell, cancel=cancel)
+                mg_["waited"] = True
+
     pc_off = [False]
 
     def prepare_(t_):
@@ -461,7 +525,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
 
     def process(t_, planes_):
         with gate.frame(t_):
-            return _process(t_, planes_)
+            return with_retry(t_, lambda: _process(t_, planes_))
 
     def _process(t_, planes_):
         if knee_look is not None:
@@ -567,9 +631,21 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
                 if planes is None:
                     rep.warnings.append(f"프레임 {t}에서 디코딩이 끝났습니다.")
                     break
+                if MG.on() and MG.level() == "critical":
+                    # (12/05) no new frame while memory is critical: the frames under way finish first, then a wait for memory
+                    while pending and MG.level() == "critical":
+                        t0_, s0_, fut = pending.popleft()
+                        pl0, fr0, outp0 = fut.result()
+                        emit(t0_, s0_, pl0, fr0, outp0)
+                    if MG.level() == "critical":
+                        mg_["waits"] += 1
+                        low_now(f"남은 메모리 {max(0.0, MG.free_gb()):.1f} GB")
+                        MG.wait_for(MG.LOW_GB, timeout=MG.WAIT_S if not mg_["waited"] else MG.WAIT_AGAIN_S, tell=tell, cancel=cancel)
+                        mg_["waited"] = True
                 src_copy = [np.array(p_, copy=True) for p_ in planes] if steadier is not None else None
                 pending.append((t, src_copy, pool.submit(process, t, planes)))
-                while len(pending) > n_workers * 2 or (pending and pending[0][2].done()):
+                while len(pending) > (2 if MG.low() else (gate.slots * 2 + 1 if MG.reduced() else n_workers * 2)) \
+                        or (pending and pending[0][2].done()):
                     t0_, s0_, fut = pending.popleft()
                     pl0, fr0, outp0 = fut.result()
                     emit(t0_, s0_, pl0, fr0, outp0)
@@ -609,10 +685,17 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             if planes is None:
                 rep.warnings.append(f"프레임 {t}에서 디코딩이 끝났습니다.")
                 break
+            if MG.on() and MG.level() == "critical":
+                mg_["waits"] += 1
+                low_now(f"남은 메모리 {max(0.0, MG.free_gb()):.1f} GB")
+                MG.wait_for(MG.LOW_GB, timeout=MG.WAIT_S if not mg_["waited"] else MG.WAIT_AGAIN_S, tell=tell, cancel=cancel)
+                mg_["waited"] = True
             src_copy = [np.array(p_, copy=True) for p_ in planes] if steadier is not None else None
-            rf = prep_frame(t)
-            if rf is not None:
-                planes = RE.apply_planes(planes, subs, maxv, pf, rf, 1.0, disp_, info.color_range)
+
+            def one_(t_=t, planes_=planes):
+                rf_ = prep_frame(t_)
+                return RE.apply_planes(planes_, subs, maxv, pf, rf_, 1.0, disp_, info.color_range) if rf_ is not None else planes_
+            planes = with_retry(t, one_)
             if RE.FRAME_SMOOTH:
                 planes = RE.frame_smooth(planes, subs, maxv, pf, t, info.color_range)
             if RE.FRAME_SPOTS:
@@ -664,8 +747,11 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
         else:
             w.close()
     rep.seconds = time.time() - t_start
+    if mg_["oom"] or mg_["waits"] or MG.low():
+        rep.accel = (rep.accel + " · " if rep.accel else "") + (f"메모리 부족 대응 (다시 처리 {mg_['oom']}번, 대기 {mg_['waits']}번)"
+                                                                  if (mg_["oom"] or mg_["waits"]) else "저메모리 모드")
     if parallel and n_workers > 1:
-        rep.accel = (rep.accel + " · " if rep.accel else "") + f"프레임 {n_workers}개 동시 처리"
+        rep.accel = (rep.accel + " · " if rep.accel else "") + (f"프레임 {n_workers}개 동시 처리" if not MG.low() else "한 프레임씩")
         if gate.summary():
             rep.accel += " (" + gate.summary() + ")"
     return rep

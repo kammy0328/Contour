@@ -119,5 +119,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "debug2-1205: 저장 시 복구 파일 이름 삭제, torch 확인 import 없이. 64케이스 전부 동일 (12/05)"
+ },
+ {
+  "tree": "bdb2626e2fd1",
+  "code": "3ffa7f38d390",
+  "run": "R16_mem",
+  "at": "2026-12-05 23:36:41",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "mem-1205: 메모리 부족 대응 (memguard). 64케이스 전부 동일 (12/05)"
  }
 ]

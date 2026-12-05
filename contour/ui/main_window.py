@@ -292,6 +292,25 @@ class MainWindow(QMainWindow):
         self._open_done.connect(self._cut_opened_bg)
         self._relinked.connect(self._relink_done)
         self._hand = _handoff()                 # (made here, on the UI thread)
+        # (12/05) memory running short while the app is open (other programs): the preview's caches made small, and said once (core.memguard)
+        try:
+            import weakref as _wr
+            from ..core import memguard as _MG
+            _wref = _wr.ref(self)
+            hand_ = self._hand
+            self._memwatch = _MG.Watch(tell=lambda msg: hand_.done.emit(_wref, "_mem_toast", (msg,)))
+            self._memwatch.busy = lambda: (lambda w_: w_ is not None and getattr(w_, "job", None) is not None)(_wref())
+            def _alive(w_=_wref):
+                try:
+                    import shiboken6
+                    o_ = w_()
+                    return o_ is not None and shiboken6.isValid(o_)
+                except Exception:
+                    return False
+            self._memwatch.alive = _alive
+            self._memwatch.start()
+        except Exception:
+            traceback.print_exc()
         self.cutlist.cutSelected.connect(self._open_cut_clicked)
         self.cutlist.addRequested.connect(self.add_cuts)
         self.cutlist.action.connect(self._cut_action)
@@ -1035,6 +1054,12 @@ class MainWindow(QMainWindow):
                 tr.store.save(prj.cut_dir(cut) / "tracks.recovery.npz")
                 self._note_recovery(prj, prj.cut_dir(cut) / "tracks.recovery.npz")
             self.saved_lbl.done(f"복구본 자동 저장 {time.strftime('%H:%M')}")
+        except Exception:
+            pass
+
+    def _mem_toast(self, msg: str) -> None:
+        try:
+            self.toast(msg, kind="warn")
         except Exception:
             pass
 
@@ -5131,6 +5156,10 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         self.hide()                              # (a job was running: saved only now)
+        try:
+            self._memwatch.stop()
+        except Exception:
+            pass
         self.activity.flush()
         self.edit_worker.stop()
         self.edit_worker.wait(3000)

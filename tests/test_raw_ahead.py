@@ -352,6 +352,7 @@ def test_short_of_memory_a_render_retouches_fewer_frames_at_once_and_makes_the_s
     """Four frames at once filled the 31 GB PC on a cut of six people (j2896a). With little memory free the frames are
     retouched one at a time: the same file, told in the render's summary."""
     monkeypatch.delenv("CONTOUR_FRAME_GATE", raising=False)
+    monkeypatch.setenv("DIAP_MEMGUARD", "0")                    # (the gate alone here; memguard's waits and low mode: test_memguard_render_1205)
     one, r1 = _render_threads(monkeypatch, "1", lambda: 64.0)
     many, r3 = _render_threads(monkeypatch, "3", lambda: 64.0)
     assert np.array_equal(one, many) and "메모리에 맞춰" not in r3.accel and "프레임 3개 동시 처리" in r3.accel
