@@ -224,7 +224,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
                 and getattr(tracker.store, "has_face", False):
             from ..track import partlayer as PLY
             if not PLY.has(tracker):
-                if PLY.models_missing():
+                if not PLY.can_build():
                     rep.warnings.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
                 else:
                     a_, b_ = cut.work_range
