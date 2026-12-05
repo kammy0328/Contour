@@ -97,5 +97,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "speed-paint-1205: 페인트·머리카락 결합과 얼굴 사전확률을 박스에서, SAM 3.1 인코더(ConvTranspose→MatMul)·finder(업샘플→Expand) 그래프. 64케이스 전부 동일 (12/05)"
+ },
+ {
+  "tree": "4054cb044e3f",
+  "code": "f3c4ae21ba19",
+  "run": "R14_debug",
+  "at": "2026-12-05 17:34:09",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "debug-1205: UI 스레드 GC, 리더 누수, 스레드 결과 전달, 마스크 안정화 박스. 64케이스 전부 동일 (12/05)"
  }
 ]
