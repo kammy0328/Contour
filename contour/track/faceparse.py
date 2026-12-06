@@ -393,6 +393,30 @@ def occluder_mask(occ: list, M_: np.ndarray, size: int = SIZE) -> np.ndarray:
     return np.clip(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 3.0) * 1.5, 0, 1)
 
 
+# (12/06) a dark face (colour light, a dark hall: 2611 LNGSHOT PREP 012 t22, 051 t34, "피부 마스크가 일부만") is parsed on its crop brightened by
+# CLAHE (Lab L) as well, and the two answers mixed by how dark the face is. Against SAM 3.1's parts on 150 dark faces: face skin 0.57 -> 0.67, hair
+# 0.29 -> 0.43 (IoU); dim faces 0.64 -> 0.70; faces of normal brightness are not touched (the crop's middle at DARK_CLAHE[0] of full scale and up).
+# (median luma of the crop's middle from which the brightened crop counts .. counts in full, CLAHE clip, tiles); None: off
+DARK_CLAHE = (0.40, 0.30, 2.0, 8)
+
+
+def dark_weight(crop512: np.ndarray) -> float:
+    """0..1: how much of the brightened crop's answer a face takes (DARK_CLAHE), by the median luma of the crop's middle (the face)."""
+    if DARK_CLAHE is None:
+        return 0.0
+    h, w = crop512.shape[:2]
+    c = crop512[h // 4: 3 * h // 4, w // 4: 3 * w // 4].astype(np.float32)
+    med = float(np.median(0.299 * c[..., 0] + 0.587 * c[..., 1] + 0.114 * c[..., 2])) / 255.0
+    hi, lo = float(DARK_CLAHE[0]), float(DARK_CLAHE[1])
+    return float(np.clip((hi - med) / max(hi - lo, 1e-6), 0.0, 1.0))
+
+
+def brighten(crop512: np.ndarray) -> np.ndarray:
+    lab = cv2.cvtColor(crop512, cv2.COLOR_RGB2LAB)
+    lab[..., 0] = cv2.createCLAHE(float(DARK_CLAHE[2]), (int(DARK_CLAHE[3]), int(DARK_CLAHE[3]))).apply(lab[..., 0])
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+
+
 class MPFaceParser:
     """Google MediaPipe Selfie Multiclass (Apache-2.0; converted to ONNX and shipped with the app) on the same
     landmark-aligned face crop as FaceParser. It gives background, hair, body skin, face skin, clothes and
@@ -450,6 +474,9 @@ class MPFaceParser:
         crop = cv2.warpAffine(rgb_u8, M_, (SIZE, SIZE), flags=cv2.INTER_AREA if M_[0, 0] < 1 else cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_REPLICATE)
         pr = self.probs(crop)
+        wd = dark_weight(crop)
+        if wd > 0:
+            pr = (1.0 - wd) * pr + wd * self.probs(brighten(crop))
         lmc = np.c_[np.asarray(lm, np.float64)[:, :2], np.ones(len(lm))] @ M_.T
         up = lambda a: cv2.resize(a.astype(np.float32), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)
         feat = feature_mask(lmc)
