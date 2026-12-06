@@ -97,3 +97,18 @@ def test_a_forearm_alone_or_a_few_points_is_not_a_hand(RE):
     st.hand[0, 1, :3, :2] = [[100, 100], [110, 100], [105, 110]]
     st.hand[0, 1, :3, 2] = 3.0
     assert RE._frame_hands(st, 1, (300, 300), 1.0, 1.0, 100.0, arms=False) is None
+
+
+def test_unsure_whole_body_hand_points_are_not_a_hand(RE):
+    """(R22 sunrise c011) no hand tracking in the cut, the whole-body model's hand points 1.7 ~ 2.9 sure on the jaw: not a hand for the marks."""
+    P, N = 1, 2
+    st = types.SimpleNamespace(present=np.ones((P, N), bool), has_hands=False,
+                               hand=np.full((P, N, 42, 3), np.nan, np.float32), hand_raw=np.full((P, N, 42, 3), np.nan, np.float32),
+                               final=np.full((P, N, 17, 3), np.nan, np.float32))
+    ang = np.linspace(0, 2 * np.pi, 21, endpoint=False)
+    for t, cf in ((0, 2.0), (1, 4.5)):
+        st.hand_raw[0, t, :21, 0] = 100 + 20 * np.cos(ang)
+        st.hand_raw[0, t, :21, 1] = 120 + 20 * np.sin(ang)
+        st.hand_raw[0, t, :21, 2] = cf
+    assert RE._frame_hands(st, 0, (300, 300), 1.0, 1.0, 100.0, arms=False, raw_sure=RE.HAND_RAW_SURE) is None
+    assert RE._frame_hands(st, 1, (300, 300), 1.0, 1.0, 100.0, arms=False, raw_sure=RE.HAND_RAW_SURE) is not None

@@ -2930,7 +2930,7 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
                     Lf_ = np.asarray(jj.face, np.float32)[:, :2]
                     wfp_ = float(np.hypot(*(Lf_[16] - Lf_[0]))) * float(px_.sx)
                     pw_, ph_ = rf.proxy_wh
-                    fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_, arms=bool(FACE_MARK_ARMS)) if np.isfinite(wfp_) else None
+                    fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_, arms=bool(FACE_MARK_ARMS), raw_sure=float(HAND_RAW_SURE)) if np.isfinite(wfp_) else None
                     jj.fhands = None if fh_ is None else ((int(ph_), int(pw_)),) + tuple(fh_)
                 except Exception:
                     jj.fhands = None
@@ -3450,9 +3450,11 @@ FACE_MARK_ONE_WAY = True    # the anchor triangle's area (over the face width sq
 
 
 HAND_MIN_POINTS = 6      # (12/07) a hand counts with at least this many of its points seen
+HAND_RAW_SURE = 3.0      # (12/07, R22 sunrise c011 f68~81: no hand in the picture, the whole-body model's hand points 1.7 ~ 2.9 sure, on the jaw) for the face
+HAND_RAW_POINTS = 15     # marks a hand of the whole-body model (no hand tracking in the cut) counts when its points are this sure on average and this many
 
 
-def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool = True):
+def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool = True, raw_sure: float = 0.0):
     """Every hand in the picture on frame t as _hand_area_local gives it ((y0, y1, x0, x1), 0..1 there) at `shape` (sx, sy: source px to it; wf:
     the face's width there), from the same points as hand_guard: tracked hands, else the whole-body model's sure hand points, and the forearms.
     None: no hand."""
@@ -3461,16 +3463,24 @@ def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool 
         for q_ in np.nonzero(st.present[:, t])[0]:
             for side_ in range(2):
                 h_ = None
+                raw_ = False
                 if getattr(st, "has_hands", False):
                     h_ = st.hand[q_, t]
                 if h_ is None or not np.isfinite(np.asarray(h_)[:, :2]).any():
+                    raw_ = True
                     h_ = st.hand_raw[q_, t].copy()
                     h_[~(np.nan_to_num(h_[:, 2]) >= 1.5)] = np.nan
                 h_ = np.asarray(h_)
                 n_ = h_.shape[0]
                 part_ = h_[side_ * (n_ // 2):(side_ + 1) * (n_ // 2)] if n_ >= 42 else (h_ if side_ == 0 else None)
-                if part_ is not None and int(np.isfinite(np.asarray(part_)[:, :2]).all(1).sum()) >= HAND_MIN_POINTS:
-                    hl_.append(part_)
+                if part_ is None:
+                    continue
+                seen_ = np.isfinite(np.asarray(part_)[:, :2]).all(1)
+                if int(seen_.sum()) < HAND_MIN_POINTS:
+                    continue
+                if raw_ and raw_sure > 0 and (int(seen_.sum()) < HAND_RAW_POINTS or float(np.nanmean(np.asarray(part_)[seen_, 2])) < raw_sure):
+                    continue
+                hl_.append(part_)
         arms_ = []
         for q_ in (np.nonzero(st.present[:, t])[0] if arms else ()):
             kq_ = st.final[q_, t]
