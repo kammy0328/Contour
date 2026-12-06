@@ -2930,7 +2930,7 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
                     Lf_ = np.asarray(jj.face, np.float32)[:, :2]
                     wfp_ = float(np.hypot(*(Lf_[16] - Lf_[0]))) * float(px_.sx)
                     pw_, ph_ = rf.proxy_wh
-                    fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_) if np.isfinite(wfp_) else None
+                    fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_, arms=bool(FACE_MARK_ARMS)) if np.isfinite(wfp_) else None
                     jj.fhands = None if fh_ is None else ((int(ph_), int(pw_)),) + tuple(fh_)
                 except Exception:
                     jj.fhands = None
@@ -3391,6 +3391,8 @@ FACE_MARKS = 1.0
 # face's), and the mark filled the hand's edge into the cheek wherever it lay. Now a mark is held off the hands' area on each frame (the hands'
 # keypoint hulls, and past each wrist along its forearm, as HAND_GUARD's: _hand_area_local) by this much; 0: off, as before
 FACE_MARK_HANDS = 1.0
+FACE_MARK_ARMS = False   # (12/07, R21 sunrise c011 f68/f80) the forearms' reach (hand_guard's capsules from elbow and wrist) is not taken as a hand over a mark: in a
+                         # close-up the joints out of the picture are guesses, and the reach of one lay over the jaw where the user's marks are. Hands: their own points
 FACE_MARK_SOFT = 0.7       # the mark's edge: soft over this share of its radius beyond it
 FACE_MARK_RING = 3.0       # the skin it is filled from: within this many radii (the face's skin there, the mark's own disk out)
 # (12/01 WANNAGO p3 f76..100: a face tilted up reads as turned 0.3..0.44 by face_turn and the forehead marks went out while their spots showed)
@@ -3447,7 +3449,10 @@ FACE_MARK_OLD_SKIN = False
 FACE_MARK_ONE_WAY = True    # the anchor triangle's area (over the face width squared) under this share of where the mark was made: fades out by the second
 
 
-def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float):
+HAND_MIN_POINTS = 6      # (12/07) a hand counts with at least this many of its points seen
+
+
+def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool = True):
     """Every hand in the picture on frame t as _hand_area_local gives it ((y0, y1, x0, x1), 0..1 there) at `shape` (sx, sy: source px to it; wf:
     the face's width there), from the same points as hand_guard: tracked hands, else the whole-body model's sure hand points, and the forearms.
     None: no hand."""
@@ -3463,12 +3468,11 @@ def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float):
                     h_[~(np.nan_to_num(h_[:, 2]) >= 1.5)] = np.nan
                 h_ = np.asarray(h_)
                 n_ = h_.shape[0]
-                if n_ >= 42:
-                    hl_.append(h_[side_ * (n_ // 2):(side_ + 1) * (n_ // 2)])
-                elif side_ == 0:
-                    hl_.append(h_)
+                part_ = h_[side_ * (n_ // 2):(side_ + 1) * (n_ // 2)] if n_ >= 42 else (h_ if side_ == 0 else None)
+                if part_ is not None and int(np.isfinite(np.asarray(part_)[:, :2]).all(1).sum()) >= HAND_MIN_POINTS:
+                    hl_.append(part_)
         arms_ = []
-        for q_ in np.nonzero(st.present[:, t])[0]:
+        for q_ in (np.nonzero(st.present[:, t])[0] if arms else ()):
             kq_ = st.final[q_, t]
             for e_, w_ in ((S.L_EL, S.L_WR), (S.R_EL, S.R_WR)):
                 if np.isfinite(kq_[e_, :2]).all() and np.isfinite(kq_[w_, :2]).all():

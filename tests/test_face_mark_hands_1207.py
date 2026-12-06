@@ -80,3 +80,20 @@ def test_frame_hands_from_the_store(RE):
     assert RE._frame_hands(st, 0, (300, 300), 1.0, 1.0, 100.0) is None
     (y0, y1, x0, x1), a = RE._frame_hands(st, 1, (300, 300), 1.0, 1.0, 100.0)
     assert y0 <= 120 < y1 and x0 <= 100 < x1 and float(a[120 - y0, 100 - x0]) > 0.9
+
+
+def test_a_forearm_alone_or_a_few_points_is_not_a_hand(RE):
+    """(R21 sunrise c011) the forearm's reach from guessed joints of a close-up lay over the jaw: for the face marks only hands by their own points,
+    and a hand of fewer than HAND_MIN_POINTS points is none."""
+    P, N = 1, 2
+    st = types.SimpleNamespace(present=np.ones((P, N), bool), has_hands=True,
+                               hand=np.full((P, N, 42, 3), np.nan, np.float32), hand_raw=np.full((P, N, 42, 3), np.nan, np.float32),
+                               final=np.full((P, N, 17, 3), np.nan, np.float32))
+    from contour.track import skeleton as S
+    st.final[0, 0, S.L_EL, :2] = (50, 250)
+    st.final[0, 0, S.L_WR, :2] = (100, 180)
+    assert RE._frame_hands(st, 0, (300, 300), 1.0, 1.0, 100.0, arms=False) is None
+    assert RE._frame_hands(st, 0, (300, 300), 1.0, 1.0, 100.0) is not None
+    st.hand[0, 1, :3, :2] = [[100, 100], [110, 100], [105, 110]]
+    st.hand[0, 1, :3, 2] = 3.0
+    assert RE._frame_hands(st, 1, (300, 300), 1.0, 1.0, 100.0, arms=False) is None

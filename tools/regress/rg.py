@@ -652,7 +652,9 @@ def keep_compare(run: str) -> dict:
             ms, msb = int(s.get("missed", 0)), int(sb.get("missed", 0))
             notes.append("놓친 잡티 %d (기준 %d)" % (ms, msb))
             bad |= ms > msb
-            same = (abs((c or 0) - (cb or 0)) < 1e-9 and lf == lfb and ms == msb)
+            nan_ = lambda x: x is None or x != x
+            same_c = (nan_(c) and nan_(cb)) or (not nan_(c) and not nan_(cb) and abs(c - cb) < 1e-9)
+            same = same_c and lf == lfb and ms == msb
             e.update(verdict="회귀" if bad else ("동일" if same else "변화"), notes=notes)
         out[sid] = e
     return out
