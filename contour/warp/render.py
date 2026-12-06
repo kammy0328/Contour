@@ -495,6 +495,12 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
         if pc_reader is not None and not getattr(rep, "_pc_said", False):
             rep._pc_said = True
             rep.accel = (rep.accel + " · " if rep.accel else "") + f"저장된 분석 {pc_reader.hit}/{pc_reader.hit + pc_reader.miss}"
+            try:
+                bad_ = pc_reader.summary()          # (12/07) frames of the folder that could not be read: prepared again, said once for the cut
+                if bad_:
+                    rep.warnings.append(bad_)
+            except Exception:
+                pass
         if apply_pool is not None:
             try:
                 sa_ = apply_pool.close()
