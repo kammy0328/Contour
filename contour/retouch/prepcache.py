@@ -119,16 +119,24 @@ def _meta(cut, a, b, tag) -> dict:
     return dict(format=FORMAT, cut=str(cut.name), a=int(a), b=int(b), values=values_sig(cut), tag=str(tag or ""))
 
 
-class Writer:
-    """Frames written by a thread of their own (packing and the disk off the caller's way); close() waits for them and writes meta.json last."""
+STAGE = ".writing"         # (12/07) a folder being written: <folder>.writing, put in the folder's place whole when every frame is there
 
-    def __init__(self, d: str, meta: dict, queue: int = 4):
+
+class Writer:
+    """Frames written by a thread of their own (packing and the disk off the caller's way); close() waits for them and writes meta.json last.
+
+    (12/07) The frames go to <folder>.writing; only a complete set takes the folder's place (the one there before stays readable until then and
+    is kept when this one fails, is cancelled or cannot be written). published(folder) is called after that (the cut's other folders cleared)."""
+
+    def __init__(self, d: str, meta: dict, queue: int = 4, published=None):
         import queue as Q
+        import shutil
+        self.final = d
+        d = d + STAGE
+        shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d, exist_ok=True)
-        try:
-            os.remove(os.path.join(d, "meta.json"))       # a folder being written is not one to read from
-        except OSError:
-            pass
+        self.published = published
+        self.extra = {}           # name -> bytes written beside the frames (look.npz)
         self.d, self.meta = d, meta
         self.q = Q.Queue(maxsize=max(1, queue))
         self.err = None
@@ -167,18 +175,36 @@ class Writer:
         self.q.put((int(t), _pickled(rf)))
 
     def close(self, ok: bool = True) -> dict:
+        import shutil
         self.q.put(None)
         self.th.join()
-        if self.err is not None:
-            raise self.err
         want = self.meta.get("b", 0) - self.meta.get("a", 0)
-        if ok and self.n == want:
-            m = dict(self.meta, frames=self.n, bytes=self.bytes)
-            tmp = os.path.join(self.d, "meta.json.tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(m, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, os.path.join(self.d, "meta.json"))
-        return dict(frames=self.n, bytes=self.bytes)
+        done = False
+        try:
+            if self.err is not None:
+                raise self.err
+            if ok and self.n == want:
+                m = dict(self.meta, frames=self.n, bytes=self.bytes)
+                tmp = os.path.join(self.d, "meta.json.tmp")
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(m, f, ensure_ascii=False, indent=1)
+                os.replace(tmp, os.path.join(self.d, "meta.json"))
+                old = self.final + ".old"
+                shutil.rmtree(old, ignore_errors=True)
+                if os.path.isdir(self.final):
+                    os.replace(self.final, old)
+                os.replace(self.d, self.final)
+                shutil.rmtree(old, ignore_errors=True)
+                done = True
+                if self.published is not None:
+                    try:
+                        self.published(self.final)
+                    except Exception:
+                        pass
+        finally:
+            if not done:
+                shutil.rmtree(self.d, ignore_errors=True)      # (the folder before, if any, stays as it was)
+        return dict(frames=self.n, bytes=self.bytes, published=done)
 
 
 def save_cut(cut, tracker, a: int, b: int, root: str, tag: str = "", progress=None, cancel=None) -> dict:
@@ -217,6 +243,7 @@ class Reader:
         self.d, self.meta = d, meta
         self.hit = 0
         self.miss = 0
+        self.bad = []           # [(t, why)]: frames whose file could not be read
 
     @classmethod
     def open(cls, root: str, cut, a: int, b: int, tag: Optional[str] = None) -> "tuple[Optional[Reader], str]":
@@ -235,15 +262,31 @@ class Reader:
         return cls(d, m), ""
 
     def get(self, t: int):
-        """(True, frame) from the folder, or (False, None) when this frame is not there."""
+        """(True, frame) from the folder, or (False, None) when this frame is not there or cannot be read (12/07: a cut short or damaged .pz
+        stopped the whole render with a zlib error): the caller prepares it as ever. The damaged frames are told by bad / summary()."""
         try:
             with open(_fpath(self.d, t), "rb") as f:
                 b = f.read()
         except OSError:
             self.miss += 1
             return False, None
+        try:
+            rf = _unpack(b)
+            if rf is not None and not hasattr(rf, "jobs"):
+                raise ValueError("not a prepared frame")
+        except Exception as e:      # noqa: BLE001
+            self.miss += 1
+            self.bad.append((int(t), "%s: %s" % (e.__class__.__name__, str(e)[:80])))
+            return False, None
         self.hit += 1
-        return True, _unpack(b)
+        return True, rf
+
+    def summary(self) -> str:
+        """One line for the render's warnings when frames of the folder could not be read; "" when none."""
+        if not self.bad:
+            return ""
+        ts = sorted(t for t, _ in self.bad)
+        return "저장된 분석 %d프레임이 손상되어 다시 분석함 (%s%s)" % (len(ts), ", ".join(str(t) for t in ts[:6]), " …" if len(ts) > 6 else "")
 
 
 def mode() -> str:
@@ -323,22 +366,98 @@ COLOR_MAX = 8.0        # mean change of the picture (8-bit levels, the 3 frames 
                        # brighter or of other colours would have the masks (the skin's colour model among them) of another picture
 SHAPE_MIN = 0.6        # outline correlation of each frame looked at (the same shot graded or cleaned: 0.88 ~ 0.99; another shot: about 0)
 LOOK_WH = (320, 180)
+FLAT = 1e-3             # mean square of a frame's outline under which it has none
+DARK = 6.0              # 8-bit levels: a frame darker than this on average is black (its outline is its noise, normalised)
+
+
+def _flat(outline, pic) -> bool:
+    return float(np.mean(outline * outline)) < FLAT or float(np.asarray(pic, np.float32).mean()) < DARK
+
+
+SIG_SKIP_DIRS = ("prep_cache", "qa", "renders", "logs")
+SIG_SKIP_FILES = ("prescan.json", "batch_result.json", "matte_undo.npz")
+
+
+def _cut_files(folder) -> list:
+    """(12/07) Every file of the cut's folder an analysis or an edit writes and the prepared frames may be made from: tracks, identities, the
+    person mattes and their revisions, the face layer, the part layer (cache/parts: a file a frame and its state.json, the model that made it
+    among them), the clothing and segmentation, the cut's spots. Name, size and time (mapped .u8 files: name and size, their time moves late on
+    Windows; what is written into them goes with a meta file written whole). Before, five files only: a part layer made again with another model
+    left the saved frames in use."""
+    out = []
+    root = str(folder)
+    for dp, dn, fn in os.walk(root):
+        dn[:] = sorted(d for d in dn if d not in SIG_SKIP_DIRS and not d.startswith("proxy") and not d.endswith((STAGE, ".old")))
+        rel_ = os.path.relpath(dp, root)
+        for n in sorted(fn):
+            ext = os.path.splitext(n)[1].lower()
+            if ext not in (".json", ".npz", ".u8", ".npy") or n in SIG_SKIP_FILES or ".tmp" in n or ".part." in n or n.startswith("proxy"):
+                continue
+            try:
+                st = os.stat(os.path.join(dp, n))
+            except OSError:
+                continue
+            r = n if rel_ == "." else rel_.replace(os.sep, "/") + "/" + n
+            out.append("%s:%d" % (r, st.st_size) if ext == ".u8" else "%s:%d:%d" % (r, st.st_size, st.st_mtime_ns))
+    return out
+
+
+def source_sig(cut) -> str:
+    """What the cut's frames are read from: the file (path, size, time), where the cut starts in it and its frames."""
+    info = getattr(cut, "info", None)
+    p = str(getattr(info, "path", "") or "")
+    try:
+        st = os.stat(p)
+        f = "%d:%d" % (st.st_size, st.st_mtime_ns)
+    except OSError:
+        f = "-"
+    d = [p, f, getattr(info, "offset", 0), getattr(info, "frames", 0), getattr(info, "width", 0), getattr(info, "height", 0)]
+    return hashlib.sha1(json.dumps(d, default=str).encode("utf-8")).hexdigest()[:16]
 
 
 def analysis_sig(project, cut) -> str:
-    """What else the prepared frames depend on: the cut's analysis files (tracks, identities, face layer, segmentation), by size and time."""
+    """What else the prepared frames depend on: the cut's analysis files (_cut_files), the settings that choose the models, the colours and the
+    analysis picture's size (playcache.SETTING_KEYS, the part model), the model packages in use, and where the cut lies in its source. (A source
+    file replaced by a graded copy keeps the key: for_project_render compares the pictures then.)"""
     parts = [str(getattr(cut, "analysis_version", 0))]
     try:
-        cd = project.cut_dir(cut)
-        for p in (cd / "tracks.npz", cd / "identity.npz", cd / "cache" / "facelayer.npz", cd / "cache" / "seg_meta.json", cd / "cache" / "seglab_alias.json"):
-            try:
-                st = os.stat(p)
-                parts.append("%s:%d:%d" % (p.name, st.st_size, st.st_mtime_ns))
-            except OSError:
-                parts.append(p.name + ":-")
+        parts += _cut_files(project.cut_dir(cut))
     except Exception:
         parts.append("?")
+    try:
+        from ..core import playcache as PLC
+        from ..core.settings import settings
+        parts.append(repr(PLC.setting_values()))
+        parts.append("part_model=%s" % getattr(settings(), "part_model", ""))
+        parts.append(repr(PLC._model_versions()))
+    except Exception:
+        parts.append("settings?")
+    info = getattr(cut, "info", None)          # (where the cut starts in its source and its size; the file itself: source_sig, for_project_render)
+    parts.append("src=%s:%s:%s:%s" % (getattr(info, "offset", 0), getattr(info, "frames", 0), getattr(info, "width", 0), getattr(info, "height", 0)))
     return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+ALGO = 1                # (12/07) the saved frames' own version: raised by hand only when what prepare makes changes and the code below misses it
+
+
+def engine_sig() -> str:
+    """(12/07) The code the prepared frames are made by (contour/retouch, contour/track: every .py, by content) and ALGO / FORMAT. An app update
+    that leaves them as they were (the window, the render's writing, the warp) keeps the saved analyses; before, any new version dropped them."""
+    if _ENGINE_SIG[0] is None:
+        h = hashlib.sha1(("%d|%d" % (FORMAT, ALGO)).encode())
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for sub in ("retouch", "track"):
+            dd = os.path.join(base, sub)
+            for n in sorted(os.listdir(dd)):
+                if n.endswith(".py"):
+                    h.update(n.encode())
+                    with open(os.path.join(dd, n), "rb") as f:
+                        h.update(f.read())
+        _ENGINE_SIG[0] = h.hexdigest()[:16]
+    return _ENGINE_SIG[0]
+
+
+_ENGINE_SIG = [None]
 
 
 def work_sig(cut) -> str:
@@ -395,7 +514,8 @@ def same_picture(saved, now) -> "tuple[bool, str]":
     """Whether the source the analysis was saved from and the cut's source now are the same shot with colours close enough."""
     if saved is None or now is None or saved[0].shape != now[0].shape:
         return False, "화면을 비교할 수 없음"
-    shape = [float(np.mean(x * y)) for x, y in zip(saved[0], now[0])]
+    # (12/07) a frame with no outline in either (black, a flat fill) has nothing to correlate: its colours decide (before: 0, "another shot")
+    shape = [1.0 if _flat(x, p) and _flat(y, q) else float(np.mean(x * y)) for x, y, p, q in zip(saved[0], now[0], saved[1], now[1])]
     col = float(np.abs(saved[1].astype(np.float32) - now[1].astype(np.float32)).mean())
     if min(shape) < SHAPE_MIN:
         return False, "다른 화면 (윤곽 일치 %.2f)" % min(shape)
@@ -430,15 +550,19 @@ def for_project_render(project, cut, a: int, b: int, warnings: Optional[list] = 
             return None, None
         root = str(project.cut_dir(cut) / "prep_cache")
         sig = analysis_sig(project, cut)
-        more = dict(analysis=sig, work=work_sig(cut), app=_app_version())      # (what else the saved frames are for: the analysis files, the
-        r, why = Reader.open(root, cut, a, b)                                  # cut's work, the app whose engine prepared them)
+        src = source_sig(cut)
+        # (what else the saved frames are for: the analysis files and settings, the cut's work, the engine's code that prepared them, the source)
+        more = dict(analysis=sig, work=work_sig(cut), engine=engine_sig(), app=_app_version(), source=src)
+        r, why = Reader.open(root, cut, a, b)
         if r is not None:
             if r.meta.get("analysis") != sig:
                 why = "분석이 바뀜"
             elif r.meta.get("work") != more["work"]:
                 why = "인물 설정이나 보호 설정이 바뀜"
-            elif r.meta.get("app") != more["app"]:
-                why = "앱 버전이 바뀜"
+            elif r.meta.get("engine") != more["engine"]:
+                why = "보정 엔진이 바뀜" if r.meta.get("engine") else "앱 버전이 바뀜"
+            elif r.meta.get("source") == src:
+                return r, None                         # (the very file it was saved from: nothing to compare)
             else:
                 try:
                     z = np.load(os.path.join(r.d, "look.npz"))
@@ -455,11 +579,10 @@ def for_project_render(project, cut, a: int, b: int, warnings: Optional[list] = 
                 warnings.append("분석 저장 안 함: 디스크 공간 부족")
             return None, None
         d = folder(root, cut, a, b)
-        _drop_others(root, d)
-        w = Writer(d, dict(_meta(cut, a, b, ""), **more))
+        w = Writer(d, dict(_meta(cut, a, b, ""), **more), published=lambda d_: _drop_others(root, d_))
         lk = look(cut.info, a, b)
         if lk is not None:
-            np.savez(os.path.join(d, "look.npz"), outline=lk[0], pic=lk[1])
+            np.savez(os.path.join(w.d, "look.npz"), outline=lk[0], pic=lk[1])
         return None, w
     except Exception as e:      # noqa: BLE001  (the render goes on as ever)
         if warnings is not None:
