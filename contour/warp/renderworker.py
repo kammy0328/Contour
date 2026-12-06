@@ -10,9 +10,10 @@ pipeline and the output. What is changed in the app meanwhile goes to the next j
     python -m contour.batch render <spec.json>      (a packed app: <app> --worker batch render <spec.json>)
 
 spec: {"kind": "cut" | "timeline", "project": path, "cut": id, "output": OutputSettings dict, "export": TimelineExport dict,
-"qa": bool, "preview_dir": folder}. The child writes lines `@@DIAP <json>` on stdout: {"p": 0..1, "m": message},
-{"preview": frame, "file": .npy}, and at the end {"done": report} or {"fail": text, "cancelled": bool}. A line `cancel` on its
-stdin (or the app gone: stdin closed) cancels it.
+"qa": bool, "preview_dir": folder, "cancel_file": path, "alive_file": path}. The child writes lines `@@DIAP <json>` on stdout:
+{"p": 0..1, "m": message}, {"preview": frame, "file": .npy}, and at the end {"done": report} or {"fail": text, "cancelled": bool}.
+The cancel file appearing cancels it, and so does the app's alive file not touched for ALIVE_LOST seconds (the app gone). (Not its
+stdin: on Windows a thread waiting on a pipe holds the handle, and every ffmpeg the render starts, which inherits it, waited for it.)
 """
 from __future__ import annotations
 
@@ -31,6 +32,8 @@ from typing import Callable, Optional
 
 TAG = "@@DIAP "
 CANCEL_WAIT = 60.0          # s: a child told to cancel that has not ended by then is ended
+ALIVE_EVERY = 2.0           # s: the app touches its alive file this often
+ALIVE_LOST = 60.0           # s: the child takes the app for gone when the file is older
 IN_PROCESS_ENV = "DIAP_RENDER_INPROC"     # "1": queue items are rendered in the app's own process as before 12/07
 
 
@@ -120,18 +123,22 @@ def child_main(spec_path: str) -> int:
                 out.flush()
             except Exception:
                 pass
-    stop = threading.Event()
-
-    def listen():
-        try:
-            for line in sys.stdin:
-                if line.strip() == "cancel":
-                    stop.set()
-        except Exception:
-            pass
-        stop.set()                          # the app is gone (or closed the pipe): nobody wants the file
-    threading.Thread(target=listen, daemon=True, name="renderworker-stdin").start()
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+    stop = threading.Event()
+    cf, af = spec.get("cancel_file") or "", spec.get("alive_file") or ""
+
+    def watch():
+        while not stop.is_set():
+            try:
+                if cf and os.path.exists(cf):
+                    stop.set()
+                elif af and time.time() - os.path.getmtime(af) > ALIVE_LOST:
+                    stop.set()                  # the app is gone: nobody wants the file
+            except OSError:
+                if af:
+                    stop.set()
+            time.sleep(0.25)
+    threading.Thread(target=watch, daemon=True, name="renderworker-watch").start()
     try:
         for k, v in (spec.get("env") or {}).items():
             os.environ[str(k)] = str(v)
@@ -217,6 +224,9 @@ def run(spec: dict, progress: Callable, cancelled: Callable[[], bool], preview: 
     tmp = tempfile.mkdtemp(prefix="diap_render_")
     spec = dict(spec)
     spec["preview_dir"] = tmp if preview is not None else ""
+    spec["cancel_file"] = os.path.join(tmp, "cancel")
+    spec["alive_file"] = os.path.join(tmp, "alive")
+    Path(spec["alive_file"]).touch()
     sp = os.path.join(tmp, "spec.json")
     with open(sp, "w", encoding="utf-8") as f:
         json.dump(spec, f, ensure_ascii=False)
@@ -234,7 +244,7 @@ def run(spec: dict, progress: Callable, cancelled: Callable[[], bool], preview: 
     kw = {}
     if sys.platform == "win32":
         kw["creationflags"] = 0x08000000           # CREATE_NO_WINDOW
-    p = subprocess.Popen([exe] + list(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, env=_child_env(),
+    p = subprocess.Popen([exe] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errf, env=_child_env(),
                          cwd=str(Path(__file__).resolve().parents[2]), **kw)
     q: "queue.Queue" = queue.Queue()
 
@@ -250,13 +260,19 @@ def run(spec: dict, progress: Callable, cancelled: Callable[[], bool], preview: 
     threading.Thread(target=read, daemon=True, name="renderworker-read").start()
     end = None
     told, told_at = False, 0.0
+    beat = 0.0
     try:
         while True:
+            if time.time() - beat > ALIVE_EVERY:
+                beat = time.time()
+                try:
+                    os.utime(spec["alive_file"], None)
+                except OSError:
+                    pass
             if cancelled() and not told:
                 told, told_at = True, time.time()
                 try:
-                    p.stdin.write(b"cancel\n")
-                    p.stdin.flush()
+                    Path(spec["cancel_file"]).touch()
                 except Exception:
                     pass
             if told and time.time() - told_at > CANCEL_WAIT and p.poll() is None:
