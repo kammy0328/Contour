@@ -180,11 +180,18 @@ def child_main(spec_path: str) -> int:
 # ------------------------------------------------------------------------------------------------ the app's side
 
 def _command(spec_path: str):
+    """(program, arguments). From source or the Windows install the child is told where this code is (-c with the folder put first on its
+    path): an embedded Python (a ._pth file) takes neither PYTHONPATH nor the working folder, and would load whatever contour it lists."""
     try:
         from ..ui.batchrun import worker_command
-        return worker_command(["render", spec_path])
+        exe, args = worker_command(["render", spec_path])
     except Exception:
-        return sys.executable, ["-m", "contour.batch", "render", spec_path]
+        exe, args = sys.executable, ["-m", "contour.batch", "render", spec_path]
+    if args[:2] == ["-m", "contour.batch"]:
+        root = str(Path(__file__).resolve().parents[2])
+        code = "import sys; sys.path.insert(0, %r); from contour.batch import main; sys.exit(main(sys.argv[1:]))" % root
+        args = ["-c", code, "render", spec_path]
+    return exe, args
 
 
 def _child_env() -> dict:
