@@ -393,6 +393,48 @@ def occluder_mask(occ: list, M_: np.ndarray, size: int = SIZE) -> np.ndarray:
     return np.clip(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 3.0) * 1.5, 0, 1)
 
 
+# (12/06) a dark face (colour light, a dark hall: 2611 LNGSHOT PREP 012 t22, 051 t34, "피부 마스크가 일부만") is parsed on its crop brightened by
+# CLAHE (Lab L) as well, and the two answers mixed by how dark the face is. Against SAM 3.1's parts on 150 dark faces: face skin 0.57 -> 0.67, hair
+# 0.29 -> 0.43 (IoU); dim faces 0.64 -> 0.70; faces of normal brightness are not touched (the crop's middle at DARK_CLAHE[0] of full scale and up).
+# (median luma of the crop's middle from which the brightened crop counts .. counts in full, CLAHE clip, tiles); None: off
+DARK_CLAHE = (0.40, 0.30, 2.0, 8)
+DARK_GAIN = 0.05             # the brightened answer's face skin on the inner face this much above the plain one's: taken in full (none above: not at all)
+DARK_BACKLIT = (2.0, 3.5)    # the crop's rim (75th pct of its luma) this many times the face's middle: the brightened crop counts in full .. not at all
+
+
+def dark_weight(crop512: np.ndarray) -> float:
+    """0..1: how much of the brightened crop's answer a face takes (DARK_CLAHE), by the median luma of the crop's middle (the face)."""
+    if DARK_CLAHE is None:
+        return 0.0
+    h, w = crop512.shape[:2]
+    y = (0.299 * crop512[..., 0] + 0.587 * crop512[..., 1] + 0.114 * crop512[..., 2]).astype(np.float32) / 255.0
+    mid = y[h // 4: 3 * h // 4, w // 4: 3 * w // 4]
+    med = float(np.median(mid))
+    hi, lo = float(DARK_CLAHE[0]), float(DARK_CLAHE[1])
+    wd = float(np.clip((hi - med) / max(hi - lo, 1e-6), 0.0, 1.0))
+    if wd > 0 and DARK_BACKLIT is not None:
+        # (LNGSHOT PREP 051: a silhouette before a wall of lamps) a face much darker than what is round it is backlit: CLAHE lifts the lamps'
+        # edges as much as the face and the parser found less skin (0.29 -> 0.25). Taken down by how much brighter the crop's rim is
+        rim = np.concatenate([y[: h // 8].ravel(), y[-h // 8:].ravel(), y[:, : w // 8].ravel(), y[:, -w // 8:].ravel()])
+        q = float(np.percentile(rim, 75)) / max(med, 1e-3)
+        wd *= float(np.clip((float(DARK_BACKLIT[1]) - q) / max(float(DARK_BACKLIT[1]) - float(DARK_BACKLIT[0]), 1e-6), 0.0, 1.0))
+    return wd
+
+
+def _inner_face(lmc: np.ndarray, size: int = SIZE) -> np.ndarray:
+    """1 on the face inside the landmarks' outline, without the eyes, brows and lips (crop px)"""
+    z = face_zone(lmc, size)
+    if z is None:
+        return np.zeros((size, size), np.float32)
+    return (np.asarray(z, np.float32) > 0.5).astype(np.float32) * (1.0 - (feature_mask(lmc, size) > 0.05).astype(np.float32))
+
+
+def brighten(crop512: np.ndarray) -> np.ndarray:
+    lab = cv2.cvtColor(crop512, cv2.COLOR_RGB2LAB)
+    lab[..., 0] = cv2.createCLAHE(float(DARK_CLAHE[2]), (int(DARK_CLAHE[3]), int(DARK_CLAHE[3]))).apply(lab[..., 0])
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+
+
 class MPFaceParser:
     """Google MediaPipe Selfie Multiclass (Apache-2.0; converted to ONNX and shipped with the app) on the same
     landmark-aligned face crop as FaceParser. It gives background, hair, body skin, face skin, clothes and
@@ -451,6 +493,19 @@ class MPFaceParser:
                               borderMode=cv2.BORDER_REPLICATE)
         pr = self.probs(crop)
         lmc = np.c_[np.asarray(lm, np.float64)[:, :2], np.ones(len(lm))] @ M_.T
+        wd = dark_weight(crop)
+        if wd > 0:
+            pb = self.probs(brighten(crop))
+            # (PREP 051, a silhouette before lamps: the brightened crop found less skin) the brightened answer is taken only as far as it
+            # sees more of the inner face (the landmarks' outline less the eyes, brows and lips, all skin) as face skin than the plain one
+            inner = cv2.resize(_inner_face(lmc), (MP_SIZE, MP_SIZE), interpolation=cv2.INTER_AREA) > 0.5
+            if inner.sum() >= 30:
+                ra, rb = float(pr[MP_FACE][inner].mean()), float(pb[MP_FACE][inner].mean())
+                wd *= float(np.clip((rb - ra) / DARK_GAIN, 0.0, 1.0))
+            else:
+                wd = 0.0
+            if wd > 0:
+                pr = (1.0 - wd) * pr + wd * pb
         up = lambda a: cv2.resize(a.astype(np.float32), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)
         feat = feature_mask(lmc)
         skin = up(pr[MP_FACE]) * (1.0 - feat)
