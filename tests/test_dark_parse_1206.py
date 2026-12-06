@@ -57,3 +57,15 @@ def test_parse_of_a_dark_face_mixes_the_brightened(monkeypatch):
     f2 = _Fake()
     f2.parse(img, _lm())
     assert len(f2.seen) == 1
+
+
+def test_a_backlit_face_is_not_brightened():
+    c = _crop(40)
+    c[:64] = 250
+    c[-64:] = 250
+    c[:, :64] = 250
+    c[:, -64:] = 250
+    assert FP.dark_weight(c) == 0.0
+    c2 = _crop(40)
+    c2[:64] = 70                                   # a rim a little brighter: still a dark face
+    assert FP.dark_weight(c2) == 1.0

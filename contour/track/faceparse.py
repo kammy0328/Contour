@@ -398,6 +398,7 @@ def occluder_mask(occ: list, M_: np.ndarray, size: int = SIZE) -> np.ndarray:
 # 0.29 -> 0.43 (IoU); dim faces 0.64 -> 0.70; faces of normal brightness are not touched (the crop's middle at DARK_CLAHE[0] of full scale and up).
 # (median luma of the crop's middle from which the brightened crop counts .. counts in full, CLAHE clip, tiles); None: off
 DARK_CLAHE = (0.40, 0.30, 2.0, 8)
+DARK_BACKLIT = (2.0, 3.5)    # the crop's rim (75th pct of its luma) this many times the face's middle: the brightened crop counts in full .. not at all
 
 
 def dark_weight(crop512: np.ndarray) -> float:
@@ -405,10 +406,18 @@ def dark_weight(crop512: np.ndarray) -> float:
     if DARK_CLAHE is None:
         return 0.0
     h, w = crop512.shape[:2]
-    c = crop512[h // 4: 3 * h // 4, w // 4: 3 * w // 4].astype(np.float32)
-    med = float(np.median(0.299 * c[..., 0] + 0.587 * c[..., 1] + 0.114 * c[..., 2])) / 255.0
+    y = (0.299 * crop512[..., 0] + 0.587 * crop512[..., 1] + 0.114 * crop512[..., 2]).astype(np.float32) / 255.0
+    mid = y[h // 4: 3 * h // 4, w // 4: 3 * w // 4]
+    med = float(np.median(mid))
     hi, lo = float(DARK_CLAHE[0]), float(DARK_CLAHE[1])
-    return float(np.clip((hi - med) / max(hi - lo, 1e-6), 0.0, 1.0))
+    wd = float(np.clip((hi - med) / max(hi - lo, 1e-6), 0.0, 1.0))
+    if wd > 0 and DARK_BACKLIT is not None:
+        # (LNGSHOT PREP 051: a silhouette before a wall of lamps) a face much darker than what is round it is backlit: CLAHE lifts the lamps'
+        # edges as much as the face and the parser found less skin (0.29 -> 0.25). Taken down by how much brighter the crop's rim is
+        rim = np.concatenate([y[: h // 8].ravel(), y[-h // 8:].ravel(), y[:, : w // 8].ravel(), y[:, -w // 8:].ravel()])
+        q = float(np.percentile(rim, 75)) / max(med, 1e-3)
+        wd *= float(np.clip((float(DARK_BACKLIT[1]) - q) / max(float(DARK_BACKLIT[1]) - float(DARK_BACKLIT[0]), 1e-6), 0.0, 1.0))
+    return wd
 
 
 def brighten(crop512: np.ndarray) -> np.ndarray:
