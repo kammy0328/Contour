@@ -35,9 +35,39 @@ def home(tmp_path, monkeypatch):
     except Exception:
         pass
     yield h
+    try:                             # (12/07) the readers a test left open (a window it closed keeps its sessions): their threads end now
+        from contour.core import media as _MD
+        _MD.close_all_readers()
+    except Exception:
+        pass
+    _drop_closed_windows()
     S._settings = None
     PC._cache = None
     PC.revisions().forget()
+
+
+def _drop_closed_windows():
+    """(12/07) the windows a test closed are deleted (Qt's deferred delete run now): kept, every later window was made beside all of them
+    and a main window's setup grew from 2 s to 12 s over the run."""
+    import sys as _sys
+    if "PySide6.QtWidgets" not in _sys.modules:
+        return
+    try:
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None:
+            return
+        n = 0
+        for w in app.topLevelWidgets():
+            if not w.isVisible() and w.metaObject().className() == "MainWindow":
+                w.deleteLater()
+                n += 1
+        if n:
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            app.processEvents()
+    except Exception:
+        pass
 
 
 def make_video(path: Path, n: int = 6, w: int = 64, h: int = 48, fps: int = 24, fmt: str = "mp4") -> Path:
@@ -95,6 +125,21 @@ def qapp():
     from contour.ui import theme
     theme.apply(app)
     return app
+
+
+# (12/07) tests that render whole cuts or train networks (about 5 of the 12 minutes): marked slow. Pull requests run the rest
+# (python -m pytest -m "not slow"); the release runs them all before it builds.
+SLOW_FILES = {"test_body_skin.py", "test_memguard_render_1205.py", "test_skinnet.py", "test_spotnet.py", "test_partnet_1206.py"}
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow: renders whole cuts or trains a network (left out of the pull requests' quick run)")
+
+
+def pytest_collection_modifyitems(config, items):
+    for it in items:
+        if Path(str(it.fspath)).name in SLOW_FILES:
+            it.add_marker(pytest.mark.slow)
 
 
 _EXIT = {}

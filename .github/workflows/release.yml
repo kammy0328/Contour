@@ -26,6 +26,8 @@ jobs:
     # the regression tests first: no installer is built from a commit that fails them
     if: github.event_name != 'push' || github.ref_type == 'tag' || contains(github.event.head_commit.message, '[release]')
     uses: ./.github/workflows/tests.yml
+    with:
+      full: true
 
   regress-gate:
     # the PC's regression set (tools/regress) must have passed with this contour/ code; [regress-skip] in the commit message lets an urgent

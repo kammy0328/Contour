@@ -5167,4 +5167,9 @@ class MainWindow(QMainWindow):
         self.cache_timer.stop()
         self.cache_worker.stop()
         self.cache_worker.wait(5000)
+        try:                                     # (12/07) the frame readers' ffmpeg processes and threads end with the window
+            from ..core import media as _MD
+            _MD.close_all_readers()
+        except Exception:
+            pass
         e.accept()

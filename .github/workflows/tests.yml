@@ -1,13 +1,21 @@
 name: tests
-# Regression tests that need no GPU and no model (tests/): every push (main too), pull requests, and before every
-# release build (release.yml calls this workflow and builds only when it passes).
+# Regression tests that need no GPU and no model (tests/): pull requests (the quick set: tests marked slow left out), pushes to main that
+# are no release (the whole set), and before every release build (release.yml calls this workflow with the whole set and builds only when
+# it passes). (12/07) A branch push with its pull request ran the set twice, and a [release] push to main ran it here and in release.yml.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
   workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
 
 jobs:
   pytest:
+    if: inputs.full || github.event_name != 'push' || !contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,4 +33,5 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           ffmpeg -version | head -1
-          python -m pytest -q -rf tests
+          if [ "${{ github.event_name }}" = "pull_request" ]; then SEL='-m "not slow"'; else SEL=""; fi
+          eval python -m pytest -q -rf --durations=15 $SEL tests
