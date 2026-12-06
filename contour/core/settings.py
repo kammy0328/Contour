@@ -57,6 +57,7 @@ class AppSettings:
     gpu: str = "auto"                     # auto | cuda | dml | coreml | cpu (which a model gets: track/backend.py)
     low_memory: bool = False              # (12/05) always in low-memory mode (core/memguard.py): one person, one mask, one frame at a time, small caches
     part_model: str = "auto"              # (12/06) who makes a new part layer: "auto" (SAM 3.1, the shipped part student when SAM 3.1 is missing) or "student"
+    render_in_process: bool = False       # (12/07) True: queue renders in the app's own process as before (warp/renderworker.py: a process of its own)
     render_parallel: str = "auto"         # (1.26.3) auto: the people of a frame prepared side by side as the RAM allows (core/perf.py); off: one after the other
     rtx: str = "off"                      # (1.27) auto: the models checked on NVIDIA's TensorRT for RTX run on it where the GPU takes it (RTX 30 and later; track/backend.py);
                                           # off (the default, for the user to switch on: 설정 > TensorRT RTX 가속): CUDA only. An analysis with it is a third faster, its mattes
