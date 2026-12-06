@@ -141,5 +141,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "partnet-1206: 빠른 부위 모델 (SAM 3.1 없을 때/선택 시). 64케이스 전부 동일 (12/06)"
+ },
+ {
+  "tree": "c70dd4f81ab0",
+  "code": "f6a51c064c63",
+  "run": "R18_dark",
+  "at": "2026-12-06 15:56:39",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "dark-1206: 어두운 얼굴 파서 밝기 맞춤 (얼굴 레이어 새로 만들 때만), spotkeep. 64케이스 전부 동일 (12/06)"
  }
 ]
