@@ -198,7 +198,12 @@ def main(argv=None) -> int:
     q = sub.add_parser("prescan")
     q.add_argument("project")
     q.add_argument("cuts", nargs="+")
+    r = sub.add_parser("render")           # (12/07) a render queue item in its own process (warp/renderworker.py)
+    r.add_argument("spec")
     args = ap.parse_args(argv)
+    if args.cmd == "render":
+        from .warp import renderworker as RW
+        return RW.child_main(args.spec)
     try:
         if args.cmd == "analyze":
             return analyze(args.project, args.cut, args.accuracy, bool(args.all_targets), bool(args.prescan))
