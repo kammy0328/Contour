@@ -152,5 +152,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "dark-1206: 어두운 얼굴 파서 밝기 맞춤 (얼굴 레이어 새로 만들 때만), spotkeep. 64케이스 전부 동일 (12/06)"
+ },
+ {
+  "tree": "e60f09c700e4",
+  "code": "38d11e6bb2c5",
+  "run": "R20_tidy",
+  "at": "2026-12-07 03:47:27",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "tidy-1207: 종료 시 영상 읽기 정리, 테스트 정리. 64케이스 전부 동일 (12/07)"
  }
 ]
