@@ -472,6 +472,24 @@ READER_THREADS: Optional[int] = None
 ENCODE_THREADS: Optional[int] = None
 
 
+_LIVE_READERS: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def close_all_readers() -> int:
+    """(12/07) every reader still open closed (the app's end; each test's end): their ffmpeg processes and pump threads end now instead of
+    with the interpreter (a window let go keeps its sessions' readers, and the threads still holding frames when Python shut down came with
+    "malloc(): unaligned tcache chunk" at the end of the test run). -> how many were open"""
+    n = 0
+    for r in list(_LIVE_READERS):
+        try:
+            if not r._halt.is_set():
+                n += 1
+            r.close()
+        except Exception:
+            pass
+    return n
+
+
 class FrameReader:
     """Sequential frame reader with a prefetch thread."""
 
@@ -527,6 +545,7 @@ class FrameReader:
         self._errt = threading.Thread(target=FrameReader._drain_w, args=(self._proc, self._errbox), daemon=True)
         self._errt.start()
         self.read_count = 0
+        _LIVE_READERS.add(self)
 
     @property
     def _stop(self) -> bool:
