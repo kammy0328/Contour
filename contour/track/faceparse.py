@@ -398,6 +398,7 @@ def occluder_mask(occ: list, M_: np.ndarray, size: int = SIZE) -> np.ndarray:
 # 0.29 -> 0.43 (IoU); dim faces 0.64 -> 0.70; faces of normal brightness are not touched (the crop's middle at DARK_CLAHE[0] of full scale and up).
 # (median luma of the crop's middle from which the brightened crop counts .. counts in full, CLAHE clip, tiles); None: off
 DARK_CLAHE = (0.40, 0.30, 2.0, 8)
+DARK_GAIN = 0.05             # the brightened answer's face skin on the inner face this much above the plain one's: taken in full (none above: not at all)
 DARK_BACKLIT = (2.0, 3.5)    # the crop's rim (75th pct of its luma) this many times the face's middle: the brightened crop counts in full .. not at all
 
 
@@ -418,6 +419,14 @@ def dark_weight(crop512: np.ndarray) -> float:
         q = float(np.percentile(rim, 75)) / max(med, 1e-3)
         wd *= float(np.clip((float(DARK_BACKLIT[1]) - q) / max(float(DARK_BACKLIT[1]) - float(DARK_BACKLIT[0]), 1e-6), 0.0, 1.0))
     return wd
+
+
+def _inner_face(lmc: np.ndarray, size: int = SIZE) -> np.ndarray:
+    """1 on the face inside the landmarks' outline, without the eyes, brows and lips (crop px)"""
+    z = face_zone(lmc, size)
+    if z is None:
+        return np.zeros((size, size), np.float32)
+    return (np.asarray(z, np.float32) > 0.5).astype(np.float32) * (1.0 - (feature_mask(lmc, size) > 0.05).astype(np.float32))
 
 
 def brighten(crop512: np.ndarray) -> np.ndarray:
@@ -483,10 +492,20 @@ class MPFaceParser:
         crop = cv2.warpAffine(rgb_u8, M_, (SIZE, SIZE), flags=cv2.INTER_AREA if M_[0, 0] < 1 else cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_REPLICATE)
         pr = self.probs(crop)
+        lmc = np.c_[np.asarray(lm, np.float64)[:, :2], np.ones(len(lm))] @ M_.T
         wd = dark_weight(crop)
         if wd > 0:
-            pr = (1.0 - wd) * pr + wd * self.probs(brighten(crop))
-        lmc = np.c_[np.asarray(lm, np.float64)[:, :2], np.ones(len(lm))] @ M_.T
+            pb = self.probs(brighten(crop))
+            # (PREP 051, a silhouette before lamps: the brightened crop found less skin) the brightened answer is taken only as far as it
+            # sees more of the inner face (the landmarks' outline less the eyes, brows and lips, all skin) as face skin than the plain one
+            inner = cv2.resize(_inner_face(lmc), (MP_SIZE, MP_SIZE), interpolation=cv2.INTER_AREA) > 0.5
+            if inner.sum() >= 30:
+                ra, rb = float(pr[MP_FACE][inner].mean()), float(pb[MP_FACE][inner].mean())
+                wd *= float(np.clip((rb - ra) / DARK_GAIN, 0.0, 1.0))
+            else:
+                wd = 0.0
+            if wd > 0:
+                pr = (1.0 - wd) * pr + wd * pb
         up = lambda a: cv2.resize(a.astype(np.float32), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)
         feat = feature_mask(lmc)
         skin = up(pr[MP_FACE]) * (1.0 - feat)

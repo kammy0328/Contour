@@ -69,3 +69,24 @@ def test_a_backlit_face_is_not_brightened():
     c2 = _crop(40)
     c2[:64] = 70                                   # a rim a little brighter: still a dark face
     assert FP.dark_weight(c2) == 1.0
+
+
+class _Worse(_Fake):
+    def probs(self, crop):
+        p = super().probs(crop)
+        if len(self.seen) == 2:                  # the brightened crop: less face skin than the plain one
+            p[FP.MP_FACE] = 0.0
+            p[FP.MP_BG] = 1.0
+        return p
+
+
+def test_a_brightened_answer_that_sees_less_skin_is_not_taken():
+    img = np.ascontiguousarray(np.pad(_crop(40), ((104, 104), (384, 384), (0, 0)), mode="edge"))
+    a = _Worse().parse(img, _lm())
+    FP_off = FP.DARK_CLAHE
+    try:
+        FP.DARK_CLAHE = None
+        b = _Fake().parse(img, _lm())
+    finally:
+        FP.DARK_CLAHE = FP_off
+    assert np.array_equal(a["skin"], b["skin"])
