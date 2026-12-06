@@ -590,6 +590,10 @@ def compare(run: str, base: str = "baseline"):
         r["project"], r["cut"], r["range"] = case["project"], case["cut"], case["frames"]
         out["cases"].append(r)
         say(case["id"], r["verdict"], "; ".join(r.get("notes", []))[:300])
+    try:
+        out["keep"] = keep_compare(run)
+    except Exception:
+        out["keep"] = {"error": traceback.format_exc()[-600:]}
     (RUNS / run / "report.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     for r in out["cases"]:
         if r["verdict"] in ("회귀", "변화", "기준 없음"):
@@ -611,6 +615,64 @@ def compare(run: str, base: str = "baseline"):
     return out
 
 
+# ------------------------------------------------------------------------------------------------ spot hold (spotkeep.py)
+KEEP_DROP = 0.05        # the share of frames a spot stays cleaned on, lower than the approved by more than this: 회귀
+KEEP_LAPSE = 3          # frames: more frames of lapses (보정 풀림) than the approved by more than this: 회귀
+
+
+def keep_compare(run: str) -> dict:
+    """spotkeep.py measure RUN's keep.json against the approved one (baseline/keep.json): per set the share cleaned, the lapses' frames and
+    the spots left, and a verdict as the cases have. {} when RUN has no keep.json (spotkeep not run)."""
+    kp = RUNS / run / "keep.json"
+    if not kp.exists():
+        return {}
+    cur = json.loads(kp.read_text(encoding="utf-8"))
+    bp = BASE / "keep.json"
+    base = json.loads(bp.read_text(encoding="utf-8")) if bp.exists() else {}
+    out = {}
+    for sid, r in cur.items():
+        b = base.get(sid) or {}
+        if "error" in r:
+            out[sid] = {"verdict": "실패", "notes": [str(r["error"])[-300:]]}
+            continue
+        s, sb = r.get("summary", {}), b.get("summary")
+        e = {"cleaned": s.get("cleaned"), "lapse_frames": s.get("lapse_frames"), "missed": s.get("missed"), "tracks": s.get("tracks")}
+        if not sb:
+            e.update(verdict="기준 없음", notes=[])
+        else:
+            e["base"] = {k: sb.get(k) for k in ("cleaned", "lapse_frames", "missed", "tracks")}
+            notes, bad = [], False
+            c, cb = s.get("cleaned"), sb.get("cleaned")
+            if c is not None and cb is not None and c == c and cb == cb:
+                notes.append("유지 %.0f%% (기준 %.0f%%)" % (100 * c, 100 * cb))
+                bad |= c < cb - KEEP_DROP
+            lf, lfb = int(s.get("lapse_frames", 0)), int(sb.get("lapse_frames", 0))
+            notes.append("풀림 %d프레임 (기준 %d)" % (lf, lfb))
+            bad |= lf > lfb + KEEP_LAPSE
+            ms, msb = int(s.get("missed", 0)), int(sb.get("missed", 0))
+            notes.append("놓친 잡티 %d (기준 %d)" % (ms, msb))
+            bad |= ms > msb
+            nan_ = lambda x: x is None or x != x
+            same_c = (nan_(c) and nan_(cb)) or (not nan_(c) and not nan_(cb) and abs(c - cb) < 1e-9)
+            same = same_c and lf == lfb and ms == msb
+            e.update(verdict="회귀" if bad else ("동일" if same else "변화"), notes=notes)
+        out[sid] = e
+    return out
+
+
+def keep_approve(run: str):
+    """RUN's keep.json as the approved spot hold (baseline/keep.json; the one before it kept in baseline_old)."""
+    kp = RUNS / run / "keep.json"
+    dst = BASE / "keep.json"
+    if dst.exists():
+        old = ROOT / "baseline_old" / ("keep_%s.json" % time.strftime("%Y%m%d_%H%M%S"))
+        old.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(dst, old)
+    BASE.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(kp, dst)
+    say("keep approved", run)
+
+
 def html(rep: dict, path: Path):
     import html as H
     col = {"동일": "#3a7", "변화": "#c90", "회귀": "#d33", "입력 바뀜": "#888", "실패": "#d33", "기준 없음": "#58c"}
@@ -623,11 +685,21 @@ def html(rep: dict, path: Path):
     n = {}
     for r in rep["cases"]:
         n[r["verdict"]] = n.get(r["verdict"], 0) + 1
+    keep_rows = ""
+    kp_ = rep.get("keep") or {}
+    if kp_:
+        if "error" in kp_:
+            keep_rows = "<h3>잡티 유지</h3><p>%s</p>" % H.escape(str(kp_["error"]))
+        else:
+            keep_rows = "<h3>잡티 유지 (spotkeep)</h3><table><tr><th>세트</th><th>판정</th><th>내용</th></tr>%s</table>" % "".join(
+                '<tr><td><b>%s</b></td><td style="color:%s;font-weight:bold">%s</td><td>%s</td></tr>'
+                % (H.escape(sid), col.get(e["verdict"], "#fff"), e["verdict"], "<br>".join(H.escape(x) for x in e.get("notes", [])))
+                for sid, e in kp_.items())
     path.write_text("""<!doctype html><meta charset="utf-8"><title>DIAP 회귀 검수 %s</title>
 <style>body{background:#111;color:#ddd;font-family:sans-serif;margin:24px}td{border-bottom:1px solid #333;padding:8px;vertical-align:top}table{border-collapse:collapse;width:100%%}small{color:#999}</style>
 <h2>DIAP 회귀 검수: %s</h2><p>코드 %s · 기준 %s · %s</p><p>%s</p>
-<table><tr><th>케이스</th><th>판정</th><th>내용</th><th>초/프레임</th></tr>%s</table>"""
-                    % (rep["run"], rep["run"], rep["code"], rep["base"], rep["at"], " · ".join("%s %d" % kv for kv in n.items()), "".join(rows)), encoding="utf-8")
+<table><tr><th>케이스</th><th>판정</th><th>내용</th><th>초/프레임</th></tr>%s</table>%s"""
+                    % (rep["run"], rep["run"], rep["code"], rep["base"], rep["at"], " · ".join("%s %d" % kv for kv in n.items()), "".join(rows), keep_rows), encoding="utf-8")
 
 
 # ------------------------------------------------------------------------------------------------ approve, gate
@@ -668,6 +740,13 @@ def gate(run: str):
             bm = BASE / r["case"] / "meta.json"
             if not (bm.exists() and json.loads(bm.read_text(encoding="utf-8")).get("run") == run):
                 waiting.append(r["case"])
+    kp_ = rep.get("keep") or {}
+    if "error" in kp_:
+        bad.append("keep 실패")
+    else:
+        for sid, e in kp_.items():
+            if e.get("verdict") in ("회귀", "실패"):
+                bad.append("keep_%s %s" % (sid, e["verdict"]))
     ok = not bad and not waiting
     rec = {"tree": rep.get("tree", rep["code"]), "code": rep["code"], "run": run, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "cases": len(rep["cases"]), "passed": ok,
            "regressed": bad, "not_approved": waiting}
@@ -691,5 +770,7 @@ if __name__ == "__main__":
         compare(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "baseline")
     elif cmd == "approve":
         approve(sys.argv[2], sys.argv[3:] or None)
+    elif cmd == "keep_approve":
+        keep_approve(sys.argv[2])
     elif cmd == "gate":
         sys.exit(0 if gate(sys.argv[2]) else 1)

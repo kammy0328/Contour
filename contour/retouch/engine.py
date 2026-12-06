@@ -99,6 +99,7 @@ class Job:
     bdet: Optional[dict] = None            # the body's spot candidates of this frame (retouch.bodyspots)
     bmarks: Optional[list] = None          # the operator's body spot marks as they lie on this frame
     fmarks: Optional[list] = None          # the operator's face spot marks on this frame (FACE_MARKS: norm_face_marks entries)
+    fhands: Optional[tuple] = None         # (FACE_MARK_HANDS) the hands' area on this frame where the job has face marks: ((h, w) of the analysis picture, (y0, y1, x0, x1), 0..1 there)
     forehead_hold: Optional[float] = None  # the forehead's hold from the skin stage of this frame (SKIN_FOREHEAD_HOLD / SKIN_FOREHEAD_AUTO); None = SKIN_FOREHEAD_HOLD
     forehead_cover: Optional[float] = None # how much of the lower forehead hair covers on this frame (SKIN_FOREHEAD_AUTO), for the record
     tone: Optional[dict] = None            # where the knees and the belly are (retouch.bodytone.person_geometry), source px
@@ -2923,6 +2924,16 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
             jj.body_size = float(np.clip(getattr(pp, "body_blemish_size", 40.0) / 100.0, 0, 1))
             jj.bmarks = _body_marks(st, j.p, t, pp, jj.v)
             jj.fmarks = _face_marks_on(pp, t)
+            if jj.fmarks and FACE_MARK_HANDS > 0 and jj.face is not None:
+                try:
+                    px_ = tracker.proxy
+                    Lf_ = np.asarray(jj.face, np.float32)[:, :2]
+                    wfp_ = float(np.hypot(*(Lf_[16] - Lf_[0]))) * float(px_.sx)
+                    pw_, ph_ = rf.proxy_wh
+                    fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_, arms=bool(FACE_MARK_ARMS), raw_sure=float(HAND_RAW_SURE)) if np.isfinite(wfp_) else None
+                    jj.fhands = None if fh_ is None else ((int(ph_), int(pw_)),) + tuple(fh_)
+                except Exception:
+                    jj.fhands = None
             if j.skin is not None:
                 jj.skin = _copy.copy(j.skin)
                 jj.skin.strength = float(np.clip(jj.v["skin"], 0, 1))
@@ -3376,6 +3387,12 @@ def _gray(px, t: int) -> np.ndarray:
 # where those landmarks are there it is filled from the skin round it as a found spot is (_spot_fill, sure: brightness and colour, the finest grain
 # band kept), and the last pass gives nothing of it back (not the nose's shape, not a mole). FACE_MARKS 0 = off.
 FACE_MARKS = 1.0
+# (12/07, the user: "손이 지나가는 구간에 손 메우는 거 자동으로 해") a hand passing over a face mark is skin to the skin mask (the hand's colour is the
+# face's), and the mark filled the hand's edge into the cheek wherever it lay. Now a mark is held off the hands' area on each frame (the hands'
+# keypoint hulls, and past each wrist along its forearm, as HAND_GUARD's: _hand_area_local) by this much; 0: off, as before
+FACE_MARK_HANDS = 1.0
+FACE_MARK_ARMS = False   # (12/07, R21 sunrise c011 f68/f80) the forearms' reach (hand_guard's capsules from elbow and wrist) is not taken as a hand over a mark: in a
+                         # close-up the joints out of the picture are guesses, and the reach of one lay over the jaw where the user's marks are. Hands: their own points
 FACE_MARK_SOFT = 0.7       # the mark's edge: soft over this share of its radius beyond it
 FACE_MARK_RING = 3.0       # the skin it is filled from: within this many radii (the face's skin there, the mark's own disk out)
 # (12/01 WANNAGO p3 f76..100: a face tilted up reads as turned 0.3..0.44 by face_turn and the forehead marks went out while their spots showed)
@@ -3430,6 +3447,49 @@ FACE_MARK_EDGE = 0.5                      # x the mark's radius: how far in from
 # leaves the nostrils and the wings out) True: a mark's skin is also what the masks held before the layer's (the wings in). False: as it was.
 FACE_MARK_OLD_SKIN = False
 FACE_MARK_ONE_WAY = True    # the anchor triangle's area (over the face width squared) under this share of where the mark was made: fades out by the second
+
+
+HAND_MIN_POINTS = 6      # (12/07) a hand counts with at least this many of its points seen
+HAND_RAW_SURE = 3.0      # (12/07, R22 sunrise c011 f68~81: no hand in the picture, the whole-body model's hand points 1.7 ~ 2.9 sure, on the jaw) for the face
+HAND_RAW_POINTS = 15     # marks a hand of the whole-body model (no hand tracking in the cut) counts when its points are this sure on average and this many
+
+
+def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool = True, raw_sure: float = 0.0):
+    """Every hand in the picture on frame t as _hand_area_local gives it ((y0, y1, x0, x1), 0..1 there) at `shape` (sx, sy: source px to it; wf:
+    the face's width there), from the same points as hand_guard: tracked hands, else the whole-body model's sure hand points, and the forearms.
+    None: no hand."""
+    try:
+        hl_ = []
+        for q_ in np.nonzero(st.present[:, t])[0]:
+            for side_ in range(2):
+                h_ = None
+                raw_ = False
+                if getattr(st, "has_hands", False):
+                    h_ = st.hand[q_, t]
+                if h_ is None or not np.isfinite(np.asarray(h_)[:, :2]).any():
+                    raw_ = True
+                    h_ = st.hand_raw[q_, t].copy()
+                    h_[~(np.nan_to_num(h_[:, 2]) >= 1.5)] = np.nan
+                h_ = np.asarray(h_)
+                n_ = h_.shape[0]
+                part_ = h_[side_ * (n_ // 2):(side_ + 1) * (n_ // 2)] if n_ >= 42 else (h_ if side_ == 0 else None)
+                if part_ is None:
+                    continue
+                seen_ = np.isfinite(np.asarray(part_)[:, :2]).all(1)
+                if int(seen_.sum()) < HAND_MIN_POINTS:
+                    continue
+                if raw_ and raw_sure > 0 and (int(seen_.sum()) < HAND_RAW_POINTS or float(np.nanmean(np.asarray(part_)[seen_, 2])) < raw_sure):
+                    continue
+                hl_.append(part_)
+        arms_ = []
+        for q_ in (np.nonzero(st.present[:, t])[0] if arms else ()):
+            kq_ = st.final[q_, t]
+            for e_, w_ in ((S.L_EL, S.L_WR), (S.R_EL, S.R_WR)):
+                if np.isfinite(kq_[e_, :2]).all() and np.isfinite(kq_[w_, :2]).all():
+                    arms_.append((kq_[e_, :2], kq_[w_, :2]))
+        return _hand_area_local(hl_, shape, sx, sy, wf, arms_)
+    except Exception:
+        return None
 
 
 def _face_marks_on(pp, t: int) -> Optional[list]:
@@ -3651,6 +3711,20 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
         disks = disks * np.clip(skin_ * 1.5, 0, 1)         # what of a mark lies off the skin (a brim, a brow, hair) stays as it is
         if float(disks.max()) < 0.05:
             return Y, Cb, Cr, None
+    fh_ = getattr(job, "fhands", None)
+    if fh_ is not None and FACE_MARK_HANDS > 0:
+        # (FACE_MARK_HANDS) what of a mark a hand lies over stays as it is: the hand is skin to the skin mask
+        try:
+            hs_, (a0, a1, b0, b1), fa_ = fh_
+            if True:
+                full_ = np.zeros(hs_, np.float32)
+                full_[a0:a1, b0:b1] = fa_
+                disks = disks * (1.0 - float(np.clip(FACE_MARK_HANDS, 0, 1)) * np.clip(M(full_, (hY, wY)), 0, 1))
+                if float(disks.max()) < 0.05:
+                    return Y, Cb, Cr, None
+        except Exception:
+            import traceback
+            traceback.print_exc()
     r_ = _roi(disks, int(FACE_MARK_RING * rmax) + 4)
     if r_ is None:
         return Y, Cb, Cr, None
@@ -9741,7 +9815,7 @@ BODY_PIECE = True          # the body smoothing is made on the area's own piece 
                            # build: a second of a thread for each person on each frame of a 4K export, j2796)
 
 
-def _body_window(mY: np.ndarray, shape_c, pad: int):
+def _body_window(mY: np.ndarray, shape_c, pad: int, full_area: Optional[float] = None):
     """The piece of the planes the body smoothing needs: (y0, y1, x0, x1) on the luma plane, on the chroma planes'
     own lines. None: nearly the whole plane, or planes whose sizes do not divide."""
     hY, wY = mY.shape
@@ -9755,7 +9829,7 @@ def _body_window(mY: np.ndarray, shape_c, pad: int):
     y0, y1, x0, x1 = r_
     y0, x0 = y0 // fy * fy, x0 // fx * fx
     y1, x1 = min(hY, -(-y1 // fy) * fy), min(wY, -(-x1 // fx) * fx)
-    if (y1 - y0) * (x1 - x0) > 0.85 * hY * wY:
+    if (y1 - y0) * (x1 - x0) > 0.85 * (full_area if full_area else hY * wY):    # (full_area: the whole picture's, on a person's piece of it)
         return None
     return y0, y1, x0, x1
 
@@ -9782,9 +9856,12 @@ def _body_smooth(Y, Cb, Cr, mY, job, y_per_src: float, cs: float, src: Optional[
         # fine band given back; the colour's radius on its own plane; the grain's band), and the one line of a piece
         # a chroma plane enlarged to the luma's size does not have right at the piece's edge
         pad = max(int(0.1 * ref) + 6, 3 * r + 4, int(3 * max(1.0, BODY_FINE * ref)) + 2, (3 * rc + 4) * up, 12) + 2
-        win = _body_window(mY, Cb.shape, pad)
+        fa_ = None
+        if getattr(_PLANE, "h", None) and getattr(_PLANE, "w", None):
+            fa_ = float(_PLANE.h) * float(_PLANE.w)
+        win = _body_window(mY, Cb.shape, pad, fa_)
     if win is None:
-        got = _body_smooth_on(Y, Cb, Cr, mY, job, k, ref, cs, src, hY)
+        got = _body_smooth_on(Y, Cb, Cr, mY, job, k, ref, cs, src, _ph(hY))       # (_ph: the whole plane's rows also on a person's piece)
         return (Y, Cb, Cr) if got is None else got
     y0, y1, x0, x1 = win
     fy, fx = hY // Cb.shape[0], wY // Cb.shape[1]
@@ -9796,7 +9873,7 @@ def _body_smooth(Y, Cb, Cr, mY, job, y_per_src: float, cs: float, src: Optional[
         piece = {n: src[n][yw] for n in ("Y", "dY", "Jy", "Jcb", "Jcr")}
         was = piece["Y"]
     got = _body_smooth_on(np.ascontiguousarray(Y[yw]), np.ascontiguousarray(Cb[cw]), np.ascontiguousarray(Cr[cw]),
-                          np.ascontiguousarray(mY[yw]), job, k, ref, cs, piece, hY)
+                          np.ascontiguousarray(mY[yw]), job, k, ref, cs, piece, _ph(hY))
     if got is None:
         return Y, Cb, Cr
     Y, Cb, Cr = Y.copy(), Cb.copy(), Cr.copy()
@@ -12619,12 +12696,14 @@ def process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame,
                 linear_light: bool = False, src: Optional[dict] = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """_process_ycc (below); on a piece of a picture (APPLY_ROI, rf.full_h) the sizes that follow the picture's height use the whole one."""
     fh = getattr(rf, "full_h", None)
-    old = getattr(_PLANE, "h", None)
+    fw = getattr(rf, "full_w", None)
+    old, oldw = getattr(_PLANE, "h", None), getattr(_PLANE, "w", None)
     _PLANE.h = (int(round(fh * Y.shape[0] / max(1.0, float(getattr(rf, "piece_h", Y.shape[0]) or Y.shape[0])))) if fh else None)
+    _PLANE.w = (int(round(fw * Y.shape[1] / max(1.0, float(getattr(rf, "piece_w", Y.shape[1]) or Y.shape[1])))) if (fh and fw) else None)
     try:
         return _process_ycc(Y, Cb, Cr, rf, y_per_src, linear_light, src)
     finally:
-        _PLANE.h = old
+        _PLANE.h, _PLANE.w = old, oldw
 
 
 def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame, y_per_src: float,
@@ -12737,7 +12816,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         if job.body and job.body.get("mask") is not None and any(v.get(k_, 0) > 1e-4 for k_ in BODY_EFFECTS):
             try:
                 with _tm("apply.body_area"):
-                    bmY = BS.refine(job.body["mask"], job.body.get("model"), Y, Cb, Cr)
+                    bmY = BS.refine(job.body["mask"], job.body.get("model"), Y, Cb, Cr, rows=_ph(hY))
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -12762,7 +12841,9 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     with _tm("apply.body_spots"):
                         Y, Cb, Cr = BP.fill(Y, Cb, Cr, regB, bd_, float(np.clip(v["body_blemish"], 0, 1)), job.body_size,
                                             float(job.body["ref"]) * y_per_src, y_per_src, cs,
-                                            lambda *a_: _spot_fill(*a_, plane_h=_ph(hY)))
+                                            lambda *a_: _spot_fill(*a_, plane_h=_ph(hY)),
+                                            org=tuple(getattr(rf, "piece_xy", (0, 0))),
+                                            full=(int(getattr(rf, "full_w", wY)), int(getattr(rf, "full_h", hY))))
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -13899,6 +13980,10 @@ APPLY_ROI_MARGIN = 1.5   # face widths round a person's masks and landmarks that
 APPLY_ROI_COVER = 0.8    # (1.26.3) the pieces are used unless their areas add up to more than this share of the picture times the people: the whole frame is not
                          # "once for all" (every person's stages run on whole-frame arrays then), LNGSHOT 024 (4 faces, pieces 1.05 of the picture): the
                          # retouch 230 -> 121 s over 12 frames, the file the same (j2851). Before 1.26.3: 0.8 of the picture whatever the people
+APPLY_ROI_BODY = True    # (12/07) a person with 몸 피부 매끈하게 / 몸 잡티 (and no other body value) is worked on their own piece too (the piece holds their whole
+                         # body area): the same numbers, a piece instead of the whole 4K frame (1.27: six people with body values took 3 to 4 GB a frame). False:
+                         # such a person on the whole frame, as before
+APPLY_ROI_BODY_VALUES = ("body_skin", "body_blemish")
 APPLY_ROI_PLAIN = True   # (1.26.3) display-referred footage on the people's pieces too (before: only log footage, retouch.logwrap)
 
 
@@ -13960,10 +14045,20 @@ def roi_job_ok(j, why: bool = False):
     def no(r):
         return r if why else False
     try:
-        if j.face is None or not (j.wf_src > 0) or not np.isfinite(np.asarray(j.face, np.float32)[:, :2]).all():
-            return no("no face")
         v = j.v
+        if j.face is None or not (j.wf_src > 0) or not np.isfinite(np.asarray(j.face, np.float32)[:, :2]).all():
+            # (APPLY_ROI_BODY) a person seen without a face (a close-up of the arm and the legs) is worked on their body's piece
+            if not (APPLY_ROI_BODY and j.face is None and j.body and isinstance(j.body.get("mask"), dict)
+                    and any(v.get(k_, 0) > 1e-4 for k_ in APPLY_ROI_BODY_VALUES)):
+                return no("no face")
         on = [k for k in BODY_EFFECTS + ("knee_dark",) if v.get(k, 0) > 1e-4]
+        if on and APPLY_ROI_BODY:
+            on = [k for k in on if k not in APPLY_ROI_BODY_VALUES]
+            if not on:
+                if not j.body or j.body.get("mask") is None:
+                    on = ["body area missing"]
+                elif v.get("body_blemish", 0) > 1e-4 and getattr(j, "bdet", None) is None:
+                    on = ["body spots not found ahead"]          # (found on the plane itself, _bdet_now: on a piece they would be another find)
         if on:
             return no("body values " + ",".join(on))
         if "armpit" in j.masks:
@@ -13997,14 +14092,31 @@ def roi_job_box(j, plane_wh: Tuple[int, int], proxy_wh: Tuple[int, int], y_per_s
             sx_, sy_ = W / float(a.shape[1]), H / float(a.shape[0])
             xs += [cc[0] * sx_, (cc[-1] + 1) * sx_]
             ys += [rr[0] * sy_, (rr[-1] + 1) * sy_]
-    lm = np.asarray(j.face, np.float32)[:, :2] * y_per_src
-    xs += [float(lm[:, 0].min()), float(lm[:, 0].max())]
-    ys += [float(lm[:, 1].min()), float(lm[:, 1].max())]
+    if j.face is not None:
+        lm = np.asarray(j.face, np.float32)[:, :2] * y_per_src
+        xs += [float(lm[:, 0].min()), float(lm[:, 0].max())]
+        ys += [float(lm[:, 1].min()), float(lm[:, 1].max())]
     if j.det and j.det.get("box") is not None:
         bx = j.det["box"]
         xs += [bx[0] * fx, bx[2] * fx]
         ys += [bx[1] * fy, bx[3] * fy]
-    m_ = max(48.0, margin * j.wf_src * y_per_src)
+    m_ = max(48.0, margin * max(0.0, float(j.wf_src or 0.0)) * y_per_src)
+    if APPLY_ROI_BODY and j.body and isinstance(j.body.get("mask"), dict) and any(j.v.get(k_, 0) > 1e-4 for k_ in APPLY_ROI_BODY_VALUES):
+        # (APPLY_ROI_BODY) the body's area (as BS.unpack_mask lays it on the plane) and its spots' patches, with room for the widest reach of the
+        # body's stages round them (_body_smooth's pad, a spot fill's 2.5 sizes)
+        pm_ = j.body["mask"]
+        bh_, bw_ = pm_["shape"]
+        ax0, ay0, ax1, ay1 = pm_["box"]
+        gx, gy = W / float(bw_), H / float(bh_)
+        xs += [ax0 * gx - 2, (ax1 + 1) * gx + 2]
+        ys += [ay0 * gy - 2, (ay1 + 1) * gy + 2]
+        bd_ = getattr(j, "bdet", None)
+        if bd_ is not None and len(bd_["cands"]):
+            c_ = bd_["cands"]
+            xs += [float(c_["px0"].min()) * y_per_src, float((c_["px0"] + c_["w"] / bd_["scale"]).max()) * y_per_src]
+            ys += [float(c_["py0"].min()) * y_per_src, float((c_["py0"] + c_["h"] / bd_["scale"]).max()) * y_per_src]
+        ref_ = float(j.body.get("ref", 0.0)) * y_per_src
+        m_ = max(m_, 0.12 * ref_ + 64.0, 2.5 * max(2.0, (0.012 + 0.05 * float(j.body_size)) * ref_) + 40.0)
     # on the masks' grid too (a piece whose corner is a whole proxy pixel: its masks are then made exactly as M() makes the whole
     # mask, roi_frame); 2560 -> 3840: every 3 px
     ax, ay = align, align
@@ -14014,6 +14126,8 @@ def roi_job_box(j, plane_wh: Tuple[int, int], proxy_wh: Tuple[int, int], y_per_s
         from math import lcm
         ax = lcm(ax, Fraction(W, shp[1]).numerator)
         ay = lcm(ay, Fraction(H, shp[0]).numerator)
+    if not xs or not ys:
+        return None
     x0 = int(max(0, np.floor((min(xs) - m_) / ax) * ax))
     y0 = int(max(0, np.floor((min(ys) - m_) / ay) * ay))
     x1 = int(min(W, np.ceil((max(xs) + m_) / ax) * ax))
@@ -14075,9 +14189,10 @@ def roi_frame(rf: "RetouchFrame", j, box, plane_wh: Tuple[int, int], y_per_src: 
         ms[k] = _piece_of_resized(np.asarray(m), (x0, y0, x1, y1), (W, H))
     jc.masks = ms
     off = np.array([x0 / y_per_src, y0 / y_per_src], np.float32)
-    f_ = np.array(j.face, np.float32, copy=True)
-    f_[:, :2] -= off
-    jc.face = f_
+    if j.face is not None:
+        f_ = np.array(j.face, np.float32, copy=True)
+        f_[:, :2] -= off
+        jc.face = f_
     if j.skin is not None:
         sk_ = _copy.copy(j.skin)
         if sk_.face is not None:
@@ -14094,9 +14209,17 @@ def roi_frame(rf: "RetouchFrame", j, box, plane_wh: Tuple[int, int], y_per_src: 
             b_ = d_["box"]
             d_["box"] = (b_[0] - ox, b_[1] - oy, b_[2] - ox, b_[3] - oy)
         jc.det = d_
+    if j.body and isinstance(j.body.get("mask"), dict):
+        # (APPLY_ROI_BODY) the body's area laid on the whole plane as the whole frame's apply lays it (BS.unpack_mask), cut at the piece: the
+        # same numbers. Its spots stay in the picture's px: the fill is told the piece's corner (piece_xy, full_w / full_h)
+        b_ = dict(j.body)
+        b_["mask"] = BS.unpack_mask(j.body["mask"], (H, W), piece=(x0, y0, x1, y1))
+        jc.body = b_
     out = RetouchFrame(rf.t, [jc], (wc * pw / float(W), hc * ph / float(H)), (wc / y_per_src, hc / y_per_src))
     out.full_h = getattr(rf, "full_h", H)
+    out.full_w = getattr(rf, "full_w", W)
     out.piece_h = hc
+    out.piece_w = wc
     # the piece's corner in the whole picture (plane px): what is given in the picture's own px (RED_SPOTS' `at`) is laid by it
     pxy_ = getattr(rf, "piece_xy", (0, 0))
     out.piece_xy = (int(pxy_[0]) + int(x0), int(pxy_[1]) + int(y0))
