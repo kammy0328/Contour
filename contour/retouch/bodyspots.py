@@ -734,20 +734,26 @@ def raster(det: dict, idx, box, y_per_src: float) -> Tuple[np.ndarray, np.ndarra
     return S, R
 
 
-def fill(Y, Cb, Cr, mY, det: dict, k: float, body_size: float, ref: float, y_per_src: float, cs: float, spot_fill):
+def fill(Y, Cb, Cr, mY, det: dict, k: float, body_size: float, ref: float, y_per_src: float, cs: float, spot_fill,
+         org: Tuple[int, int] = (0, 0), full: Optional[Tuple[int, int]] = None):
     """The spots of det filled from the skin round them (engine._spot_fill), group by group: only the pieces of the
     planes that have a spot are worked on. mY: the body's skin on this plane; ref: the body's size in plane px.
-    What the detection found goes by the slider's strength k; what the operator marked goes in full."""
+    What the detection found goes by the slider's strength k; what the operator marked goes in full.
+    org, full: the planes are a piece of the whole picture's planes (engine APPLY_ROI_BODY), its top left corner (x, y)
+    and the whole planes' size (w, h) in luma px: the spots' places and the edges they stop at are the whole picture's."""
     tk = taken(det)
     user = det["cands"]["kind"] == KIND_USER
-    Y, Cb, Cr = _fill(Y, Cb, Cr, mY, det, np.nonzero(tk & ~user)[0], k, body_size, ref, y_per_src, cs, spot_fill)
-    return _fill(Y, Cb, Cr, mY, det, np.nonzero(tk & user)[0], 1.0, body_size, ref, y_per_src, cs, spot_fill)
+    Y, Cb, Cr = _fill(Y, Cb, Cr, mY, det, np.nonzero(tk & ~user)[0], k, body_size, ref, y_per_src, cs, spot_fill, org, full)
+    return _fill(Y, Cb, Cr, mY, det, np.nonzero(tk & user)[0], 1.0, body_size, ref, y_per_src, cs, spot_fill, org, full)
 
 
-def _fill(Y, Cb, Cr, mY, det: dict, idx, k: float, body_size: float, ref: float, y_per_src: float, cs: float, spot_fill):
+def _fill(Y, Cb, Cr, mY, det: dict, idx, k: float, body_size: float, ref: float, y_per_src: float, cs: float, spot_fill,
+          org: Tuple[int, int] = (0, 0), full: Optional[Tuple[int, int]] = None):
     if not len(idx) or k < 1e-4:
         return Y, Cb, Cr
-    hY, wY = Y.shape
+    pY, pX = Y.shape
+    ox, oy = int(org[0]), int(org[1])
+    wY, hY = (int(full[0]), int(full[1])) if full is not None else (pX, pY)
     hC, wC = Cb.shape
     sx_, sy_ = wY // wC if wC else 1, hY // hC if hC else 1          # chroma subsampling (1 or 2 each way)
     size = spot_size(body_size, ref)
@@ -770,6 +776,16 @@ def _fill(Y, Cb, Cr, mY, det: dict, idx, k: float, body_size: float, ref: float,
         if x1 - x0 < 4 or y1 - y0 < 4:
             continue
         S, R = raster(det, ii, (y0, y1, x0, x1), y_per_src)
+        # on the piece's own planes
+        y0, y1, x0, x1 = y0 - oy, y1 - oy, x0 - ox, x1 - ox
+        if y0 < 0 or x0 < 0 or y1 > pY or x1 > pX:
+            a0, a1, b0, b1 = max(0, y0), min(pY, y1), max(0, x0), min(pX, x1)
+            a0, b0 = -(-a0 // sy_) * sy_ if y0 < 0 else a0, -(-b0 // sx_) * sx_ if x0 < 0 else b0
+            a1, b1 = a1 // sy_ * sy_ if y1 > pY else a1, b1 // sx_ * sx_ if x1 > pX else b1
+            if a1 - a0 < 4 or b1 - b0 < 4:
+                continue
+            S, R = S[a0 - y0:a1 - y0, b0 - x0:b1 - x0], R[a0 - y0:a1 - y0, b0 - x0:b1 - x0]
+            y0, y1, x0, x1 = a0, a1, b0, b1
         if float(max(S.max(), R.max())) < 0.02:
             continue
         if not copied:

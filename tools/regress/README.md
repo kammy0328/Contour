@@ -40,3 +40,9 @@ PC 폴더: `C:\DIAP_Test\regress` (`snap` 고정 입력, `code` 코드 zip, `run
 오류를 고칠 때마다 그 프레임을 `cases.json`에 넣습니다 (같은 커밋에서). 프로젝트 상수(`CONTOUR_ENGINE_CONST`)나 메모리에서만 넣은 렌더 값이 있었다면 `consts`, `vals`에 그대로 적습니다. 그다음 `rg.py snap`으로 입력을 고정합니다.
 
 부위 레이어(`PART_MASKS`, `track.partlayer`)를 프로젝트 폴더 밖에 둔 작업은 `projects`의 그 프로젝트에 `"parts": "<레이어 폴더>"`를 적습니다. `snap`이 컷별 레이어를 `snap\<프로젝트>\parts\`로 고정하고, 실행은 거기서 읽습니다 (`DIAP_PARTS_DIR`). 프로젝트에 저장된 상수(프로젝트, 컷)는 스냅샷의 프로젝트 파일에 그대로 들어 있으므로 `consts`에 다시 적지 않습니다.
+
+## 잡티 유지 (spotkeep, 12/07)
+
+`spotkeep.py run CODE RUN` + `spotkeep.py measure RUN` 을 rg.py `compare RUN` 전에 돌리면 report에 "잡티 유지" 표가 붙습니다
+(세트별 유지 비율, 풀림 프레임, 놓친 잡티를 baseline/keep.json 과 비교). 유지 비율이 5%p 넘게 떨어지거나 풀림이 3프레임 넘게 늘거나
+놓친 잡티가 늘면 회귀로 gate에서 막힙니다. 기준 정하기: `rg.py keep_approve RUN`.

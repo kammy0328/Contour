@@ -985,7 +985,7 @@ REFINE = (0.25, 0.60)       # the colour's say at the worked picture's own pixel
 REFINE_SOFT = 0.8           # px of that picture: how softly the edge is laid
 
 
-def plane_colour(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, model: tuple, box) -> np.ndarray:
+def plane_colour(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, model: tuple, box, rows: Optional[int] = None) -> np.ndarray:
     """skin.skin_probability on a piece (y0, y1, x0, x1) of a picture given as Y 0..1 and Cb, Cr centred on 0
     (BT.709, any size each): the same measure the mask was made with, taken at this picture's own pixels."""
     y0, y1, x0, x1 = box
@@ -1006,7 +1006,7 @@ def plane_colour(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, model: tuple, bo
     b = np.clip(y + 1.8556 * cb, 0, 1) * 255.0
     g = np.clip((y - 0.2126 * (y + 1.5748 * cr) - 0.0722 * (y + 1.8556 * cb)) / 0.7152, 0, 1) * 255.0
     y6 = 0.299 * r + 0.587 * g + 0.114 * b
-    sig = max(0.8, 0.0012 * hY)
+    sig = max(0.8, 0.0012 * (rows or hY))          # (rows: the whole picture's height, on a piece of it)
     c_r = cv2.GaussianBlur((r - y6) * 0.713 + 128.0, (0, 0), sig)
     c_b = cv2.GaussianBlur((b - y6) * 0.564 + 128.0, (0, 0), sig)
     mean, icov = model[0], model[1]
@@ -1057,10 +1057,32 @@ def unpack_allow(pa: Optional[dict]) -> Optional[np.ndarray]:
     return out
 
 
-def unpack_mask(pm: Optional[dict], shape: Optional[Tuple[int, int]] = None) -> Optional[np.ndarray]:
-    """pack_mask's mask again at the frame's size (float32), or laid on a picture of another `shape` (h, w)."""
+def unpack_mask(pm: Optional[dict], shape: Optional[Tuple[int, int]] = None, piece=None) -> Optional[np.ndarray]:
+    """pack_mask's mask again at the frame's size (float32), or laid on a picture of another `shape` (h, w).
+    piece (x0, y0, x1, y1) of that picture: only that piece of the result (the same numbers, without the whole)."""
     if pm is None:
         return None
+    if piece is not None:
+        H_, W_ = shape if shape is not None else pm["shape"]
+        a0, b0, a1, b1 = piece
+        pc = np.zeros((b1 - b0, a1 - a0), np.float32)
+        h, w = pm["shape"]
+        x0, y0, x1, y1 = pm["box"]
+        fx, fy = W_ / float(w), H_ / float(h)
+        if (H_, W_) == (h, w):
+            X0, Y0, X1, Y1, m = x0, y0, x1, y1, pm["m"].astype(np.float32)
+        else:
+            X0, Y0 = int(np.floor(x0 * fx)), int(np.floor(y0 * fy))
+            X1, Y1 = min(W_, int(np.ceil(x1 * fx)) + 1), min(H_, int(np.ceil(y1 * fy)) + 1)
+            if X1 - X0 < 1 or Y1 - Y0 < 1:
+                return pc
+            A = np.array([[fx, 0, x0 * fx - X0 + 0.5 * fx - 0.5], [0, fy, y0 * fy - Y0 + 0.5 * fy - 0.5]], np.float32)
+            m = cv2.warpAffine(pm["m"].astype(np.float32), A, (X1 - X0, Y1 - Y0), flags=cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        ia0, ib0, ia1, ib1 = max(X0, a0), max(Y0, b0), min(X1, a1), min(Y1, b1)
+        if ia1 > ia0 and ib1 > ib0:
+            pc[ib0 - b0:ib1 - b0, ia0 - a0:ia1 - a0] = m[ib0 - Y0:ib1 - Y0, ia0 - X0:ia1 - X0]
+        return pc
     h, w = pm["shape"]
     x0, y0, x1, y1 = pm["box"]
     if shape is None or tuple(shape) == (h, w):
@@ -1081,7 +1103,7 @@ def unpack_mask(pm: Optional[dict], shape: Optional[Tuple[int, int]] = None) -> 
     return out
 
 
-def refine(mask, model: Optional[tuple], Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray) -> np.ndarray:
+def refine(mask, model: Optional[tuple], Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rows: Optional[int] = None) -> np.ndarray:
     """The body mask on the picture being worked on (float32, Y's shape). mask: of the analysis picture, whole or
     as pack_mask keeps it. Made larger for a 4K original its edge would be a blur a few pixels wide lying over
     hair, cloth and background. The colour that made the mask is asked again at this picture's own pixels and the
@@ -1102,7 +1124,7 @@ def refine(mask, model: Optional[tuple], Y: np.ndarray, Cb: np.ndarray, Cr: np.n
     pad = 4
     y0, y1 = max(0, int(ys[0]) - pad), min(hY, int(ys[-1]) + 1 + pad)
     x0, x1 = max(0, int(xs[0]) - pad), min(wY, int(xs[-1]) + 1 + pad)
-    col = plane_colour(Y, Cb, Cr, model, (y0, y1, x0, x1))
+    col = plane_colour(Y, Cb, Cr, model, (y0, y1, x0, x1), rows)
     out = m.copy()
     out[y0:y1, x0:x1] = cv2.GaussianBlur(m[y0:y1, x0:x1] * _ss(REFINE[0], REFINE[1], col), (0, 0), REFINE_SOFT)
     return out
