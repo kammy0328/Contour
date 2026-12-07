@@ -4979,6 +4979,10 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
     doubles = _double_faces(st, tracker, t)
 
     def one_person(person):
+        with _tm("raw.person"):
+            return one_person_(person)
+
+    def one_person_(person):
         """One person's job of this frame: (the job or None, [(job, cache key, the frame's picture, what it is made from): body spots still to be
         looked for]). A person's masks are made from the picture, the tracks and the caches (kept under the person's own keys) and from nothing
         another person makes, so the people of a frame can be made side by side (PREP_THREADS)."""
@@ -5132,6 +5136,10 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 return _base()
 
         def _base():
+          with _tm("raw.base"):
+            return _base_()
+
+        def _base_():
             if "rgb" not in state:
                 state["rgb"] = state["bbase"]["rgb"] if "bbase" in state else np.asarray(px.frame(t))
                 state["rgbf"] = state["rgb"].astype(np.float32) / 255.0
@@ -5206,7 +5214,8 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
             got = _cache_look(cache, key, tok)
             if got is not _MISS:
                 return got
-            m = fn()
+            with _tm("raw.mask." + str(name)):
+                m = fn()
             _cache_put(cache, key, m, tok)
             return m
 
@@ -5222,7 +5231,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
         arm_on = ARMPIT > 0 and (ARMPIT_PIDS is None or person.id in ARMPIT_PIDS)
 
         def body():
-            with block_:
+            with block_, _tm("raw.body"):
                 return _body()
 
         def _body():
@@ -5392,7 +5401,9 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
         def paint():
             with plock_:
                 if "paint" not in state:
-                    state["paint"] = SK.paint_mask(base()["rgb"], lm)
+                    b_p = base()
+                    with _tm("raw.paint"):
+                        state["paint"] = SK.paint_mask(b_p["rgb"], lm)
                 return state["paint"]
 
         def pa():

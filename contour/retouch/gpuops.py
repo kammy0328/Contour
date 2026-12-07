@@ -20,6 +20,7 @@ import numpy as np
 MIN_PIX = int(os.environ.get("IWALY_GPU_MIN_PIX", "120000"))   # pictures smaller than this stay on the CPU (the copy to the GPU costs more)
 MIN_K = int(os.environ.get("IWALY_GPU_MIN_K", "13"))            # Gaussian kernels narrower than this stay on the CPU
 MIN_MK = int(os.environ.get("IWALY_GPU_MIN_MK", "9"))          # structuring elements smaller than this stay on the CPU
+ROWMAX_TABLE = os.environ.get("IWALY_GPU_ROWMAX_TABLE", "1") == "1"   # (12/07) the morphology's row maxima from a table of powers of two (see _morph_gpu); 0: max_pool1d as before
 _ENV = os.environ.get("IWALY_GPU_MASKS")
 
 _lock = threading.Lock()
@@ -163,11 +164,29 @@ def _morph_gpu(src, kernel, anchor, iterations, borderType, op):
             xp = F.pad(xs, (P, P), value=-big)
             out = None
             Q = max(abs(dy) for dy, _, _ in runs)
+            # (12/07, IZNA IWALY 1207 MAI_#1: a face 1,324 px wide, ellipses some hundred rows high: max_pool1d costs its width per pixel
+            # for every one of the ellipse's row widths, 1,128 s of a 3-frame render) the running max of any width from a table of the
+            # maxima of 1, 2, 4, ... pixels (two of them overlap any window): the same numbers, a few passes over the picture
+            table = {1: xp}
+            nmax = max(n0 for _, _, n0 in runs)
+            k2 = 1
+            while 2 * k2 <= nmax:
+                prev = table[k2]
+                table[2 * k2] = torch.maximum(prev[..., :-k2], prev[..., k2:])
+                k2 *= 2
+
+            def runmax(n0):
+                if n0 <= 1:
+                    return xp
+                p2 = 1 << (int(n0).bit_length() - 1)
+                L = xp.shape[-1] - n0 + 1
+                t_ = table[p2]
+                return t_[..., :L] if p2 == n0 else torch.maximum(t_[..., :L], t_[..., n0 - p2:n0 - p2 + L])
             for dy, s0, n0 in runs:
                 hk = (s0, n0)
                 hrow = hcache.get(hk)
                 if hrow is None:
-                    m = F.max_pool1d(xp, n0, stride=1) if n0 > 1 else xp
+                    m = runmax(n0) if ROWMAX_TABLE else (F.max_pool1d(xp, n0, stride=1) if n0 > 1 else xp)
                     hrow = m[:, :, s0 + P: s0 + P + w]
                     hrow = F.pad(hrow, (0, 0, Q, Q), value=-big)[0]          # (H + 2Q, W)
                     hcache[hk] = hrow
