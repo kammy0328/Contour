@@ -30,6 +30,7 @@ class RenderReport:
     cancelled: bool = False
     accel: str = ""                       # how the warp ran (GPU / CPU, and why)
     qa: Optional[dict] = None             # (1.27.1) the check of the rendered file (core.renderqa.check), when made
+    stages: dict = field(default_factory=dict)   # (12/07) {stage: {seconds, count}} (core.perf.StageClock): decode, prepare, apply, steady, warp, encode, preview, qa
 
 
 def output_base(project: Project, cut: Cut, out: OutputSettings) -> Path:
@@ -180,6 +181,8 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     preview(frame, rgb): about once a second, a small picture of the frame just written."""
     rep = RenderReport()
     t_start = time.time()
+    from ..core import perf as _PF
+    clock = _PF.StageClock()
     # the face layer (parsing, steady skin colour) for cuts analysed before it existed
     try:
         from ..track import facelayer as FL, faceparse as FP
@@ -214,13 +217,19 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
         if getattr(RE, "PART_MASKS", None) is not None and tracker is not None and getattr(tracker, "store", None) is not None \
                 and getattr(tracker.store, "has_face", False):
             from ..track import partlayer as PLY
-            if not PLY.has(tracker):
+            a_, b_ = cut.work_range
+            tg_ = {int(p_.id) for p_ in cut.targets()} or None
+            # (12/07, 지시서 §2) also a layer that does not hold every frame and person of this render (a larger work range, a person added, a
+            # frame's file damaged): those alone are made
+            miss_ = [] if not PLY.has(tracker) else PLY.missing(tracker, tg_, range(a_, b_))
+            if not PLY.has(tracker) or miss_:
                 if not PLY.can_build():
                     rep.warnings.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
                 else:
-                    a_, b_ = cut.work_range
-                    tg_ = {int(p_.id) for p_ in cut.targets()} or None
-                    r_ = PLY.build(tracker, (lambda f, m: progress(0.0, m)) if progress else None, cancel, persons=tg_, frames=range(a_, b_),
+                    if miss_:
+                        rep.warnings.append("부위 레이어: 비어 있거나 손상된 %d곳을 채움" % len(miss_))
+                    r_ = PLY.build(tracker, (lambda f, m: progress(0.0, m)) if progress else None, cancel, persons=tg_,
+                                   frames=sorted({t_ for t_, _ in miss_}) if miss_ else range(a_, b_),
                                    free=getattr(RE, "PART_FREE", None) is not None)
                     if r_ is None and not (cancel and cancel()):
                         rep.warnings.append("부위 레이어를 만들지 못했습니다. 부위 레이어 없이 렌더했습니다")
@@ -360,6 +369,10 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     gate = PF.FrameGate(n_workers if parallel else 1, people=sum(1 for p_ in cut.targets()) or 1, megapixels=W * H / 1e6)
 
     def do_warp(planes_, fr_):
+        with clock("warp"):
+            return do_warp_(planes_, fr_)
+
+    def do_warp_(planes_, fr_):
         if warper[0] is not None:
             try:
                 return warper[0].warp_planes(planes_, subs, fr_, maxv)
@@ -457,7 +470,8 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     pc_off = [False]
 
     def prepare_(t_):
-        rf_p = RE.prepare(cut, tracker, t_)
+        with clock("prepare"):
+            rf_p = RE.prepare(cut, tracker, t_)
         if pc_writer is not None and not pc_off[0]:
             try:
                 pc_writer.put(t_, rf_p)
@@ -468,9 +482,10 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
 
     def prep_frame(t_):
         if pc_reader is not None:
-            ok_, rf_c = pc_reader.get(t_)
-            if ok_:
-                return RE.late(rf_c, tracker)      # (what goes by the tracks alone is set as prepare() sets it now)
+            with clock("prepare"):
+                ok_, rf_c = pc_reader.get(t_)
+                if ok_:
+                    return RE.late(rf_c, tracker)      # (what goes by the tracks alone is set as prepare() sets it now)
         return prepare_(t_)
 
     # (the knee look takes its frames from the saved analysis too: what it does to them, the knees' strength through time, is done as ever)
@@ -540,6 +555,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             return with_retry(t_, lambda: _process(t_, planes_))
 
     def _process(t_, planes_):
+        t_p = time.perf_counter()
         if knee_look is not None:
             rf_, fi_ = knee_look.get(t_)
         elif pc_reader is not None:
@@ -552,8 +568,16 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
                 fi_ = F.build_input(cut, tracker, t_)
         else:
             with prep_lock:                    # tracker caches are not shared between threads
-                rf_ = prepare_(t_)
+                rf_ = RE.prepare(cut, tracker, t_)
+                if pc_writer is not None and not pc_off[0]:
+                    try:
+                        pc_writer.put(t_, rf_)
+                    except Exception as e:          # noqa: BLE001
+                        pc_off[0] = True
+                        rep.warnings.append("분석 저장 오류: " + str(e)[:120])
                 fi_ = F.build_input(cut, tracker, t_)
+        clock.add("prepare" if knee_look is None else "prepare_wait", time.perf_counter() - t_p)   # (the wait for the lock with it: what the serial stage costs a frame)
+        t_a = time.perf_counter()
         if rf_ is not None and not rf_.empty():
             # (1.27) how many frames are retouched at once goes by the memory the computer has left (perf.FrameGate): told
             # here whether the whole frame is worked on (a body effect) or the people's pieces
@@ -571,7 +595,9 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             planes_ = RE.frame_smooth(planes_, subs, maxv, pf, t_, info.color_range)    # (12/02) skin smoothing by hand on frames without a face
         if RE.FRAME_SPOTS:
             planes_ = RE.frame_spots(planes_, subs, maxv, pf, t_, info.color_range)     # (12/02) spots by hand on frames without a face
-        fr_ = F.compute_field(fi_, W, H, grid_step)
+        clock.add("apply", time.perf_counter() - t_a)
+        with clock("warp"):
+            fr_ = F.compute_field(fi_, W, H, grid_step)
         if not warper[1] and not fr_.empty():
             with prep_lock:
                 if not warper[1]:
@@ -589,13 +615,17 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             write_frame(t_, outp_ if outp_ is not None else do_warp(planes_, fr_), fr_, alpha_out_)
             return
         held_fr[t_] = fr_
-        for tt_, pl_ in steadier.push(t_, src_, planes_):
+        with clock("steady"):
+            out_ = list(steadier.push(t_, src_, planes_))
+        for tt_, pl_ in out_:
             f_ = held_fr.pop(tt_)
             write_frame(tt_, do_warp(pl_, f_), f_)
 
     def emit_end():
         if steadier is not None:
-            for tt_, pl_ in steadier.flush():
+            with clock("steady"):
+                out_ = list(steadier.flush())
+            for tt_, pl_ in out_:
                 f_ = held_fr.pop(tt_)
                 write_frame(tt_, do_warp(pl_, f_), f_)
 
@@ -606,7 +636,8 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             g, b_, r = outp_
             rgb = cm.convert(np.dstack([r, g, b_]), in_cs, out.output_cs)
             outp_ = [rgb[..., 1].copy(), rgb[..., 2].copy(), rgb[..., 0].copy()]
-        writer.write(outp_)
+        with clock("encode"):
+            writer.write(outp_)
         if preview is not None and time.time() - last_preview[0] >= 1.0:
             last_preview[0] = time.time()
             try:
@@ -638,8 +669,9 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
                 if cancel and cancel():
                     rep.cancelled = True
                     break
-                look.advance(t)
-                planes = look.get(t)
+                with clock("decode"):
+                    look.advance(t)
+                    planes = look.get(t)
                 if planes is None:
                     rep.warnings.append(f"프레임 {t}에서 디코딩이 끝났습니다.")
                     break
@@ -681,7 +713,9 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             raise
         if knee_look is not None:
             knee_look.stop()
-        pool.shutdown(wait=True, cancel_futures=True)
+        # (12/07, 지시서 §4-4: a render cancelled 30 s in took 19 s to stop, finishing the frames under way) cancelled: the frames under way are
+        # not waited for (nothing of theirs is written)
+        pool.shutdown(wait=not rep.cancelled, cancel_futures=True)
         gate.close()
         a_range = range(0)
     else:
@@ -692,8 +726,9 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             if cancel and cancel():
                 rep.cancelled = True
                 break
-            look.advance(t)
-            planes = look.get(t)
+            with clock("decode"):
+                look.advance(t)
+                planes = look.get(t)
             if planes is None:
                 rep.warnings.append(f"프레임 {t}에서 디코딩이 끝났습니다.")
                 break
@@ -706,14 +741,17 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
 
             def one_(t_=t, planes_=planes):
                 rf_ = prep_frame(t_)
-                return RE.apply_planes(planes_, subs, maxv, pf, rf_, 1.0, disp_, info.color_range) if rf_ is not None else planes_
+                with clock("apply"):
+                    return RE.apply_planes(planes_, subs, maxv, pf, rf_, 1.0, disp_, info.color_range) if rf_ is not None else planes_
             planes = with_retry(t, one_)
             if RE.FRAME_SMOOTH:
                 planes = RE.frame_smooth(planes, subs, maxv, pf, t, info.color_range)
             if RE.FRAME_SPOTS:
                 planes = RE.frame_spots(planes, subs, maxv, pf, t, info.color_range)
-            fi = F.build_input(cut, tracker, t)
-            fr = F.compute_field(fi, W, H, grid_step)
+            with clock("prepare"):
+                fi = F.build_input(cut, tracker, t)
+            with clock("warp"):
+                fr = F.compute_field(fi, W, H, grid_step)
             alpha_out = None
             if not warper[1] and not fr.empty():
                 from .gpu import choose
@@ -759,6 +797,8 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
         else:
             w.close()
     rep.seconds = time.time() - t_start
+    rep.stages = clock.report()
+    rep.__dict__.pop("_clock", None)
     if mg_["oom"] or mg_["waits"] or MG.low():
         rep.accel = (rep.accel + " · " if rep.accel else "") + (f"메모리 부족 대응 (다시 처리 {mg_['oom']}번, 대기 {mg_['waits']}번)"
                                                                   if (mg_["oom"] or mg_["waits"]) else "저메모리 모드")

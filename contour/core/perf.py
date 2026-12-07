@@ -505,3 +505,39 @@ def ff_encode_threads() -> int:
 def summary() -> str:
     n, k = raw_ahead()
     return f"RAM {ram_gb():.0f} GB, 코어 {os.cpu_count()}: 사람 {prep_threads()}명 동시" + (f", 다음 {n}프레임 미리" if n else "")
+
+
+class StageClock:
+    """(12/07, 지시서 §4-4) The seconds a render spends in each of its stages (decode, prepare, apply, steady, warp, encode, preview, qa), summed
+    over the threads that do them (a stage done by four threads at once counts four times its wall time), and how many times each ran.
+    with clock("warp"): ...  or clock.add("decode", seconds)."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.s = {}
+
+    def add(self, name: str, dt: float) -> None:
+        with self.lock:
+            e = self.s.setdefault(name, [0.0, 0])
+            e[0] += float(dt)
+            e[1] += 1
+
+    def __call__(self, name: str):
+        clock = self
+
+        class _C:
+            def __enter__(self_):
+                import time
+                self_.t0 = time.perf_counter()
+                return self_
+
+            def __exit__(self_, *a):
+                import time
+                clock.add(name, time.perf_counter() - self_.t0)
+                return False
+        return _C()
+
+    def report(self) -> dict:
+        with self.lock:
+            return {k: dict(seconds=round(v[0], 2), count=v[1]) for k, v in self.s.items()}

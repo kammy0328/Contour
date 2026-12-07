@@ -36,15 +36,38 @@ FREE_NEAR = 90          # frames: such a face is given to the person whose landm
 _LRU = 48
 
 
-def dir_for(tracker) -> Path:
-    """The cut's part layer folder: in the cut's cache folder; under DIAP_PARTS_DIR (a folder per cut name) when that is set (test renders that
-    leave the project's folders alone)."""
+def _base_dir(tracker) -> Path:
     import os
     root = os.environ.get("DIAP_PARTS_DIR", "")
     if root:
         name = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in str(getattr(tracker.cut, "name", "") or "cut"))
         return Path(root) / name
     return Path(tracker.project.cache_dir(tracker.cut)) / "parts"
+
+
+def _model_of(d: Path) -> str:
+    try:
+        return str(json.loads(_state_file(d).read_text(encoding="utf-8")).get("model", "sam31") or "sam31")
+    except Exception:
+        return ""
+
+
+def dir_for(tracker, model: Optional[str] = None) -> Path:
+    """The cut's part layer folder for the model that makes it (model: part_model() when None): in the cut's cache folder; under DIAP_PARTS_DIR
+    (a folder per cut name) when that is set (test renders that leave the project's folders alone).
+
+    (12/07, 지시서 §2) a folder a model: SAM 3.1's in parts, the student's in parts_student. Before, a layer made by SAM 3.1 and then by the
+    student (the setting changed) was one folder whose frames were SAM 3.1's and whose state said 'student'. A folder made before 12/07 by the
+    other model is taken as that model's (its state.json says which)."""
+    model = model or part_model()
+    base = _base_dir(tracker)
+    own = _model_of(base)
+    if model == "student":
+        alt = base.with_name(base.name + "_student")
+        return base if (own == "student" and not _state_file(alt).is_file()) else alt
+    if model == "hybrid":
+        return base.with_name(base.name + "_hybrid")
+    return base.with_name(base.name + "_sam31") if own == "student" else base
 
 
 def models_missing() -> list:
@@ -81,6 +104,8 @@ def part_model() -> str:
             v = "auto"
     if v == "student" and student_ready():
         return "student"
+    if v == "hybrid" and student_ready() and ready():
+        return "hybrid"
     if ready() or not student_ready():
         return "sam31"
     return "student"
@@ -93,10 +118,67 @@ def can_build() -> bool:
 
 def make_finder():
     """The finder part_model() names."""
-    if part_model() == "student":
+    m = part_model()
+    if m == "student":
         from ..learn.partnet import PartStudent
         return PartStudent(str(STUDENT_FILE))
+    if m == "hybrid":
+        return HybridFinder()
     return PartFinder()
+
+
+HYBRID_SURE = 0.85      # (12/07, j3084c) the student's sureness (mean |p - 0.5| x 2 over skin, face and hair) under which SAM 3.1 looks at the face too
+_SURE_PARTS = ("skin", "face", "hair")
+
+
+def sureness(m: np.ndarray) -> float:
+    """How sure a part answer is: the mean of |p - 0.5| x 2 over skin, face and hair (uint8 0..255 parts as stored)."""
+    p = m[[PHRASES.index(n) for n in _SURE_PARTS]].astype(np.float32) / 255.0
+    return float(np.mean(np.abs(p - 0.5) * 2.0))
+
+
+class HybridFinder:
+    """(12/07, 지시서 §5 혼합 실행 후보; settings.part_model 'hybrid', opt-in) the student for every face, SAM 3.1 for the faces it is unsure of
+    (sureness < HYBRID_SURE). On three cuts (105 faces, j3084c): SAM 3.1 looked at 23 %, 0.19 s a face against SAM 3.1's 0.79, agreement with
+    SAM 3.1 skin 0.93, face 0.91 (the student alone 0.80, 0.81; the dark cut with the dog 0.48 skin alone)."""
+    MODEL = "hybrid"
+
+    def __init__(self):
+        from ..learn.partnet import PartStudent
+        self.student = PartStudent(str(STUDENT_FILE))
+        self._sam = None
+        self.stats = dict(crops=0, sam=0, encode_s=0.0, find_s=0.0)
+
+    @property
+    def sam(self):
+        if self._sam is None:
+            self._sam = PartFinder()
+        return self._sam
+
+    # (faces on a whole picture: SAM 3.1's, for build's free look)
+    @property
+    def seg(self):
+        return self.sam.seg
+
+    @property
+    def finder(self):
+        return self.sam.finder
+
+    @property
+    def phr(self):
+        return self.sam.phr
+
+    def parts_many(self, rgb: np.ndarray, boxes: list) -> list:
+        out = self.student.parts_many(rgb, boxes)
+        self.stats["crops"] += len(boxes)
+        for i, (m, b) in enumerate(zip(out, boxes)):
+            if sureness(m) < HYBRID_SURE:
+                out[i] = self.sam.parts(rgb, b)
+                self.stats["sam"] += 1
+        return out
+
+    def parts(self, rgb: np.ndarray, box) -> np.ndarray:
+        return self.parts_many(rgb, [box])[0]
 
 
 def face_size(lm: np.ndarray) -> float:
@@ -354,8 +436,53 @@ def state(tracker) -> dict:
 
 
 def has(tracker) -> bool:
+    """A layer of this version made by the model in use (its state says so). Whether it holds every frame and person: missing()."""
     s = state(tracker)
-    return bool(s) and int(s.get("version", 0)) == VERSION and tuple(s.get("phrases", ())) == PHRASES
+    return bool(s) and int(s.get("version", 0)) == VERSION and tuple(s.get("phrases", ())) == PHRASES \
+        and str(s.get("model", "sam31") or "sam31") == part_model()
+
+
+def _keys(fn: Path) -> Optional[set]:
+    """The names a frame's file holds ('m3', 'b3', ...), None when it is not there or cannot be read (cut short, damaged: a zip's directory is at
+    its end)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(str(fn)) as z:
+            return {n[:-4] for n in z.namelist() if n.endswith(".npy")}
+    except Exception:
+        return None
+
+
+def missing(tracker, persons: Optional[set] = None, frames=None) -> list:
+    """(12/07, 지시서 §2) [(t, pid)] the layer should hold and does not: a person's frames with a face large enough (as build looks at them) whose
+    file is missing, damaged, or has no parts for them. Frames looked at and found without a face (free: n<pid>) or without one to look at in the
+    tracks are not missing. A larger work range or a person added: their frames are missing, and build fills those alone."""
+    st = tracker.store
+    px = tracker.proxy
+    if st is None or not getattr(st, "has_face", False):
+        return []
+    d = dir_for(tracker)
+    k = np.array([px.sx, px.sy], np.float32)
+    N = st.face.shape[1]
+    out = []
+    keys: Dict[int, Optional[set]] = {}
+    for p in range(st.face.shape[0]):
+        pid = int(st.pids[p])
+        if persons is not None and pid not in persons:
+            continue
+        cs, ss = face_boxes(st, p, k)
+        for t in (range(N) if frames is None else frames):
+            t = int(t)
+            if t < 0 or t >= N or not np.isfinite(ss[t]) or ss[t] < MIN_FACE_PX:
+                continue
+            if region_of(cs[t], float(ss[t]), int(px.w), int(px.h)) is None:
+                continue
+            if t not in keys:
+                keys[t] = _keys(_file(d, t))
+            kk = keys[t]
+            if kk is None or ("m%d" % pid) not in kk:
+                out.append((t, pid))
+    return out
 
 
 def build(tracker, progress: Optional[Callable[[float, str], None]] = None, cancel: Optional[Callable[[], bool]] = None,
@@ -369,10 +496,16 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
     px = tracker.proxy
     if st is None or not getattr(st, "has_face", False) or not DATA_FILE.is_file():
         return None
-    d = dir_for(tracker)
+    pf = finder
+    model_ = (getattr(pf, "MODEL", "sam31") if pf is not None else part_model()) or "sam31"
+    d = dir_for(tracker, model_)
     d.mkdir(parents=True, exist_ok=True)
-    old = state(tracker)
-    if old and (int(old.get("version", 0)) != VERSION or tuple(old.get("phrases", ())) != PHRASES):
+    try:
+        old = json.loads(_state_file(d).read_text(encoding="utf-8"))
+    except Exception:
+        old = {}
+    if old and (int(old.get("version", 0)) != VERSION or tuple(old.get("phrases", ())) != PHRASES
+                or str(old.get("model", "sam31") or "sam31") != model_):
         redo = True
     P, N = st.face.shape[0], st.face.shape[1]
     w, h = int(px.w), int(px.h)
@@ -426,10 +559,24 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
         tracker.__dict__.pop("_part_lru", None)
     if not todo and not lack:
         return dict(frames=0, crops=0, free=0, filled=0, dropped=n_out, seconds=0.0, empty=[], stats={}) if n_out else None
-    pf = finder or make_finder()
+    pf = pf or make_finder()
     student = getattr(pf, "MODEL", "sam31") == "student"
-    if student:
-        free = False                 # the student looks at a face's box only: it cannot find faces on the whole picture
+    seeker = pf                      # what finds faces on a whole picture (free): SAM 3.1's finder (the hybrid's own)
+    free_by = "sam31" if not student else ""
+    if student and lack:
+        # (12/07, 지시서 §2) the student looks at a face's box only: it cannot find faces on the whole picture (before: free with the student
+        # called SAM 3.1's own _find_faces on it, AttributeError). Where SAM 3.1 is here its finder looks for them and makes those frames'
+        # parts (marked s<pid>); else those frames are kept as not looked at (u<pid>) and said in the state
+        if ready():
+            try:
+                seeker = PartFinder()
+                free_by = "sam31"
+            except Exception:
+                seeker = None
+        else:
+            seeker = None
+        if seeker is None:
+            free_by = "none"
     t_start = time.time()
     done, empty, n_free = 0, [], 0
     ts = sorted(set(todo) | set(lack))
@@ -446,12 +593,20 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
                 have = {}
         need = [(pid, box, fr_) for pid, box, fr_ in todo.get(t, []) if ("m%d" % pid) not in have]
         look = [(pid, p) for pid, p in lack.get(t, []) if ("m%d" % pid) not in have and ("n%d" % pid) not in have]
+        if look and seeker is None:
+            for pid, p in look:
+                have["u%d" % pid] = np.zeros(1, np.uint8)               # (not looked at: no model here finds faces on a whole picture)
+            look = []
+            if not need:
+                tmp = fn.with_suffix(".part.npz")
+                np.savez_compressed(str(tmp), **have)
+                _replace(tmp, fn)
         if need or look:
             rgb = np.ascontiguousarray(np.asarray(px.frame(t)))
             if look:
                 # the faces no tracked face explains, each to the person whose own face was seen nearest in time (and, among those, in place)
                 found = []
-                for cx, cy, sz, sc in _find_faces(pf, rgb):
+                for cx, cy, sz, sc in _find_faces(seeker, rgb):
                     if sz < MIN_FACE_PX:
                         continue
                     if any(np.isfinite(tracks[q][1][t]) and np.hypot(cx - tracks[q][0][t, 0], cy - tracks[q][0][t, 1]) < 0.6 * max(sz, float(tracks[q][1][t]))
@@ -473,8 +628,20 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
                     box = region_of(np.array([cx, cy], np.float32), float(sz), w, h)
                     if box is not None:
                         need.append((pid, box, np.array([cx, cy, sz], np.float32)))
-            ms_ = pf.parts_many(rgb, [b_ for _, b_, _ in need]) if hasattr(pf, "parts_many") else [pf.parts(rgb, b_) for _, b_, _ in need]
-            for (pid, box, fr_), m in zip(need, ms_):
+            def parts_of(f_, boxes_):
+                if not boxes_:
+                    return []
+                return f_.parts_many(rgb, boxes_) if hasattr(f_, "parts_many") else [f_.parts(rgb, b_) for b_ in boxes_]
+            own_ = [i_ for i_, (_, _, fr_) in enumerate(need) if fr_ is None or seeker is pf]
+            oth_ = [i_ for i_, (_, _, fr_) in enumerate(need) if not (fr_ is None or seeker is pf)]
+            ms_ = [None] * len(need)
+            for i_, m_ in zip(own_, parts_of(pf, [need[i_][1] for i_ in own_])):
+                ms_[i_] = m_
+            for i_, m_ in zip(oth_, parts_of(seeker, [need[i_][1] for i_ in oth_])):
+                ms_[i_] = m_
+            for i_, ((pid, box, fr_), m) in enumerate(zip(need, ms_)):
+                if i_ in oth_:
+                    have["s%d" % pid] = np.zeros(1, np.uint8)        # (made by SAM 3.1 in a student's layer: a face found without landmarks)
                 if fr_ is not None:
                     # a face found without landmarks counts when it has skin (the share of the part "face" that is the part "skin")
                     fa, sk = m[PHRASES.index("face")] > 127, m[PHRASES.index("skin")] > 127
@@ -493,12 +660,19 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
         if progress and (i % 8 == 0 or i == len(ts) - 1):
             progress((i + 1) / float(len(ts)), "얼굴 주변 영역 %d / %d" % (i + 1, len(ts)))
     n_fill = 0
-    if free and lack:
-        n_fill = _fill_free(d, px, pf, tracks, lack, w, h, cancel)
+    if free and lack and seeker is not None:
+        n_fill = _fill_free(d, px, seeker, tracks, lack, w, h, cancel)
         if n_fill is None:
             return None
-    _state_file(d).write_text(json.dumps(dict(version=VERSION, phrases=list(PHRASES), frames=int(N), size=[w, h], region=REGION, down=DOWN,
-                                              score=SCORE, model="student" if student else "sam31", made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
+    made_ = dict(old.get("made_by", {})) if (old and not redo) else {}
+    made_["parts"] = model_
+    if free:
+        made_["free"] = free_by
+    tmp_ = _state_file(d).with_suffix(".tmp")
+    tmp_.write_text(json.dumps(dict(version=VERSION, phrases=list(PHRASES), frames=int(N), size=[w, h], region=REGION, down=DOWN,
+                                    score=SCORE, model=model_, made_by=made_,
+                                    made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
+    _replace(tmp_, _state_file(d))
     tracker.__dict__.pop("_part_lru", None)
     return dict(frames=len(ts), crops=done, free=n_free, filled=n_fill, dropped=n_out, seconds=round(time.time() - t_start, 1), empty=empty, stats=dict(pf.stats))
 
@@ -609,6 +783,10 @@ _LOCK = threading.Lock()
 def get(tracker, pid: int, t: int, free: bool = False) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """(box (x0, y0, side) in proxy px, uint8 (len(PHRASES), KEEP, KEEP)) of a person on a frame, None when the layer does not hold it."""
     with _LOCK:
+        d_ = dir_for(tracker)
+        if tracker.__dict__.get("_part_dir") != d_:            # (12/07: the model in use changed: its own layer)
+            tracker.__dict__.pop("_part_lru", None)
+            tracker.__dict__["_part_dir"] = d_
         lru = tracker.__dict__.get("_part_lru")
         if lru is None:
             lru = tracker.__dict__["_part_lru"] = OrderedDict()
@@ -621,7 +799,7 @@ def get(tracker, pid: int, t: int, free: bool = False) -> Optional[Tuple[np.ndar
             row = lru[key]
         else:
             row = {}
-            fn = _file(dir_for(tracker), t)
+            fn = _file(d_, t)
             if fn.is_file():
                 try:
                     with np.load(str(fn)) as z:

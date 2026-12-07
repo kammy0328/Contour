@@ -106,7 +106,7 @@ def test_build_with_the_student_records_it(tmp_path, monkeypatch):
     monkeypatch.setenv("DIAP_PARTS_DIR", str(tmp_path))
     tr = Tr()
     r = PL.build(tr, finder=Student(), free=True)
-    st = json.loads((tmp_path / "c1" / "state.json").read_text(encoding="utf-8"))
+    st = json.loads((tmp_path / "c1_student" / "state.json").read_text(encoding="utf-8"))     # (12/07: the student's layer in a folder of its own)
     assert st["model"] == "student" and r["crops"] == 5 and r["free"] == 0 and r["filled"] == 0
     assert PL.has(tr)
 

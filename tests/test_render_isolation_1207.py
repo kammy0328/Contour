@@ -112,3 +112,13 @@ def test_in_process_switch(monkeypatch):
     assert not RW.wanted()
     monkeypatch.delenv(RW.IN_PROCESS_ENV)
     assert RW.wanted()
+
+
+def test_the_report_has_its_stages_1207(proj, tmp_path):
+    """(지시서 §4-4) the render's report: seconds in decode, prepare, apply, warp, encode (and steady when on), the child's start and memory"""
+    rep = RW.run(_spec(proj, tmp_path / "st"), lambda *a: None, lambda: False)
+    st = rep.stages
+    for k in ("decode", "prepare", "apply", "warp", "encode", "start"):
+        assert k in st and st[k]["seconds"] >= 0, (k, st)
+    assert st["decode"]["count"] == 6 and st["encode"]["count"] == 6
+    assert rep.memory.get("peak_mb", 0) > 0

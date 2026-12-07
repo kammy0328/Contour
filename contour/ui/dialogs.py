@@ -238,10 +238,13 @@ class SettingsDialog(QDialog):
         self.partm = QComboBox()
         self.partm.addItem("자동 (SAM 3.1, 없으면 빠른 부위 모델)", "auto")
         self.partm.addItem("빠른 부위 모델 (시험)", "student")
+        self.partm.addItem("혼합: 빠른 모델 + 애매한 얼굴만 SAM 3.1 (시험)", "hybrid")
         self.partm.setCurrentIndex(max(0, self.partm.findData(str(getattr(s, "part_model", "auto") or "auto"))))
         self.partm.setToolTip("부위 레이어(피부·입술·눈·눈썹·코·손 등 10개 부위)를 만드는 모델입니다.\n"
                               "자동: SAM 3.1(얼굴당 약 0.7초)로 만들고, SAM 3.1이 없을 때만 앱에 들어 있는 빠른 부위 모델을 씁니다.\n"
-                              "빠른 부위 모델: SAM 3.1의 결과로 학습한 모델, 얼굴당 약 20ms. 피부·얼굴은 SAM과 비슷하고 눈·눈썹·역광 머리는 덜 정확합니다(시험). 이미 만든 레이어는 그대로 씁니다.")
+                              "빠른 부위 모델: SAM 3.1의 결과로 학습한 모델, 얼굴당 약 20ms. 피부·얼굴은 SAM과 비슷하고 눈·눈썹·역광 머리는 덜 정확합니다(시험).\n"
+                              "혼합: 빠른 모델이 애매해하는 얼굴(약 4명 중 1명)만 SAM 3.1로 다시 봅니다. 얼굴당 약 0.2초. SAM 3.1이 있어야 합니다(시험).\n"
+                              "모델마다 레이어를 따로 만들고, 바꿔도 다른 모델의 레이어는 지우지 않습니다.")
         form.addRow("부위 레이어", self.partm)
         mb = QPushButton("모델 관리…")
         mb.setToolTip("작업별로 필요한 모델과 이 컴퓨터에 있는 모델, 모델 패키지 가져오기(인터넷 없이 폴더·zip에서)")
