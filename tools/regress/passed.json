@@ -196,5 +196,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.37.0: R25 (more-1207 취소 변경 전 코드) 64케이스 전부 동일·잡티 유지 동일, 취소 변경 후 R26 8케이스(sunrise·iwaly·beep·wgmain·wannago·prep) 동일 (12/07)"
+ },
+ {
+  "tree": "d9d0c89446a7",
+  "code": "c04387ff6b19",
+  "run": "R29_focus",
+  "at": "2026-12-07 17:51:12",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.37.1: R29 64케이스 전부 동일 (초점 가중치 다듬기: SUNRISE c001만 FOCUS_GATE 사용, 회귀 구간 f203~211은 전후 모두 0) (12/07)"
  }
 ]
