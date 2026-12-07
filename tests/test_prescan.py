@@ -297,3 +297,31 @@ def test_long_cut_is_looked_at_frame_by_frame_before_it_is_called_empty():
     for t in gaps[::2]:
         vals[t] = None
     assert PS.Prescan(detector=_Det()).look(_frames(vals), n)["verdict"] == PS.UNSURE
+
+
+def test_one_unread_frame_of_a_bright_empty_cut_is_not_nobody_1207():
+    """(지시서 §3) 20 bright frames, one could not be read, nobody on the rest: not sure (analysed), not skipped. Nobody on every frame read
+    whole: skipped. Someone on two frames with one unread: there. Someone on one frame only: not sure."""
+    class Det:
+        def __init__(self, on=()):
+            self.on = set(on)
+            self.t = None
+
+        def __call__(self, img):
+            if int(img[0, 0, 0]) in self.on:
+                return np.array([[10, 10, 50, 200]], np.float32), np.array([0.9], np.float32)
+            return np.zeros((0, 4), np.float32), np.zeros(0, np.float32)
+
+    def frames(bad=()):
+        def f(t):
+            if t in bad:
+                return None
+            img = np.full((540, 960, 3), 120, np.uint8)
+            img[0, 0, 0] = t
+            return img
+        return f
+    r = PS.Prescan(Det()).look(frames(bad={7}), 20)
+    assert r["verdict"] == PS.UNSURE and r["failed"] == 1 and "읽지 못한" in r["reason"]
+    assert PS.Prescan(Det()).look(frames(), 20)["verdict"] == PS.NONE
+    assert PS.Prescan(Det(on={2, 4})).look(frames(bad={7}), 20)["verdict"] == PS.PRESENT
+    assert PS.Prescan(Det(on={5})).look(frames(), 20)["verdict"] == PS.UNSURE
