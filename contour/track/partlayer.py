@@ -65,6 +65,8 @@ def dir_for(tracker, model: Optional[str] = None) -> Path:
     if model == "student":
         alt = base.with_name(base.name + "_student")
         return base if (own == "student" and not _state_file(alt).is_file()) else alt
+    if model == "hybrid":
+        return base.with_name(base.name + "_hybrid")
     return base.with_name(base.name + "_sam31") if own == "student" else base
 
 
@@ -102,6 +104,8 @@ def part_model() -> str:
             v = "auto"
     if v == "student" and student_ready():
         return "student"
+    if v == "hybrid" and student_ready() and ready():
+        return "hybrid"
     if ready() or not student_ready():
         return "sam31"
     return "student"
@@ -114,10 +118,67 @@ def can_build() -> bool:
 
 def make_finder():
     """The finder part_model() names."""
-    if part_model() == "student":
+    m = part_model()
+    if m == "student":
         from ..learn.partnet import PartStudent
         return PartStudent(str(STUDENT_FILE))
+    if m == "hybrid":
+        return HybridFinder()
     return PartFinder()
+
+
+HYBRID_SURE = 0.85      # (12/07, j3084c) the student's sureness (mean |p - 0.5| x 2 over skin, face and hair) under which SAM 3.1 looks at the face too
+_SURE_PARTS = ("skin", "face", "hair")
+
+
+def sureness(m: np.ndarray) -> float:
+    """How sure a part answer is: the mean of |p - 0.5| x 2 over skin, face and hair (uint8 0..255 parts as stored)."""
+    p = m[[PHRASES.index(n) for n in _SURE_PARTS]].astype(np.float32) / 255.0
+    return float(np.mean(np.abs(p - 0.5) * 2.0))
+
+
+class HybridFinder:
+    """(12/07, 지시서 §5 혼합 실행 후보; settings.part_model 'hybrid', opt-in) the student for every face, SAM 3.1 for the faces it is unsure of
+    (sureness < HYBRID_SURE). On three cuts (105 faces, j3084c): SAM 3.1 looked at 23 %, 0.19 s a face against SAM 3.1's 0.79, agreement with
+    SAM 3.1 skin 0.93, face 0.91 (the student alone 0.80, 0.81; the dark cut with the dog 0.48 skin alone)."""
+    MODEL = "hybrid"
+
+    def __init__(self):
+        from ..learn.partnet import PartStudent
+        self.student = PartStudent(str(STUDENT_FILE))
+        self._sam = None
+        self.stats = dict(crops=0, sam=0, encode_s=0.0, find_s=0.0)
+
+    @property
+    def sam(self):
+        if self._sam is None:
+            self._sam = PartFinder()
+        return self._sam
+
+    # (faces on a whole picture: SAM 3.1's, for build's free look)
+    @property
+    def seg(self):
+        return self.sam.seg
+
+    @property
+    def finder(self):
+        return self.sam.finder
+
+    @property
+    def phr(self):
+        return self.sam.phr
+
+    def parts_many(self, rgb: np.ndarray, boxes: list) -> list:
+        out = self.student.parts_many(rgb, boxes)
+        self.stats["crops"] += len(boxes)
+        for i, (m, b) in enumerate(zip(out, boxes)):
+            if sureness(m) < HYBRID_SURE:
+                out[i] = self.sam.parts(rgb, b)
+                self.stats["sam"] += 1
+        return out
+
+    def parts(self, rgb: np.ndarray, box) -> np.ndarray:
+        return self.parts_many(rgb, [box])[0]
 
 
 def face_size(lm: np.ndarray) -> float:
@@ -500,7 +561,7 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
         return dict(frames=0, crops=0, free=0, filled=0, dropped=n_out, seconds=0.0, empty=[], stats={}) if n_out else None
     pf = pf or make_finder()
     student = getattr(pf, "MODEL", "sam31") == "student"
-    seeker = pf                      # what finds faces on a whole picture (free): SAM 3.1's finder
+    seeker = pf                      # what finds faces on a whole picture (free): SAM 3.1's finder (the hybrid's own)
     free_by = "sam31" if not student else ""
     if student and lack:
         # (12/07, 지시서 §2) the student looks at a face's box only: it cannot find faces on the whole picture (before: free with the student
@@ -604,12 +665,12 @@ def build(tracker, progress: Optional[Callable[[float, str], None]] = None, canc
         if n_fill is None:
             return None
     made_ = dict(old.get("made_by", {})) if (old and not redo) else {}
-    made_["parts"] = "student" if student else "sam31"
+    made_["parts"] = model_
     if free:
         made_["free"] = free_by
     tmp_ = _state_file(d).with_suffix(".tmp")
     tmp_.write_text(json.dumps(dict(version=VERSION, phrases=list(PHRASES), frames=int(N), size=[w, h], region=REGION, down=DOWN,
-                                    score=SCORE, model="student" if student else "sam31", made_by=made_,
+                                    score=SCORE, model=model_, made_by=made_,
                                     made=time.strftime("%Y-%m-%d %H:%M:%S")), ensure_ascii=False), encoding="utf-8")
     _replace(tmp_, _state_file(d))
     tracker.__dict__.pop("_part_lru", None)

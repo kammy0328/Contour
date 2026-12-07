@@ -107,3 +107,31 @@ def test_the_student_with_lost_faces(layer, monkeypatch):
         assert "u3" in z.files
     st = json.loads((layer / "c1_student" / "state.json").read_text())
     assert st["made_by"] == {"parts": "student", "free": "none"}
+
+
+def test_hybrid_asks_sam_only_where_the_student_is_unsure(monkeypatch, layer):
+    """(지시서 §5, opt-in 'hybrid') the student's answer where it is sure, SAM 3.1's where it is not; its own layer folder"""
+    sure = np.zeros((len(PL.PHRASES), PL.KEEP, PL.KEEP), np.uint8)
+    sure[:, :100] = 255                                    # 0 / 255: sure
+    unsure = np.full((len(PL.PHRASES), PL.KEEP, PL.KEEP), 140, np.uint8)
+    calls = []
+
+    class Stu:
+        def __init__(self, *a):
+            pass
+
+        def parts_many(self, rgb, boxes):
+            return [sure.copy() if b[0] == 0 else unsure.copy() for b in boxes]
+
+    class Sam:
+        def parts(self, rgb, box):
+            calls.append(tuple(box))
+            return np.full_like(sure, 7)
+    import contour.learn.partnet as PN
+    monkeypatch.setattr(PN, "PartStudent", Stu)
+    monkeypatch.setattr(PL, "PartFinder", Sam)
+    h = PL.HybridFinder()
+    out = h.parts_many(np.zeros((10, 10, 3), np.uint8), [(0, 0, 50), (5, 5, 50)])
+    assert int(out[0].max()) == 255 and int(out[1].max()) == 7 and calls == [(5, 5, 50)] and h.stats["sam"] == 1
+    assert PL.sureness(sure) == 1.0 and PL.sureness(unsure) < PL.HYBRID_SURE
+    assert PL.dir_for(Tr(), "hybrid").name == "c1_hybrid"
