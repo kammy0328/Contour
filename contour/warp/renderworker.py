@@ -249,11 +249,17 @@ def child_main(spec_path: str) -> int:
         except Exception:
             pass
         send({"done": _report_dict(rep)})
-        return 0
+        code = 0
     except Exception as e:
         from ..track.analyze import Cancelled
         send({"fail": f"{e}\n\n{traceback.format_exc()}", "cancelled": bool(isinstance(e, Cancelled) or stop.is_set())})
-        return 1
+        code = 1
+    # (12/07) the process ends here: threads of a cancelled render still on a frame are not waited for (their work is thrown away)
+    try:
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(code)
 
 
 # ------------------------------------------------------------------------------------------------ the app's side

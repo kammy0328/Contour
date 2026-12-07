@@ -713,7 +713,9 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             raise
         if knee_look is not None:
             knee_look.stop()
-        pool.shutdown(wait=True, cancel_futures=True)
+        # (12/07, 지시서 §4-4: a render cancelled 30 s in took 19 s to stop, finishing the frames under way) cancelled: the frames under way are
+        # not waited for (nothing of theirs is written)
+        pool.shutdown(wait=not rep.cancelled, cancel_futures=True)
         gate.close()
         a_range = range(0)
     else:
