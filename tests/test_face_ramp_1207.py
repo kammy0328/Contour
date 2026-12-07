@@ -76,3 +76,26 @@ def test_edge_bridge_takes_the_nearest_frame(monkeypatch):
     assert w(st)[2:5] == [1.0, 1.0, 1.0], "no ramp next to a bridged edge"
     st = _bridge_store([False] * 3 + [True] * 10)
     assert RE._face_bridge(st, 0, 0, 2) is None, "more than the bridge: still a gap"
+
+
+def test_row_morphology_same_as_opencv():
+    import cv2
+    from contour.retouch import gpuops as G
+    rng = np.random.default_rng(5)
+    a = cv2.GaussianBlur(rng.random((700, 520)).astype(np.float32), (0, 0), 4)
+    b = (rng.random((700, 520)) > 0.97).astype(np.uint8) * 255
+    old = G.CPU_ROWS_AREA
+    try:
+        G.CPU_ROWS_AREA = (1, 1)
+        for ks in [(121, 121), (161, 101), (80, 141)]:
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, ks)
+            for src in (a, b):
+                assert np.array_equal(G._morph_rows_cpu(src, k, None, 1, None, "max"), cv2.dilate(src, k))
+                assert np.array_equal(G._morph_rows_cpu(src, k, None, 1, None, "min"), cv2.erode(src, k))
+        n = a.copy()
+        n[10, 10] = np.nan
+        import pytest
+        with pytest.raises(LookupError):
+            G._morph_rows_cpu(n, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (121, 121)), None, 1, None, "max")
+    finally:
+        G.CPU_ROWS_AREA = old

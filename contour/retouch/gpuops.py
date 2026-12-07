@@ -139,6 +139,8 @@ def _morph_gpu(src, kernel, anchor, iterations, borderType, op):
     kh, kw = k.shape
     if max(kh, kw) < MIN_MK:
         raise LookupError
+    if src.dtype == np.float32 and not np.isfinite(src).all():
+        raise LookupError                       # (12/08) a NaN: OpenCV's answer, not the running max's
     ay, ax = kh // 2, kw // 2
     runs = []
     for i in range(kh):
@@ -222,6 +224,8 @@ def _morph_rows_cpu(src, kernel, anchor, iterations, borderType, op):
         raise LookupError
     if k.shape[0] * k.shape[1] < CPU_ROWS_AREA[1 if src.dtype == np.uint8 else 0]:
         raise LookupError                       # (OpenCV is as quick or quicker there)
+    if src.dtype == np.float32 and not np.isfinite(src).all():
+        raise LookupError                       # (a NaN: OpenCV leaves it where it is, a running max would spread it: LNGSHOT BEEP c023 f7, 1.1 levels)
     kh, kw = k.shape
     ay, ax = kh // 2, kw // 2
     runs = []
