@@ -2753,6 +2753,56 @@ def _vis_w(vis: float) -> float:
 # (1.27.1, LNGSHOT BEEP BEEP 11/27: c084 f36 the head turned from 0.60 to 0.83 in one frame and 자갈턱 넓게 went off on that frame; the landmarks of a face
 # turning fast or blurred swing from frame to frame) the stages that go by the face's turn (yaw_gate: the folds, the raised spots; _pebble_share) take
 # it as the mean over TURN_STEADY frames on each side (weighted, nearer frames more; only frames where the face has landmarks). 0: this frame's own.
+# (12/07, IZNA IWALY 1207 KOKO_#1: an arm passes in front of the face, its landmarks are lost f43..f64 and the retouch came back whole at
+# f65 on a face that had been in view since f55) where the face's landmarks start again after a gap within the shot (or end before
+# one), the face's share of the retouch rises (falls) over FACE_RAMP frames: 1/R on the first frame back, the whole from R frames on.
+# A gap is a stretch of frames of the person with no landmarks longer than FACE_GAP_BRIDGE; the cut's first and last frames and a
+# shot change are not gaps. 0 = off (default: projects turn it on in their constants).
+FACE_RAMP = 0
+
+
+def _face_ramp(st, p: int, t: int, R: int) -> float:
+    """0..1: the share of the face's retouch on frame t by how many frames with landmarks lie between t and a gap of the face."""
+    try:
+        T = st.present.shape[1]
+
+        def have(s):
+            return 0 <= s < T and bool(st.present[p, s]) and bool(np.isfinite(st.face[p, s, :, :2]).all())
+
+        def conn(a, b):
+            return (not hasattr(st, "connected")) or st.connected(min(a, b), max(a, b))
+        if not have(t):
+            return 1.0
+        out = 1.0
+        for step in (-1, 1):
+            k = 0
+            s = t
+            while True:
+                s2 = s + step
+                if s2 < 0 or s2 >= T or not conn(s, s2):
+                    k = R                     # the cut's edge or a shot change: not a gap
+                    break
+                if have(s2):
+                    k += 1
+                    s = s2
+                    if k >= R:
+                        break
+                    continue
+                g = 0                         # frames without landmarks from s2 on
+                u = s2
+                while 0 <= u < T and conn(s, u) and not have(u) and g <= max(0, FACE_GAP_BRIDGE):
+                    g += 1
+                    u += step
+                if (u < 0 or u >= T or not conn(s, u)) or g > max(0, FACE_GAP_BRIDGE):
+                    break                     # a real gap (or the face never comes back before the edge) ends the run
+                k += g                        # a short dip the bridge covers: go on past it
+                s = u - step
+            out = min(out, (k + 1) / float(R + 1)) if k < R else out
+        return float(max(0.0, min(1.0, out)))
+    except Exception:
+        return 1.0
+
+
 TURN_STEADY = 3
 
 
@@ -4962,6 +5012,11 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 # body's retouch off with the face's and put it back with the focus (보정 들어갔다 풀렸다); with none on, the check below drops it
                 fg_ = 0.0 if fg_ <= 0.01 else fg_
                 v = _focus_scale(v, fg_)
+        if FACE_RAMP > 0 and only is None and st.has_face and fg_ > 0.0:
+            rw_ = _face_ramp(st, p, t, int(FACE_RAMP))
+            if rw_ < 0.999:
+                v = _focus_scale(v, rw_)          # (FACE_RAMP) the face's keys only; the takeback at the end uses focus_w too
+                fg_ = fg_ * rw_
         if not any(abs(x) > 1e-4 for x in v.values()):
             return None, bdet_here
         face = None
