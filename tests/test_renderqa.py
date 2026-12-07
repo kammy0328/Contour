@@ -73,3 +73,55 @@ def test_check_of_a_file(tmp_path):
     assert (tmp_path / "cut" / "qa" / "blink" / "report.json").exists() and list((tmp_path / "cut" / "qa" / "blink").glob("flicker_f00005.jpg"))
     short = RQ.check(prj, cut, tr, str(tmp_path / "short.mov"), 0, 10)
     assert any("프레임 수" in p for p in short["problems"])
+
+
+def test_streaming_check_finds_what_the_whole_lists_find_1207(tmp_path):
+    """(지시서 §4-1) the check reads the source and the file frame by frame: its blinks and faces' series are those of the lists read whole."""
+    src = _frames(14, 96, 160)
+    out = [s.copy() for s in src]
+    out[4][20:50, 60:110] += 12.0
+    out[9][30:60, 20:70] -= 9.0
+    for t in range(14):
+        out[t][10:40, 100:140] += 3.0 + 0.2 * t
+    _write(tmp_path / "src.mov", src)
+    _write(tmp_path / "out.mov", out)
+    info = MD.probe(str(tmp_path / "src.mov"))
+    cut = SimpleNamespace(info=info, targets=lambda: [])
+    rep = RQ.check(SimpleNamespace(cut_dir=lambda c: tmp_path / "cut"), cut, SimpleNamespace(store=None), str(tmp_path / "out.mov"), 0, 14)
+    S = RQ._read_all(info, 0, 14, 160, 96)
+    O = RQ._read_all(MD.probe(str(tmp_path / "out.mov")), 0, 14, 160, 96)
+    assert rep["flicker"] == RQ.one_frame_changes(S, O) and sorted({e["t"] for e in rep["flicker"]}) == [4, 9]
+    assert rep["complete"] and rep["frames"] == 14
+
+
+def test_a_cancelled_or_cut_short_check_is_not_passed_1207(tmp_path, monkeypatch):
+    """(지시서 §4-2) cancelled, no frame, or the file read only in part: not passed, not complete."""
+    src = _frames(10, 96, 160)
+    _write(tmp_path / "src.mov", src)
+    _write(tmp_path / "ok.mov", src)
+    cut = SimpleNamespace(info=MD.probe(str(tmp_path / "src.mov")), targets=lambda: [])
+    prj = SimpleNamespace(cut_dir=lambda c: tmp_path / "cut")
+    tr = SimpleNamespace(store=None)
+    n_ = [0]
+
+    def stop():
+        n_[0] += 1
+        return n_[0] > 3
+    r = RQ.check(prj, cut, tr, str(tmp_path / "ok.mov"), 0, 10, cancelled=stop)
+    assert not r["ok"] and not r["complete"] and any("취소" in p for p in r["problems"])
+    r = RQ.check(prj, cut, tr, str(tmp_path / "ok.mov"), 0, 0)
+    assert not r["ok"] and not r["complete"]
+    real = MD.FrameReader
+
+    class Short(real):                     # the decoder stops after 6 frames of the file
+        def __init__(self, info, *a, **k):
+            super().__init__(info, *a, **k)
+            self.k = 0
+            self.short = str(getattr(info, "path", "")).endswith("ok.mov")
+
+        def read(self):
+            self.k += 1
+            return None if self.short and self.k > 6 else super().read()
+    monkeypatch.setattr(MD, "FrameReader", Short)
+    r = RQ.check(prj, cut, tr, str(tmp_path / "ok.mov"), 0, 10)
+    assert not r["ok"] and not r["complete"] and r["frames"] == 6 and any("끝까지" in p for p in r["problems"])

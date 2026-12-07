@@ -162,11 +162,57 @@ def _sheet(path: Path, src: np.ndarray, out: np.ndarray, x: int, y: int, r: int,
     cv2.imencode(".jpg", img)[1].tofile(str(path))
 
 
+def _read_at(info, t: int, w: int, h: int) -> Optional[np.ndarray]:
+    """One frame t of the file, as the check looks at it (for a sheet, read again at the end)."""
+    rd = MD.FrameReader(info, int(t), 1, "gray16le", size=(w, h), prefetch=1)
+    try:
+        pl = rd.read()
+        return None if pl is None else np.asarray(pl[0], np.float32) * (255.0 / 65535.0)
+    finally:
+        rd.close()
+
+
+def _flicker_at(t: int, S: dict, O: dict, flows: dict) -> List[dict]:
+    """one_frame_changes for frame t alone, from the frames t-1, t, t+1 at hand (S, O: {t: picture}); the flows of a pair of frames are made
+    once and serve both of its frames (flows: {(i, j): flow from i to j})."""
+    from ..retouch import temporal as TM
+    D = {k: O[k] - S[k] for k in (t - 1, t, t + 1)}
+    if max(float(np.abs(D[k]).max()) for k in D) < FLICK_LEVEL:
+        return []
+
+    def fl(i, j):
+        if (i, j) not in flows:
+            flows[(i, j)] = _flow(S[i], S[j])
+        return flows[(i, j)]
+    ds = []
+    for k in (t - 1, t + 1):
+        fw, bw = fl(t, k), fl(k, t)
+        tr = TM._trust(fw, bw, TM.STEADY_FB)
+        ds.append(tr * TM._pull(D[k], fw) + (1.0 - tr) * D[t])
+    a, b, c = ds[0], D[t], ds[1]
+    med = np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))
+    r = np.abs(D[t] - med)
+    m = (cv2.GaussianBlur(r, (0, 0), 1.0) > FLICK_LEVEL).astype(np.uint8)
+    k_, lab, stats, cen = cv2.connectedComponentsWithStats(m, 8)
+    found = []
+    for i in range(1, k_):
+        if stats[i, cv2.CC_STAT_AREA] >= FLICK_PX:
+            sel = lab == i
+            found.append(dict(t=int(t), px=int(stats[i, cv2.CC_STAT_AREA]), level=round(float(np.percentile(r[sel], 95)), 2),
+                              x=int(cen[i][0]), y=int(cen[i][1])))
+    return found
+
+
 def check(project, cut, tracker, out_path: str, a: int, b: int, progress: Optional[Callable] = None, cancelled=None) -> dict:
-    """The rendered file out_path of the cut's frames a..b checked (see the top). Returns the report: {ok, problems: [text], format, frames,
-    flicker: [...], faces: {pid: series}, findings: [...], folder}."""
+    """The rendered file out_path of the cut's frames a..b checked (see the top). Returns the report: {ok, complete, problems: [text], format,
+    frames, flicker: [...], faces: {pid: series}, findings: [...], folder}.
+
+    (12/07, 지시서 §4-1·2) The source and the file are read together frame by frame, and only the frame before and after the one looked at are
+    kept (before: both whole, a minute of 960x540 at 24 fps took about 8 GB); the flows of a pair of frames serve both. The few frames a sheet
+    needs are read again at the end. complete: every frame of the cut was read from both and the check was not cancelled; a check cancelled,
+    a file with fewer frames than its header says or than the cut has, or none, is not passed."""
     t0 = time.time()
-    rep = dict(ok=True, problems=[], file=str(out_path))
+    rep = dict(ok=True, complete=False, problems=[], file=str(out_path))
     n = int(b) - int(a)
     info = cut.info
     try:
@@ -184,32 +230,79 @@ def check(project, cut, tracker, out_path: str, a: int, b: int, progress: Option
         rep["problems"].append(f"프레임 속도가 다릅니다 (파일 {got.fps:.3f})")
     w = min(QA_W, int(info.width))
     h = max(2, int(round(int(info.height) * w / float(info.width))) // 2 * 2)
+    sx, sy = w / float(info.width), h / float(info.height)
+    boxes = _boxes(tracker, cut, n, int(a), sx, sy, w, h)
+    series = {pid: [] for pid in boxes}
+    fl: List[dict] = []
+    place = sorted({0, n // 2, n - 1}) if n > 0 else []
+    S: dict = {}
+    O: dict = {}
+    flows: dict = {}
+    cancel_ = False
+    m = 0
     if progress:
         progress(0.0, "렌더 검수: 프레임 읽는 중")
-    src = _read_all(info, a, n, w, h, cancelled)
-    out = _read_all(got, 0, min(n, int(got.frames)), w, h, cancelled)
-    m = min(len(src), len(out))
-    rep["frames"] = m
-    # 2. the frames in their places
-    for t in sorted({0, m // 2, m - 1}):
-        if t < 0 or t >= m:
-            continue
-        own = float(np.abs(out[t] - src[t]).mean())
-        for u in (t - 1, t + 1):
-            if 0 <= u < m and float(np.abs(out[t] - src[u]).mean()) < own * 0.8:
-                rep["problems"].append(f"프레임이 밀렸습니다 (파일의 {t}번 프레임이 원본 {u}번과 더 같음)")
+    rs = MD.FrameReader(info, int(a), max(1, n), "gray16le", size=(w, h), prefetch=4) if n > 0 else None
+    ro = MD.FrameReader(got, 0, max(1, n), "gray16le", size=(w, h), prefetch=4) if n > 0 else None
+
+    def look(t):
+        """frame t with t-1 and t+1 at hand (where there are)"""
+        if t in place:
+            own = float(np.abs(O[t] - S[t]).mean())
+            for u in (t - 1, t + 1):
+                if u in S and float(np.abs(O[t] - S[u]).mean()) < own * 0.8:
+                    rep["problems"].append(f"프레임이 밀렸습니다 (파일의 {t}번 프레임이 원본 {u}번과 더 같음)")
+                    break
+        if (t - 1) in S and (t + 1) in S:
+            fl.extend(_flicker_at(t, S, O, flows))
+    try:
+        for t in range(n):
+            if cancelled and cancelled():
+                cancel_ = True
                 break
-    if progress:
-        progress(0.5, "렌더 검수: 얼굴별 보정량")
-    sx, sy = w / float(info.width), h / float(info.height)
-    series = face_series(src[:m], out[:m], _boxes(tracker, cut, m, int(a), sx, sy, w, h))
+            ps, po = rs.read(), ro.read()
+            if ps is None or po is None:
+                break
+            S[t] = np.asarray(ps[0], np.float32) * (255.0 / 65535.0)
+            O[t] = np.asarray(po[0], np.float32) * (255.0 / 65535.0)
+            m = t + 1
+            for pid, bl in boxes.items():                       # 3. every face, frame by frame
+                bx = bl[t] if t < len(bl) else None
+                if bx is None:
+                    series[pid].append(None)
+                else:
+                    x0, y0, x1, y1 = bx
+                    d = np.abs(O[t][y0:y1, x0:x1] - S[t][y0:y1, x0:x1])
+                    series[pid].append(round(float(d.mean()), 3) if d.size else None)
+            if t >= 1:
+                look(t - 1)
+            for k in [k for k in S if k < t - 1]:
+                S.pop(k, None)
+                O.pop(k, None)
+            for k in [k for k in flows if min(k) < t - 1]:
+                flows.pop(k, None)
+            if progress and t % 12 == 0:
+                progress(0.9 * t / max(1, n), "렌더 검수: 프레임별 확인")
+        if m and not cancel_:
+            look(m - 1)
+    finally:
+        for r_ in (rs, ro):
+            if r_ is not None:
+                r_.close()
+    S.clear()
+    O.clear()
+    rep["frames"] = m
     rep["faces"] = series
     fnd = series_findings(series)
     rep["findings"] = fnd
-    if progress:
-        progress(0.7, "렌더 검수: 한 프레임 변화")
-    fl = one_frame_changes(src[:m], out[:m])
     rep["flicker"] = fl
+    if cancel_:
+        rep["problems"].append(f"검수가 취소되었습니다 ({m}/{n}프레임 확인)")
+    elif n <= 0 or m == 0:
+        rep["problems"].append("검수한 프레임이 없습니다")
+    elif m < n:
+        rep["problems"].append(f"끝까지 읽지 못했습니다 ({m}/{n}프레임 확인)")
+    rep["complete"] = (not cancel_) and n > 0 and m == n and int(got.frames) == n
     folder = Path(project.cut_dir(cut)) / "qa" / Path(str(out_path)).stem
     folder.mkdir(parents=True, exist_ok=True)
     for f_ in folder.glob("*.jpg"):
@@ -218,27 +311,31 @@ def check(project, cut, tracker, out_path: str, a: int, b: int, progress: Option
         except OSError:
             pass
     rep["folder"] = str(folder)
-    sheets = 0
-    for e in sorted(fl, key=lambda e: -e["px"] * e["level"])[:MAX_SHEETS]:
-        t = e["t"]
-        _sheet(folder / f"flicker_f{a + t:05d}.jpg", src[t], out[t], e["x"], e["y"], 48, f"f{a + t} one frame {e['level']:.1f}")
-        sheets += 1
-    boxes = None
-    for e in fnd[:max(0, MAX_SHEETS - sheets)]:
-        if boxes is None:
-            boxes = _boxes(tracker, cut, m, int(a), sx, sy, w, h)
-        bx = (boxes.get(e["pid"]) or [None] * m)[e["t"]]
-        if bx is None:
-            continue
-        x0, y0, x1, y1 = bx
-        _sheet(folder / f"face_p{e['pid']}_f{a + e['t']:05d}_{e['kind']}.jpg", src[e["t"]], out[e["t"]], (x0 + x1) // 2, (y0 + y1) // 2,
-               max(24, (x1 - x0) // 2 + 8), f"f{a + e['t']} p{e['pid']} {e['kind']} {e['value']} (near {e['near']})")
+    if not cancel_:
+        sheets = 0
+        for e in sorted(fl, key=lambda e: -e["px"] * e["level"])[:MAX_SHEETS]:
+            t = e["t"]
+            s_, o_ = _read_at(info, int(a) + t, w, h), _read_at(got, t, w, h)
+            if s_ is None or o_ is None:
+                continue
+            _sheet(folder / f"flicker_f{a + t:05d}.jpg", s_, o_, e["x"], e["y"], 48, f"f{a + t} one frame {e['level']:.1f}")
+            sheets += 1
+        for e in fnd[:max(0, MAX_SHEETS - sheets)]:
+            bx = (boxes.get(e["pid"]) or [None] * m)[e["t"]]
+            if bx is None:
+                continue
+            s_, o_ = _read_at(info, int(a) + e["t"], w, h), _read_at(got, e["t"], w, h)
+            if s_ is None or o_ is None:
+                continue
+            x0, y0, x1, y1 = bx
+            _sheet(folder / f"face_p{e['pid']}_f{a + e['t']:05d}_{e['kind']}.jpg", s_, o_, (x0 + x1) // 2, (y0 + y1) // 2,
+                   max(24, (x1 - x0) // 2 + 8), f"f{a + e['t']} p{e['pid']} {e['kind']} {e['value']} (near {e['near']})")
     if fl:
         rep["problems"].append(f"한 프레임에만 있는 변화 {len(fl)}곳 (프레임 {', '.join(str(a + e['t']) for e in fl[:6])}{' …' if len(fl) > 6 else ''})")
     drops = [e for e in fnd if e["kind"] == "drop"]
     if drops:
         rep["problems"].append(f"얼굴 보정이 빠진 프레임 {len(drops)}개 (프레임 {', '.join(str(a + e['t']) for e in drops[:6])}{' …' if len(drops) > 6 else ''})")
-    rep["ok"] = not rep["problems"]
+    rep["ok"] = not rep["problems"] and rep["complete"]
     rep["seconds"] = round(time.time() - t0, 1)
     try:
         (folder / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
