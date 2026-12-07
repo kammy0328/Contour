@@ -265,11 +265,14 @@ def test_the_cut_work_and_the_app_version_are_part_of_what_a_saved_analysis_is_f
     with BU.NoModels():
         BU.render_planes(prj, cut)
     assert PC.for_project_render(prj, cut, a, b)[0] is not None
-    # an app with another engine
+    # (12/07) another app version whose engine is the same: the saved analysis is still read
     monkeypatch.setattr(PC, "_app_version", lambda: "9.9.9")
+    assert PC.for_project_render(prj, cut, a, b)[0] is not None
+    # another engine (contour/retouch, contour/track changed): not
+    monkeypatch.setattr(PC, "engine_sig", lambda: "another")
     warn = []
     r, w = PC.for_project_render(prj, cut, a, b, warn)
-    assert r is None and w is not None and "앱 버전" in warn[0]
+    assert r is None and w is not None and "보정 엔진" in warn[0]
     w.close(ok=False)
     monkeypatch.undo()
 

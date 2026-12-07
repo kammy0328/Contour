@@ -674,35 +674,17 @@ class RenderQueuePage(QWidget):
         nxt.progress = 0
         nxt.message = "준비 중"
 
+        # (12/07) everything the job reads is settled here and in the saved project: what is changed in the app while it renders
+        # (another cut opened, its constants, the settings) goes to the next job (warp/renderworker.py)
+        spec = dict(kind=nxt.kind, project=nxt.project_path, cut=nxt.cut_id, output=dict(nxt.output or {}),
+                    export=dict(nxt.export or {}) if nxt.kind == "timeline" else None, qa=bool(_qa_on()))
+
         def work(progress, cancelled):
-            from ..core.project import OutputSettings, Project
-            from ..core.proxy import Proxy
-            from ..track.analyze import CutTracker
-            from ..warp.render import render_cut
-            prj = Project.load(nxt.project_path)
-            if nxt.kind == "timeline":
-                from ..warp.tlrender import TimelineExport, render_timeline
-                return render_timeline(prj, TimelineExport.from_dict(nxt.export), progress, cancelled)
-            cut = prj.cut(nxt.cut_id)
-            if cut is None:
-                raise RuntimeError("프로젝트에서 컷을 찾을 수 없습니다.")
-            from ..core.frames import frames_for, source_present
-            if not source_present(cut.info):
-                raise RuntimeError("원본 파일을 찾을 수 없습니다: " + str(cut.source or cut.info.path))
-            px = frames_for(prj, cut)              # the masks' frames: its proxy, else the original
-            tr = CutTracker(prj, cut, px)
-            out = OutputSettings.from_dict(nxt.output)
-            rep_ = render_cut(prj, cut, tr, out, progress, cancelled,
-                              preview=lambda t_, rgb: self.previewed.emit(nxt.id, t_, rgb))
-            # (1.27.1) the rendered file checked right after (core.renderqa): the frames, every face's retouch frame by frame, what blinks
-            if not rep_.cancelled and rep_.out_path and _qa_on():
-                try:
-                    from ..core import renderqa as RQ
-                    a_, b_ = cut.work_range
-                    rep_.qa = RQ.check(prj, cut, tr, rep_.out_path, a_, b_, progress, cancelled)
-                except Exception as e:
-                    rep_.qa = dict(ok=False, problems=[f"검수를 하지 못했습니다 ({e.__class__.__name__})"])
-            return rep_
+            from ..warp import renderworker as RW
+            show = lambda t_, rgb: self.previewed.emit(nxt.id, t_, rgb)
+            if RW.wanted():
+                return RW.run(spec, progress, cancelled, show)
+            return RW.run_job(spec, progress, cancelled, show)
 
         self.job = Job(work, self)
         self.job.progressed.connect(self._prog)

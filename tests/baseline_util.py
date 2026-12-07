@@ -292,3 +292,9 @@ def copy_fixture(fixture: Path, tmp: Path):
     shutil.copyfile(Path(fixture) / "src.mkv", src)
     relink(dst, src)
     return dst, src
+
+
+def worker_setup() -> None:
+    """(12/07) a render child process of the tests (warp/renderworker.py spec "setup"): no model, OpenCV's generator seeded as render_planes does."""
+    NoModels().__enter__()
+    steady_rng()
