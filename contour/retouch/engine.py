@@ -2500,7 +2500,7 @@ def _sharp_q(tracker, st, p: int, t: int, px) -> float:
                     v = _sharp_e(px, lm_, s)
                 cache[k_] = v
             return cache[k_]
-        if len(cache) > 6000:
+        if len(cache) > 20000:
             cache.clear()
         own = [e(s) for s in (t - 1, t, t + 1) if st.connected(s, t)] if hasattr(st, "connected") else [e(t)]
         own = [x for x in own if x is not None]
@@ -2596,6 +2596,14 @@ def _focus_r(px, lm: np.ndarray, t: int) -> Optional[float]:
         return None
 
 
+FOCUS_STEADY = 8      # (12/07, the user: a person going out of focus and back - 보정 들어갔다가 풀렸다가 들어갔다가 - must run on smoothly) the focus
+                      # weight of frame t comes from the scores of frames t - FOCUS_STEADY .. t + FOCUS_STEADY of the same shot (nearer frames more), each first
+                      # taken as the median of itself and FOCUS_MED frames on each side: a frame or two judged soft (a blink, motion blur, a hand) no longer
+                      # takes the retouch off, and a real focus change fades it out and in over about a second's third. Frames with no score (landmarks
+                      # lost in the blur, the face too small) go by the frames round them instead of counting as sharp. 0: frames t - 1 .. t + 1 as before
+FOCUS_MED = 2
+
+
 def _focus_w(tracker, st, p: int, t: int, px) -> float:
     """0..1: the share of the retouch this person gets on frame t by how sharp its face is (FOCUS_GATE). 1 where the gate is off or the focus cannot be judged."""
     if FOCUS_GATE is None:
@@ -2603,29 +2611,92 @@ def _focus_w(tracker, st, p: int, t: int, px) -> float:
     try:
         cache = tracker.__dict__.setdefault("_focus_cache", {})
         key0 = id(st)
+        T = st.final.shape[1]
 
         def r(s):
             k_ = (key0, p, s)
             if k_ not in cache:
                 v = None
-                if 0 <= s < st.final.shape[1] and st.present[p, s] and np.isfinite(st.face[p, s, :, :2]).all():
+                if 0 <= s < T and st.present[p, s] and np.isfinite(st.face[p, s, :, :2]).all():
                     lm_ = st.face[p, s].copy()
                     lm_[:, 0] *= px.sx
                     lm_[:, 1] *= px.sy
                     v = _focus_r(px, lm_, s)
+                    v = None if v is None else float(np.clip(v, -1.0, 2.0))
                 cache[k_] = v
             return cache[k_]
+
+        def same_shot(s):
+            return s == t or (0 <= s < T and (not hasattr(st, "connected") or st.connected(min(s, t), max(s, t))))
         if len(cache) > 6000:
             cache.clear()
-        vals = [r(s) for s in (t - 1, t, t + 1) if (hasattr(st, "connected") and st.connected(s, t)) or s == t]
-        vals = [x for x in vals if x is not None]
-        if not vals:
+        if FOCUS_STEADY <= 0:
+            vals = [r(s) for s in (t - 1, t, t + 1) if (hasattr(st, "connected") and st.connected(s, t)) or s == t]
+            vals = [x for x in vals if x is not None]
+            x = float(np.clip(float(np.mean(vals)), 0.0, 1.0)) if vals else None
+        else:
+            def med(s):
+                k_ = (key0, p, "m", s)
+                if k_ not in cache:
+                    v_ = [r(u) for u in range(s - FOCUS_MED, s + FOCUS_MED + 1) if same_shot(u)]
+                    v_ = [y for y in v_ if y is not None]
+                    cache[k_] = min(max(float(np.median(v_)), 0.0), 1.0) if v_ else None   # clipped: a very sharp / soft stretch counts as 1 / 0
+                return cache[k_]
+
+            def filled(s):
+                # a frame with no score (the face lost in the blur, too small) between scored ones: the line between the nearest scored frames
+                # before and after in the shot; one side only: that side's. Not 'sharp' (that put the retouch back on for a few frames in the
+                # middle of a soft stretch: SUNRISE c001 f246..f267) and no step where the scored frames start again. None: no score in the shot
+                k_ = (key0, p, "f", s)
+                if k_ in cache:
+                    return cache[k_]
+                m_ = med(s)
+                if m_ is None:
+                    a_ = b_ = None
+                    lo_ok = hi_ok = True
+                    d = 0
+                    while (lo_ok and a_ is None) or (hi_ok and b_ is None):
+                        d += 1
+                        if lo_ok and a_ is None:
+                            if s - d < 0 or not same_shot(s - d):
+                                lo_ok = False
+                            else:
+                                y = med(s - d)
+                                if y is not None:
+                                    a_ = (d, y)
+                        if hi_ok and b_ is None:
+                            if s + d >= T or not same_shot(s + d):
+                                hi_ok = False
+                            else:
+                                y = med(s + d)
+                                if y is not None:
+                                    b_ = (d, y)
+                    if a_ is None and b_ is None:
+                        m_ = None
+                    elif a_ is None or b_ is None:
+                        m_ = (a_ or b_)[1]
+                    else:
+                        m_ = a_[1] + (b_[1] - a_[1]) * a_[0] / float(a_[0] + b_[0])
+                cache[k_] = m_
+                return m_
+            num = den = 0.0
+            for k in range(-FOCUS_STEADY, FOCUS_STEADY + 1):
+                s = t + k
+                if not (0 <= s < T and st.present[p, s] and same_shot(s)):
+                    continue
+                m_ = filled(s)
+                if m_ is None:
+                    continue
+                w_k = float(FOCUS_STEADY + 1 - abs(k))
+                num += w_k * m_
+                den += w_k
+            x = float(np.clip(num / den, 0.0, 1.0)) if den > 0 else None
+        if x is None:
             return 1.0
-        x = float(np.clip(float(np.mean([float(np.clip(v_, -1.0, 2.0)) for v_ in vals])), 0.0, 1.0))
         w_ = x * x * (3.0 - 2.0 * x)
         import os as _os_f
         if _os_f.environ.get("IWALY_FOCUS_DEBUG"):
-            print("FOCUS t=%d p=%d scores=%s -> weight %.3f" % (t, p, [round(float(v_), 3) for v_ in vals], w_), flush=True)
+            print("FOCUS t=%d p=%d x=%.3f -> weight %.3f" % (t, p, x, w_), flush=True)
         return w_
     except Exception:
         import os as _os_f
@@ -4887,8 +4958,9 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
             # a person out of focus is not worked on (FOCUS_GATE); the retouch comes in again with the focus
             fg_ = _focus_w(tracker, st, p, t, px)
             if fg_ < 0.999:
-                if fg_ <= 0.01:
-                    return None, bdet_here
+                # (12/07) below 0.01 the face keys go to 0, but the job is kept while a body / knee / leg key is on: dropping the whole job took the
+                # body's retouch off with the face's and put it back with the focus (보정 들어갔다 풀렸다); with none on, the check below drops it
+                fg_ = 0.0 if fg_ <= 0.01 else fg_
                 v = _focus_scale(v, fg_)
         if not any(abs(x) > 1e-4 for x in v.values()):
             return None, bdet_here
