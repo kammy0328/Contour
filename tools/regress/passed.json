@@ -207,5 +207,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.37.1: R29 64케이스 전부 동일 (초점 가중치 다듬기: SUNRISE c001만 FOCUS_GATE 사용, 회귀 구간 f203~211은 전후 모두 0) (12/07)"
+ },
+ {
+  "tree": "42376fceb09b",
+  "code": "8a114573b610",
+  "run": "R31_nan",
+  "at": "2026-12-08 03:38:49",
+  "cases": 8,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.38.0: R30 64케이스(face-ramp-1207, NaN 가드 전) 63 동일, beep_c023_track f7 1.1레벨 변화 → NaN이 든 마스크에서 행 방식이 NaN을 퍼뜨림, NaN이면 OpenCV로 → R31 8케이스(c023 포함) 전부 동일 (12/08)"
  }
 ]
