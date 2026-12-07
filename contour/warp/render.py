@@ -214,13 +214,19 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
         if getattr(RE, "PART_MASKS", None) is not None and tracker is not None and getattr(tracker, "store", None) is not None \
                 and getattr(tracker.store, "has_face", False):
             from ..track import partlayer as PLY
-            if not PLY.has(tracker):
+            a_, b_ = cut.work_range
+            tg_ = {int(p_.id) for p_ in cut.targets()} or None
+            # (12/07, 지시서 §2) also a layer that does not hold every frame and person of this render (a larger work range, a person added, a
+            # frame's file damaged): those alone are made
+            miss_ = [] if not PLY.has(tracker) else PLY.missing(tracker, tg_, range(a_, b_))
+            if not PLY.has(tracker) or miss_:
                 if not PLY.can_build():
                     rep.warnings.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
                 else:
-                    a_, b_ = cut.work_range
-                    tg_ = {int(p_.id) for p_ in cut.targets()} or None
-                    r_ = PLY.build(tracker, (lambda f, m: progress(0.0, m)) if progress else None, cancel, persons=tg_, frames=range(a_, b_),
+                    if miss_:
+                        rep.warnings.append("부위 레이어: 비어 있거나 손상된 %d곳을 채움" % len(miss_))
+                    r_ = PLY.build(tracker, (lambda f, m: progress(0.0, m)) if progress else None, cancel, persons=tg_,
+                                   frames=sorted({t_ for t_, _ in miss_}) if miss_ else range(a_, b_),
                                    free=getattr(RE, "PART_FREE", None) is not None)
                     if r_ is None and not (cancel and cancel()):
                         rep.warnings.append("부위 레이어를 만들지 못했습니다. 부위 레이어 없이 렌더했습니다")
