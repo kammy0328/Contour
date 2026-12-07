@@ -22,7 +22,7 @@ def series():
 @pytest.fixture
 def gate(monkeypatch):
     sc = series()
-    none = set(range(55, 62))                 # landmarks lost in the blur
+    none = set(range(55, 62)) | set(range(76, 86)) | set(range(0, 4))   # landmarks lost in the blur (and on the way back into focus); the shot's start
     monkeypatch.setattr(RE, "FOCUS_GATE", (1.05, 1.25))
     monkeypatch.setattr(RE, "_focus_r", lambda px, lm, t: None if t in none else float(sc[t]))
     st = types.SimpleNamespace(final=np.zeros((1, T, 17, 3)), present=np.ones((1, T), bool), face=np.zeros((1, T, 68, 3), np.float32),
@@ -45,3 +45,34 @@ def test_old_behaviour_switch(gate, monkeypatch):
     monkeypatch.setattr(RE, "FOCUS_STEADY", 0)
     w = np.array([gate(t) for t in range(T)])
     assert w[15] < 0.99 and np.abs(np.diff(w)).max() > 0.5, "frames t-1..t+1 alone (before 12/07) jump"
+
+
+def test_unscored_frames_follow_their_neighbours(gate):
+    w = np.array([gate(t) for t in range(T)])
+    assert np.abs(np.diff(w[70:100])).max() < 0.2, "frames with no score on the way back: no step where the scores start again"
+    assert w[0] > 0.99, "no score at the shot's start: the sharp frames after it"
+
+
+def test_unscored_soft_stretch_stays_off(monkeypatch):
+    sc = np.full(60, -0.7)
+    sc[:5] = 1.5
+    monkeypatch.setattr(RE, "FOCUS_GATE", (1.05, 1.25))
+    monkeypatch.setattr(RE, "_focus_r", lambda px, lm, t: float(sc[t]) if (t < 5 or 15 <= t < 22) else None)   # SUNRISE c001 p1 f242..f267
+    st = types.SimpleNamespace(final=np.zeros((1, 60, 17, 3)), present=np.ones((1, 60), bool), face=np.zeros((1, 60, 68, 3), np.float32),
+                               connected=lambda a, b: True)
+    px = types.SimpleNamespace(sx=1.0, sy=1.0)
+    w = np.array([RE._focus_w(types.SimpleNamespace(), st, 0, t, px) for t in range(60)])
+    assert w[25:45].max() < 0.01, "after the soft frames, frames with no score do not come back on"
+    assert np.abs(np.diff(w)).max() < 0.2
+
+
+def test_long_unscored_gap_between_soft_and_sharp(monkeypatch):
+    n = 200
+    sc = np.where(np.arange(n) < 60, -0.7, 1.5)
+    monkeypatch.setattr(RE, "FOCUS_GATE", (1.05, 1.25))
+    monkeypatch.setattr(RE, "_focus_r", lambda px, lm, t: None if 40 <= t < 140 else float(sc[t]))
+    st = types.SimpleNamespace(final=np.zeros((1, n, 17, 3)), present=np.ones((1, n), bool), face=np.zeros((1, n, 68, 3), np.float32),
+                               connected=lambda a, b: True)
+    px = types.SimpleNamespace(sx=1.0, sy=1.0)
+    w = np.array([RE._focus_w(types.SimpleNamespace(), st, 0, t, px) for t in range(n)])
+    assert w[:30].max() < 0.01 and w[160:].min() > 0.99 and np.abs(np.diff(w)).max() < 0.05

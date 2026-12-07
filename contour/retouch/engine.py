@@ -2500,7 +2500,7 @@ def _sharp_q(tracker, st, p: int, t: int, px) -> float:
                     v = _sharp_e(px, lm_, s)
                 cache[k_] = v
             return cache[k_]
-        if len(cache) > 6000:
+        if len(cache) > 20000:
             cache.clear()
         own = [e(s) for s in (t - 1, t, t + 1) if st.connected(s, t)] if hasattr(st, "connected") else [e(t)]
         own = [x for x in own if x is not None]
@@ -2602,7 +2602,6 @@ FOCUS_STEADY = 8      # (12/07, the user: a person going out of focus and back -
                       # takes the retouch off, and a real focus change fades it out and in over about a second's third. Frames with no score (landmarks
                       # lost in the blur, the face too small) go by the frames round them instead of counting as sharp. 0: frames t - 1 .. t + 1 as before
 FOCUS_MED = 2
-FOCUS_REACH = 16      # frames on each side looked at for a score when the window has none
 
 
 def _focus_w(tracker, st, p: int, t: int, px) -> float:
@@ -2637,31 +2636,61 @@ def _focus_w(tracker, st, p: int, t: int, px) -> float:
             x = float(np.clip(float(np.mean(vals)), 0.0, 1.0)) if vals else None
         else:
             def med(s):
-                v_ = [r(u) for u in range(s - FOCUS_MED, s + FOCUS_MED + 1) if same_shot(u)]
-                v_ = [y for y in v_ if y is not None]
-                return float(np.median(v_)) if v_ else None
+                k_ = (key0, p, "m", s)
+                if k_ not in cache:
+                    v_ = [r(u) for u in range(s - FOCUS_MED, s + FOCUS_MED + 1) if same_shot(u)]
+                    v_ = [y for y in v_ if y is not None]
+                    cache[k_] = min(max(float(np.median(v_)), 0.0), 1.0) if v_ else None   # clipped: a very sharp / soft stretch counts as 1 / 0
+                return cache[k_]
+
+            def filled(s):
+                # a frame with no score (the face lost in the blur, too small) between scored ones: the line between the nearest scored frames
+                # before and after in the shot; one side only: that side's. Not 'sharp' (that put the retouch back on for a few frames in the
+                # middle of a soft stretch: SUNRISE c001 f246..f267) and no step where the scored frames start again. None: no score in the shot
+                k_ = (key0, p, "f", s)
+                if k_ in cache:
+                    return cache[k_]
+                m_ = med(s)
+                if m_ is None:
+                    a_ = b_ = None
+                    lo_ok = hi_ok = True
+                    d = 0
+                    while (lo_ok and a_ is None) or (hi_ok and b_ is None):
+                        d += 1
+                        if lo_ok and a_ is None:
+                            if s - d < 0 or not same_shot(s - d):
+                                lo_ok = False
+                            else:
+                                y = med(s - d)
+                                if y is not None:
+                                    a_ = (d, y)
+                        if hi_ok and b_ is None:
+                            if s + d >= T or not same_shot(s + d):
+                                hi_ok = False
+                            else:
+                                y = med(s + d)
+                                if y is not None:
+                                    b_ = (d, y)
+                    if a_ is None and b_ is None:
+                        m_ = None
+                    elif a_ is None or b_ is None:
+                        m_ = (a_ or b_)[1]
+                    else:
+                        m_ = a_[1] + (b_[1] - a_[1]) * a_[0] / float(a_[0] + b_[0])
+                cache[k_] = m_
+                return m_
             num = den = 0.0
             for k in range(-FOCUS_STEADY, FOCUS_STEADY + 1):
                 s = t + k
-                if not same_shot(s):
+                if not (0 <= s < T and st.present[p, s] and same_shot(s)):
                     continue
-                m_ = med(s)
+                m_ = filled(s)
                 if m_ is None:
                     continue
                 w_k = float(FOCUS_STEADY + 1 - abs(k))
-                num += w_k * min(max(m_, 0.0), 1.0)   # clipped first: a very sharp or very soft stretch counts as 1 / 0, so a focus change ramps over the whole window
+                num += w_k * m_
                 den += w_k
-            x = None
-            if den > 0:
-                x = float(np.clip(num / den, 0.0, 1.0))
-            else:
-                # (no score in the window: the face lost in the blur) the nearest scored frames of the shot, not 'sharp'
-                for k in range(FOCUS_STEADY + 1, FOCUS_REACH + 1):
-                    got = [r(t + d) for d in (-k, k) if same_shot(t + d)]
-                    got = [y for y in got if y is not None]
-                    if got:
-                        x = float(np.clip(float(np.mean(got)), 0.0, 1.0))
-                        break
+            x = float(np.clip(num / den, 0.0, 1.0)) if den > 0 else None
         if x is None:
             return 1.0
         w_ = x * x * (3.0 - 2.0 * x)
