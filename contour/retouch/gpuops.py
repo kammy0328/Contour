@@ -202,7 +202,10 @@ def _morph_gpu(src, kernel, anchor, iterations, borderType, op):
     return r.astype(np.float32)
 
 
-CPU_ROWS_MIN = int(os.environ.get("IWALY_CPU_ROWS_MIN", "31"))   # (12/07) structuring elements this tall or wider: the row-run way on the CPU (0: OpenCV)
+CPU_ROWS_MIN = int(os.environ.get("IWALY_CPU_ROWS_MIN", "31"))   # (12/07) structuring elements smaller than this stay with OpenCV (0: the row way off)
+# (12/07, the PC's 18 cores, 1080 x 1920: OpenCV 1.09 s / the row way 0.30 s for a float ellipse of radius 200, 0.34 / 0.21 at 150, the same
+# at 80; uint8: 0.39 / 0.35 at 200, 1.03 / 0.56 at 300) the row way from an element of this many pixels on (float32, uint8)
+CPU_ROWS_AREA = (int(os.environ.get("IWALY_CPU_ROWS_AREA_F", str(261 * 261))), int(os.environ.get("IWALY_CPU_ROWS_AREA_U8", str(481 * 481))))
 
 
 def _morph_rows_cpu(src, kernel, anchor, iterations, borderType, op):
@@ -217,6 +220,8 @@ def _morph_rows_cpu(src, kernel, anchor, iterations, borderType, op):
     k = np.ones((3, 3), np.uint8) if kernel is None else np.asarray(kernel)
     if k.ndim != 2 or k.size == 0 or max(k.shape) < CPU_ROWS_MIN:
         raise LookupError
+    if k.shape[0] * k.shape[1] < CPU_ROWS_AREA[1 if src.dtype == np.uint8 else 0]:
+        raise LookupError                       # (OpenCV is as quick or quicker there)
     kh, kw = k.shape
     ay, ax = kh // 2, kw // 2
     runs = []
