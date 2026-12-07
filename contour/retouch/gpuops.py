@@ -202,11 +202,116 @@ def _morph_gpu(src, kernel, anchor, iterations, borderType, op):
     return r.astype(np.float32)
 
 
+CPU_ROWS_MIN = int(os.environ.get("IWALY_CPU_ROWS_MIN", "31"))   # (12/07) structuring elements this tall or wider: the row-run way on the CPU (0: OpenCV)
+
+
+def _morph_rows_cpu(src, kernel, anchor, iterations, borderType, op):
+    """(12/07, IZNA IWALY 1207 MAI_#1: OpenCV dilates by an ellipse at a cost of its area per pixel: 5.8 s for a 400 px ellipse on a
+    1080 x 1920 mask, a frame of a face 1,324 px wide made thousands of such) dilate (op "max") / erode ("min") of a 2-D float32 / uint8
+    picture by a structuring element whose rows are each one run of ones, the way _morph_gpu does it on the CPU: the running max of each
+    row width from a table of maxima of 1, 2, 4, ... pixels, the rows shifted along y and combined. The same numbers as OpenCV (its
+    default border never wins). Raises LookupError where this does not apply."""
+    if (CPU_ROWS_MIN <= 0 or not isinstance(src, np.ndarray) or src.ndim != 2 or src.dtype not in (np.uint8, np.float32)
+            or (anchor is not None and tuple(anchor) != (-1, -1)) or (borderType is not None and borderType != _cv2.BORDER_CONSTANT)):
+        raise LookupError
+    k = np.ones((3, 3), np.uint8) if kernel is None else np.asarray(kernel)
+    if k.ndim != 2 or k.size == 0 or max(k.shape) < CPU_ROWS_MIN:
+        raise LookupError
+    kh, kw = k.shape
+    ay, ax = kh // 2, kw // 2
+    runs = []
+    for i in range(kh):
+        nz = np.flatnonzero(k[i])
+        if nz.size == 0:
+            continue
+        if nz[-1] - nz[0] + 1 != nz.size:
+            raise LookupError
+        runs.append((i - ay, int(nz[0]) - ax, int(nz.size)))
+    if not runs:
+        raise LookupError
+    h, w = src.shape
+    x = src.astype(np.float32)
+    if op == "min":
+        x = -x
+    for _ in range(max(1, int(iterations or 1))):
+        x = _rows_pass(x, runs)
+    if op == "min":
+        x = -x
+    if src.dtype == np.uint8:
+        return np.clip(np.rint(x), 0, 255).astype(np.uint8)
+    return np.ascontiguousarray(x, dtype=np.float32)
+
+
+_ROWS_POOL = None
+ROWS_STRIPS = int(os.environ.get("IWALY_CPU_ROWS_STRIPS", "0"))   # 0: one strip a core (up to 16)
+
+
+def _rows_strip(x, runs, y0, y1, P, Q):
+    """Rows y0..y1 of one dilation pass of x (float32, maxima; the border never wins)."""
+    h, w = x.shape
+    big = np.float32(np.inf)
+    a0, a1 = max(0, y0 - Q), min(h, y1 + Q)
+    xp = np.full((a1 - a0, w + 2 * P), -big, np.float32)
+    xp[:, P:P + w] = x[a0:a1]
+    table = {1: xp}
+    nmax = max(n0 for _, _, n0 in runs)
+    k2 = 1
+    while 2 * k2 <= nmax:
+        prev = table[k2]
+        table[2 * k2] = np.maximum(prev[:, :-k2], prev[:, k2:])
+        k2 *= 2
+    out = np.full((y1 - y0, w), -big, np.float32)
+    hcache = {}
+    for dy, s0, n0 in runs:
+        r0, r1 = y0 + dy, y1 + dy                 # the rows of x this row of the element reads for out[y0:y1]
+        c0, c1 = max(r0, a0, 0), min(r1, a1, h)
+        if c1 <= c0:
+            continue
+        hrow = hcache.get((s0, n0))
+        if hrow is None:
+            if n0 <= 1:
+                m = xp
+            else:
+                p2 = 1 << (int(n0).bit_length() - 1)
+                L = xp.shape[1] - n0 + 1
+                t_ = table[p2]
+                m = t_[:, :L] if p2 == n0 else np.maximum(t_[:, :L], t_[:, n0 - p2:n0 - p2 + L])
+            hrow = m[:, s0 + P:s0 + P + w]
+            hcache[(s0, n0)] = hrow
+        np.maximum(out[c0 - dy - y0:c1 - dy - y0], hrow[c0 - a0:c1 - a0], out=out[c0 - dy - y0:c1 - dy - y0])
+    return out
+
+
+def _rows_pass(x, runs):
+    global _ROWS_POOL
+    h, w = x.shape
+    P = max(max(abs(s0), abs(s0 + n0 - 1)) for _, s0, n0 in runs)
+    Q = max(abs(dy) for dy, _, _ in runs)
+    n = ROWS_STRIPS or min(16, os.cpu_count() or 1)
+    n = max(1, min(n, h // max(16, Q)))
+    if n <= 1:
+        return _rows_strip(x, runs, 0, h, P, Q)
+    if _ROWS_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _ROWS_POOL = ThreadPoolExecutor(max_workers=min(16, os.cpu_count() or 1), thread_name_prefix="rows")
+    cuts = [round(i * h / n) for i in range(n + 1)]
+    parts = list(_ROWS_POOL.map(lambda i: _rows_strip(x, runs, cuts[i], cuts[i + 1], P, Q), range(n)))
+    return np.vstack(parts)
+
+
 def _morph(op, src, kernel, dst=None, anchor=None, iterations=1, borderType=None, borderValue=None):
     _state["calls"] += 1
     if dst is None and borderValue is None:
         try:
             return _morph_gpu(src, kernel, anchor, iterations, borderType, op)
+        except LookupError:
+            pass
+        except Exception:
+            _state["fail"] += 1
+        try:
+            r_ = _morph_rows_cpu(src, kernel, anchor, iterations, borderType, op)
+            _state["cpu_rows"] = _state.get("cpu_rows", 0) + 1
+            return r_
         except LookupError:
             pass
         except Exception:

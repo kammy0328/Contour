@@ -49,3 +49,30 @@ def test_short_dip_and_shot_change_are_not_gaps(monkeypatch):
     assert min(w(store(have))[i] for i in range(32) if have[i]) == 1.0
     have = [True] * 30
     assert w(store(have, cuts=(15,))) == [1.0] * 30
+
+
+def _bridge_store(have):
+    st = store(have)
+    st.has_face = True
+    st.face_vis = np.ones(st.present.shape, np.float32)
+    for t, h in enumerate(have):
+        if h:
+            st.face[0, t, :, 0] = t
+    return st
+
+
+def test_edge_bridge_off_by_default():
+    assert RE.FACE_EDGE_BRIDGE is False
+    assert RE._face_bridge(_bridge_store([False] + [True] * 10), 0, 0, 2) is None
+
+
+def test_edge_bridge_takes_the_nearest_frame(monkeypatch):
+    monkeypatch.setattr(RE, "FACE_EDGE_BRIDGE", True)
+    monkeypatch.setattr(RE, "FACE_GAP_BRIDGE", 2)
+    st = _bridge_store([False, False] + [True] * 10 + [False])
+    b = RE._face_bridge(st, 0, 0, 2)
+    assert b is not None and float(b[0][0, 0]) == 2.0
+    assert RE._face_bridge(st, 0, 12, 2) is not None
+    assert w(st)[2:5] == [1.0, 1.0, 1.0], "no ramp next to a bridged edge"
+    st = _bridge_store([False] * 3 + [True] * 10)
+    assert RE._face_bridge(st, 0, 0, 2) is None, "more than the bridge: still a gap"

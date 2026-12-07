@@ -2753,6 +2753,10 @@ def _vis_w(vis: float) -> float:
 # (1.27.1, LNGSHOT BEEP BEEP 11/27: c084 f36 the head turned from 0.60 to 0.83 in one frame and 자갈턱 넓게 went off on that frame; the landmarks of a face
 # turning fast or blurred swing from frame to frame) the stages that go by the face's turn (yaw_gate: the folds, the raised spots; _pebble_share) take
 # it as the mean over TURN_STEADY frames on each side (weighted, nearer frames more; only frames where the face has landmarks). 0: this frame's own.
+# (12/07, IZNA IWALY 1207 MAI_#1 f0, SR_#5 f0..1, SR_#3 f20..21: the cut's first / last frame or two had no landmarks and no retouch, the next
+# one the whole) a cut's first or last frames (as many as FACE_GAP_BRIDGE) without landmarks take the nearest frame's. False = off (default).
+FACE_EDGE_BRIDGE = False
+
 # (12/07, IZNA IWALY 1207 KOKO_#1: an arm passes in front of the face, its landmarks are lost f43..f64 and the retouch came back whole at
 # f65 on a face that had been in view since f55) where the face's landmarks start again after a gap within the shot (or end before
 # one), the face's share of the retouch rises (falls) over FACE_RAMP frames: 1/R on the first frame back, the whole from R frames on.
@@ -2793,6 +2797,9 @@ def _face_ramp(st, p: int, t: int, R: int) -> float:
                 while 0 <= u < T and conn(s, u) and not have(u) and g <= max(0, FACE_GAP_BRIDGE):
                     g += 1
                     u += step
+                if FACE_EDGE_BRIDGE and (u < 0 or u >= T) and g <= max(0, FACE_GAP_BRIDGE):
+                    k = R                     # (FACE_EDGE_BRIDGE) the cut's last frames take these landmarks: no gap
+                    break
                 if (u < 0 or u >= T or not conn(s, u)) or g > max(0, FACE_GAP_BRIDGE):
                     break                     # a real gap (or the face never comes back before the edge) ends the run
                 k += g                        # a short dip the bridge covers: go on past it
@@ -2828,18 +2835,32 @@ def _face_bridge(st, p: int, t: int, n: int):
         return None
     T = st.present.shape[1]
     got = []
+    edge = []
     for step in (-1, 1):
         hit = None
+        at_edge = False
         for k in range(1, n + 1):
             u = t + step * k
-            if u < 0 or u >= T or not st.present[p, u]:
+            if u < 0 or u >= T:
+                at_edge = True
+                break
+            if not st.present[p, u]:
                 break
             if np.isfinite(st.face[p, u, :, :2]).all():
                 hit = (k, np.asarray(st.face[p, u], np.float32), float(st.face_vis[p, u]))
                 break
         if hit is None:
+            if FACE_EDGE_BRIDGE and at_edge:
+                edge.append(step)
+                continue
             return None
         got.append(hit)
+    if edge:
+        # (FACE_EDGE_BRIDGE) the cut's first / last frames without landmarks next to frames with them: the nearest one's
+        if len(got) != 1 or got[0][0] > n:
+            return None
+        k_, f_, v_ = got[0]
+        return f_, _vis_w(v_)
     (kb, fb, vb), (kf, ff, vf) = got
     if kb + kf - 1 > n:
         return None
