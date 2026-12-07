@@ -92,12 +92,11 @@ def test_render_sets_and_restores(monkeypatch):
         seen["threads"] = (M.READER_THREADS, M.ENCODE_THREADS)
         return R.RenderReport()
     monkeypatch.setattr(R, "_render_cut", fake)
-    monkeypatch.setattr(R.RE, "prewarm_models", lambda cut, tr: seen.setdefault("prewarm", True) and {})
     monkeypatch.setattr(M, "READER_THREADS", None)
     monkeypatch.setattr(M, "ENCODE_THREADS", None)
     R.render_cut(None, None, object(), None)
     assert seen["threads"] == (PF.ff_decode_threads(), PF.ff_encode_threads()) == (1, 3)
-    assert seen.get("prewarm") and (M.READER_THREADS, M.ENCODE_THREADS) == (None, None)
+    assert (M.READER_THREADS, M.ENCODE_THREADS) == (None, None)     # (12/07: the models' pictures are read ahead in _render_cut, test_prep_cache_1207)
 
 
 def test_prewarm_reads_what_the_colour_models_read():
