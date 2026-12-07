@@ -71,12 +71,17 @@ def run_job(spec: dict, progress: Callable, cancelled: Callable[[], bool], previ
         rep_ = render_cut(prj, cut, tr, out, progress, cancelled, preview=preview)
         # (1.27.1) the rendered file checked right after (core.renderqa): the frames, every face's retouch frame by frame, what blinks
         if not rep_.cancelled and rep_.out_path and spec.get("qa"):
+            t_q = time.time()
             try:
                 from ..core import renderqa as RQ
                 a_, b_ = cut.work_range
                 rep_.qa = RQ.check(prj, cut, tr, rep_.out_path, a_, b_, progress, cancelled)
             except Exception as e:
                 rep_.qa = dict(ok=False, problems=[f"검수를 하지 못했습니다 ({e.__class__.__name__})"])
+            try:
+                rep_.stages["qa"] = dict(seconds=round(time.time() - t_q, 2), count=1)
+            except Exception:
+                pass
         return rep_
     finally:
         try:
@@ -111,6 +116,38 @@ def report_from(d: dict):
 
 
 # ------------------------------------------------------------------------------------------------ the child
+T_START = time.time()
+
+
+def _memory() -> dict:
+    """The process' peak and current memory in MB (Windows: the working set; elsewhere: resident set), and the GPU's memory in use when nvidia-smi
+    answers."""
+    out = {}
+    try:
+        import psutil
+        mi = psutil.Process().memory_info()
+        out["rss_mb"] = int(mi.rss / 2 ** 20)
+        pk = getattr(mi, "peak_wset", None)
+        if pk:
+            out["peak_mb"] = int(pk / 2 ** 20)
+    except Exception:
+        pass
+    if "peak_mb" not in out:
+        try:
+            import resource
+            out["peak_mb"] = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+        except Exception:
+            pass
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
+                           creationflags=0x08000000 if sys.platform == "win32" else 0)
+        if r.returncode == 0 and r.stdout.strip():
+            out["gpu_used_mb"] = int(r.stdout.strip().splitlines()[0])
+    except Exception:
+        pass
+    return out
+
+
 def child_main(spec_path: str) -> int:
     out = sys.stdout
     sys.stdout = sys.stderr                 # whatever else prints does not mix into the lines the app reads
@@ -142,6 +179,12 @@ def child_main(spec_path: str) -> int:
     try:
         for k, v in (spec.get("env") or {}).items():
             os.environ[str(k)] = str(v)
+        if spec.get("settings"):
+            # (measurements) settings for this job only, never saved
+            from ..core.settings import settings as _st, AppSettings as _AS
+            _AS.save = lambda self: None
+            for k, v in spec["settings"].items():
+                setattr(_st(), str(k), v)
         from ..core import media as M
         from ..core.colour import manager
         M.configure_ffmpeg()
@@ -175,7 +218,16 @@ def child_main(spec_path: str) -> int:
         except Exception:
             pass
     try:
+        t_job = time.time()
         rep = run_job(spec, progress, stop.is_set, preview)
+        try:
+            # (12/07, 지시서 §4-4) the child's start (imports, settings) and its memory at the end
+            st_ = getattr(rep, "stages", None)
+            if isinstance(st_, dict):
+                st_["start"] = dict(seconds=round(t_job - T_START, 2), count=1)
+            rep.memory = _memory()
+        except Exception:
+            pass
         send({"done": _report_dict(rep)})
         return 0
     except Exception as e:
