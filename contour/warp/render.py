@@ -152,17 +152,8 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         except Exception:
             import traceback
             traceback.print_exc()
-        try:
-            if tracker is not None and progress is not None:
-                progress(0.0, "피부색 모델 준비 중")
-            pw_ = RE.prewarm_models(cut, tracker) if tracker is not None else {}
-        except Exception:
-            import traceback
-            traceback.print_exc()
-            pw_ = {}
         rep = _render_cut(project, cut, tracker, out, progress, cancel, ext_writer, preview)
         try:
-            rep.prewarm = pw_
             rep.accel = (rep.accel + " · " if rep.accel else "") + PF.summary()
         except Exception:
             pass
@@ -432,6 +423,21 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             MG.set_reduced(True)
             MG.squeeze()                     # (the decoded frames' cache small: room for a second frame retouched at once)
             rep.warnings.append(f"메모리 부족 대응: 남은 메모리 {free0:.1f} GB → 동시 처리를 줄이고 미리 만들기 끔 (결과는 같음)")
+
+    # (12/07, 지시서 §4-3) the skin colour models' pictures read ahead (engine.prewarm_models) after the saved analysis is looked for and the
+    # memory's measure is taken: a render from a complete saved analysis makes no model (a frame it misses makes its own as ever), and the
+    # pictures read ahead no longer count against the memory the render starts with. Before, they were read first of all
+    rep.prewarm = {}
+    if tracker is not None and pc_reader is None and not MG.low():
+        try:
+            if progress is not None:
+                progress(0.0, "피부색 모델 준비 중")
+            rep.prewarm = RE.prewarm_models(cut, tracker)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    elif pc_reader is not None:
+        rep.prewarm = dict(frames=0, skipped="saved analysis")
 
     def with_retry(t_, fn):
         """fn() again after a wait in low mode when it ran out of memory (memguard.RETRIES times)."""

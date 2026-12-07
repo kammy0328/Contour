@@ -81,6 +81,10 @@ def judge(found: List[Optional[List[tuple]]], lumas: List[float], planned: int) 
         return dict(verdict=UNSURE, reason="한 프레임에서만 보인 인물", **figs)
     if not read or len(read) < max(3, min(planned, 6)) or failed > 0.25 * max(1, len(found)):
         return dict(verdict=UNSURE, reason="프레임을 충분히 읽지 못함", **figs)
+    if failed:
+        # (12/07, 지시서 §3) 'nobody' only from every frame it needed: a bright 20-frame cut with one frame unread was skipped as
+        # empty (the one may be the one someone is on). Someone plainly seen still ends the look early, above
+        return dict(verdict=UNSURE, reason=f"읽지 못한 프레임 {failed}개", **figs)
     if any(small):
         return dict(verdict=UNSURE, reason="작은 인물", **figs)
     if any(maybe):

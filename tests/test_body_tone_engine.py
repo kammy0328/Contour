@@ -93,3 +93,76 @@ def test_belly_fold_on_a_scene_without_a_trunk_changes_nothing(body):
     cut.params_for(0).amounts["belly_fold"] = Curve(base=100.0)
     src, out, rf = B.preview(cut, tr, 2)
     assert np.array_equal(src, out)
+
+
+# ---- 12/07 (지시서 §3): the knee and belly stages only inside 선택한 부위 × 이 인물 소유 × 피부(의상 제외)
+
+def _knee_on(cut, scope="all"):
+    from contour.core.project import Curve
+    pp = cut.params_for(0)
+    pp.amounts["knee_tone"] = Curve(base=100.0)
+    pp.body_scope = scope
+    return pp
+
+
+def test_arms_only_leaves_the_knee_alone(body):
+    cut, tr = body
+    _knee_on(cut, "arm")
+    src, out, rf = B.preview(cut, tr, 2)
+    assert rf is None or not (rf.jobs[0].tone or {}).get("knees"), "no knee for a person retouched on the arms"
+    sx = tr.proxy.sx
+    knee = (np.array(B.KN) + B.shift(2)) * sx
+    yy, xx = np.mgrid[0:src.shape[0], 0:src.shape[1]]
+    near = np.hypot(xx - knee[0], yy - knee[1]) < 60 * sx
+    assert np.array_equal(src[near], out[near])
+    cut.params_for(0).body_scope = "all"
+
+
+def test_a_knee_another_person_owns_is_not_changed(body):
+    """the knee's pixels all another's on this frame (its ownership 0): nothing there changes, whatever the stage's own reading of the leg"""
+    from contour.retouch import engine as RE
+    cut, tr = body
+    _knee_on(cut)
+    rf = RE.prepare(cut, tr, 2, {})
+    j = rf.jobs[0]
+    assert "knee_visible" in j.masks
+    j.masks["knee_visible"] = np.zeros_like(j.masks["knee_visible"])
+    rgb = np.asarray(tr.proxy.frame(2))
+    assert np.array_equal(RE.apply_rgb(rgb, rf, tr.proxy.sx), rgb)
+
+
+def test_whatever_a_stage_does_it_stays_in_the_allowed_area(body, monkeypatch):
+    """a stage that changes everything round the knee (as a colour reading of the leg could, on skin-coloured cloth or another person):
+    only the allowed area (the body's area x the knee's ownership) moves; with no ownership known, the body's area alone"""
+    from contour.retouch import engine as RE, bodytone as BTN
+    cut, tr = body
+    _knee_on(cut)
+    monkeypatch.setattr(BTN, "knee_tone", lambda Y, Cb, Cr, skin, *a, **k: (Y + 0.2, Cb + 0.05, Cr - 0.05))
+    rf = RE.prepare(cut, tr, 2, {})
+    j = rf.jobs[0]
+    own = np.zeros_like(j.masks["knee_visible"])
+    h, w = own.shape
+    own[:, : w // 2] = j.masks["knee_visible"][:, : w // 2]        # the right half of the picture is another's
+    j.masks["knee_visible"] = own
+    rgb = np.asarray(tr.proxy.frame(2))
+    out = RE.apply_rgb(rgb, rf, tr.proxy.sx)
+    moved = np.abs(out.astype(np.int16) - rgb).max(2) > 0
+    assert moved.any() and not moved[:, int(w * rgb.shape[1] / w) // 2 + 2:].any()
+    k_ = B.kind(2, (rgb.shape[1], rgb.shape[0]))
+    far_ = cv2.erode(((k_ == B.BG) | (k_ == B.CLOTH) | (k_ == B.OTHER_K)).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0    # (the area's feathered edge aside)
+    assert not moved[far_].any(), "background, clothes, the other person: never"
+    del j.masks["knee_visible"]
+    out = RE.apply_rgb(rgb, rf, tr.proxy.sx)
+    moved = np.abs(out.astype(np.int16) - rgb).max(2) > 0
+    assert moved.any() and not moved[far_].any()
+
+
+def test_no_body_area_no_knee_stage(body, monkeypatch):
+    """the body's area could not be made: the knee stage is left out, not read from the picture's colours"""
+    from contour.retouch import engine as RE, bodyskin as BS
+    cut, tr = body
+    _knee_on(cut)
+    monkeypatch.setattr(BS, "refine", lambda *a, **k: None)
+    rgb = np.asarray(tr.proxy.frame(2))
+    rf = RE.prepare(cut, tr, 2, {})
+    assert np.array_equal(RE.apply_rgb(rgb, rf, tr.proxy.sx), rgb)

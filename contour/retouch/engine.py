@@ -3454,6 +3454,45 @@ HAND_RAW_SURE = 3.0      # (12/07, R22 sunrise c011 f68~81: no hand in the pictu
 HAND_RAW_POINTS = 15     # marks a hand of the whole-body model (no hand tracking in the cut) counts when its points are this sure on average and this many
 
 
+AREA_HOLE = 0.04           # (12/07) a hole in the body's area up to this share of it (a blotch, a bruise: not skin coloured) is the area's
+
+
+def _with_holes(a: np.ndarray) -> np.ndarray:
+    """The area with its holes (what it encloses, small against it) taken in, feathered as the area is; what reaches its edge is not a hole."""
+    m = (a > 0.5).astype(np.uint8)
+    n_ = int(m.sum())
+    if n_ < 16:
+        return a
+    ys, xs = np.nonzero(m)
+    y0, y1, x0, x1 = max(0, ys.min() - 1), min(m.shape[0], ys.max() + 2), max(0, xs.min() - 1), min(m.shape[1], xs.max() + 2)
+    inv = (1 - m[y0:y1, x0:x1]).astype(np.uint8)
+    k_, lab, st_, _ = cv2.connectedComponentsWithStats(inv, 4)
+    hh, ww = inv.shape
+    fill = np.zeros_like(inv, np.float32)
+    for i in range(1, k_):
+        x, y, w, h, ar = st_[i]
+        if x == 0 or y == 0 or x + w >= ww or y + h >= hh or ar > AREA_HOLE * n_:
+            continue
+        fill[lab == i] = 1.0
+    if not fill.any():
+        return a
+    out = a.copy()
+    out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], cv2.GaussianBlur(fill, (0, 0), 1.0))
+    return out
+
+
+def _keep_in(before, after, allow: np.ndarray):
+    """(12/07) after's change from before kept to allow (0..1 on Y's grid; the chroma planes' at their size): nothing changes where allow is 0."""
+    out = []
+    for b_, a_ in zip(before, after):
+        if a_ is b_:
+            out.append(a_)
+            continue
+        w_ = allow if a_.shape == allow.shape else cv2.resize(allow, (a_.shape[1], a_.shape[0]), interpolation=cv2.INTER_AREA)
+        out.append((b_ + np.clip(w_, 0, 1) * (a_ - b_)).astype(np.float32))
+    return tuple(out)
+
+
 def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool = True, raw_sure: float = 0.0):
     """Every hand in the picture on frame t as _hand_area_local gives it ((y0, y1, x0, x1), 0..1 there) at `shape` (sx, sy: source px to it; wf:
     the face's width there), from the same points as hand_guard: tracked hands, else the whole-body model's sure hand points, and the forearms.
@@ -5570,6 +5609,12 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     # skin's area is not there)
                     # (the legs' widths are the median of the neighbouring pictures': the measure of one picture jumps, the leg does not)
                     job.tone = BTN.person_geometry_t(st.final[p], st.widths[p] if getattr(st, "widths", None) is not None else None, int(t))
+                    # (12/07, 지시서 §3) the knees are the legs' and the belly the trunk's: a person whose body retouch is on the arms only has neither
+                    sc_ = body_scope_set(bscope)
+                    if job.tone and "leg" not in sc_:
+                        job.tone = {k_: v_ for k_, v_ in job.tone.items() if k_ != "knees"}
+                    if job.tone and "torso" not in sc_:
+                        job.tone = {k_: v_ for k_, v_ in job.tone.items() if k_ != "belly"}
 
                 if v.get("leg_bruise", 0) > 1e-4 and "leg" in body_scope_set(bscope):
                     # 다리 멍 정리 (retouch.legbruise): the thighs and the calves, their widths the median of the pictures round
@@ -12849,12 +12894,42 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 traceback.print_exc()
         attenuation = (job.tone or {}).get("knee_attenuation")
         knee_input = (Y, Cb, Cr) if attenuation is not None else None
+        # (12/07, 지시서 §3) where the knee and belly stages may change the picture: the body's area (the regions chosen, this person's,
+        # their skin and not their clothes: bmY), the knee's skin the user reviewed added, both only where the knee is this person's on this
+        # frame (knee_visible), the face's own regions left out. Whatever a stage does inside (its colour reading of the leg where the area
+        # is thin), it is kept to that: a person retouched on the arms changed another person's knee by 2,125 pixels. No area: no stage
+        own_ = job.masks.get("knee_visible")
+        own_ = None if own_ is None else np.clip(M(own_, (hY, wY)), 0, 1)
+        # (the body's area as the analysis made it, before the picture's colours narrow it (BS.refine): a blotch or bruise is not skin coloured,
+        # and is what the stage is for)
+        area_ = None
+        if bmY is not None and job.tone and (job.tone.get("knees") or job.tone.get("belly")):
+            try:
+                pm_ = job.body["mask"]
+                area_ = BS.unpack_mask(pm_, (hY, wY)) if isinstance(pm_, dict) else np.clip(M(pm_, (hY, wY)), 0, 1)
+                area_ = _with_holes(np.maximum(area_, bmY))
+            except Exception:
+                area_ = bmY
         knee_skin = bmY
         if job.tone and "reviewed_skin" in job.tone:
             reviewed_skin = BS.unpack_mask(job.tone["reviewed_skin"], (hY, wY))
+            if own_ is not None:
+                reviewed_skin = reviewed_skin * own_
             knee_skin = reviewed_skin if bmY is None else np.maximum(bmY, reviewed_skin)
+        allowK = None
+        if area_ is not None:
+            allowK = area_ if knee_skin is None or knee_skin is bmY else np.maximum(area_, knee_skin)
+            if own_ is not None:
+                allowK = allowK * own_
+        if allowK is not None:
+            for nm_ in ("skinx", "neck"):
+                if nm_ in job.masks:
+                    allowK = allowK * (1.0 - np.clip(M(job.masks[nm_], (hY, wY)), 0, 1))
+            if float(allowK.max()) < 0.02:
+                allowK = None
+        k_in_ = (Y, Cb, Cr)
         # 0c. knee tone (1.25): the knee's blotches, redness and bruise-like patches to the leg's own colour; the grain stays
-        if job.tone and job.tone.get("knees") and v.get("knee_tone", 0) > 1e-4:
+        if job.tone and job.tone.get("knees") and v.get("knee_tone", 0) > 1e-4 and allowK is not None:
             try:
                 mac_knee_ = bool(getattr(BTN, "KNEE_V4", False) or getattr(BTN, "KNEE_V3", False))   # (Mac IWALY knee; off: 1.25.0's knee tone)
                 regK = knee_skin if mac_knee_ else bmY
@@ -12879,7 +12954,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             except Exception:
                 import traceback
                 traceback.print_exc()
-        if job.tone and job.tone.get("knees") and v.get("knee_fold", 0) > 1e-4:
+        if job.tone and job.tone.get("knees") and v.get("knee_fold", 0) > 1e-4 and allowK is not None:
             visible = job.masks.get("knee_visible")
             if visible is not None:
                 try:
@@ -12891,6 +12966,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 except Exception:
                     import traceback
                     traceback.print_exc()
+        if allowK is not None and (Y is not k_in_[0] or Cb is not k_in_[1] or Cr is not k_in_[2]):
+            Y, Cb, Cr = _keep_in(k_in_, (Y, Cb, Cr), allowK)
         if knee_input is not None:
             wy = BS.unpack_mask(attenuation, (hY, wY))
             wc = wy if (hY, wY) == (hC, wC) else BS.unpack_mask(attenuation, (hC, wC))
@@ -12913,10 +12990,16 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 import traceback
                 traceback.print_exc()
         # 0d. belly creases (1.25): the folds a bent trunk makes, filled from the skin round them; none found, nothing changed
-        if job.tone and job.tone.get("belly") and v.get("belly_fold", 0) > 1e-4:
+        if job.tone and job.tone.get("belly") and v.get("belly_fold", 0) > 1e-4 and bmY is not None:
             try:
                 with _tm("apply.belly_fold"):
+                    b_in_ = (Y, Cb, Cr)
                     Y, Cb, Cr = BTN.belly_fold(Y, Cb, Cr, bmY, job.tone["belly"], float(np.clip(v["belly_fold"], 0, 1)), y_per_src)
+                    allowB = area_ if area_ is not None else bmY
+                    for nm_ in ("skinx", "neck"):
+                        if nm_ in job.masks:
+                            allowB = allowB * (1.0 - np.clip(M(job.masks[nm_], (hY, wY)), 0, 1))
+                    Y, Cb, Cr = _keep_in(b_in_, (Y, Cb, Cr), allowB)       # (12/07: the belly's stage kept to the body's area too)
             except Exception:
                 import traceback
                 traceback.print_exc()

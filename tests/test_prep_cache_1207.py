@@ -136,3 +136,22 @@ def test_black_frames_of_the_same_shot_are_the_same_picture():
     lit = blk_p.copy()
     lit[1] = 120                                                       # not black on the new one: another picture there
     assert not PC.same_picture((blk_o, blk_p), (other_o, lit))[0]
+
+
+def test_the_models_pictures_are_read_after_the_saved_analysis_is_looked_for(keep, monkeypatch):
+    """(지시서 §4-3) the skin colour models' pictures are read ahead after the saved analysis is looked for, and not at all when it is complete;
+    the file is the same either way."""
+    from contour.retouch import engine as RE
+    prj = _project()
+    cut = prj.cuts[0]
+    order = []
+    real_pw, real_for = RE.prewarm_models, PC.for_project_render
+    monkeypatch.setattr(RE, "prewarm_models", lambda *a, **k: order.append("prewarm") or real_pw(*a, **k))
+    monkeypatch.setattr(PC, "for_project_render", lambda *a, **k: order.append("cache") or real_for(*a, **k))
+    with BU.NoModels():
+        first, rep1 = _render(prj, cut)
+        assert order == ["cache", "prewarm"]
+        order.clear()
+        again, rep2 = _render(prj, cut)
+    assert order == ["cache"] and rep2.prewarm.get("skipped") == "saved analysis"
+    assert np.array_equal(first, again)
