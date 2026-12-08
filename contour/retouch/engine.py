@@ -99,6 +99,7 @@ class Job:
     bdet: Optional[dict] = None            # the body's spot candidates of this frame (retouch.bodyspots)
     bmarks: Optional[list] = None          # the operator's body spot marks as they lie on this frame
     fmarks: Optional[list] = None          # the operator's face spot marks on this frame (FACE_MARKS: norm_face_marks entries)
+    fkeeps: Optional[list] = None          # (12/08) the operator's face keep marks on this frame (kind "keep"): left as the picture has them
     fhands: Optional[tuple] = None         # (FACE_MARK_HANDS) the hands' area on this frame where the job has face marks: ((h, w) of the analysis picture, (y0, y1, x0, x1), 0..1 there)
     forehead_hold: Optional[float] = None  # the forehead's hold from the skin stage of this frame (SKIN_FOREHEAD_HOLD / SKIN_FOREHEAD_AUTO); None = SKIN_FOREHEAD_HOLD
     forehead_cover: Optional[float] = None # how much of the lower forehead hair covers on this frame (SKIN_FOREHEAD_AUTO), for the record
@@ -3066,6 +3067,7 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
             jj.body_size = float(np.clip(getattr(pp, "body_blemish_size", 40.0) / 100.0, 0, 1))
             jj.bmarks = _body_marks(st, j.p, t, pp, jj.v)
             jj.fmarks = _face_marks_on(pp, t)
+            jj.fkeeps = _face_marks_on(pp, t, "keep")
             if jj.fmarks and FACE_MARK_HANDS > 0 and jj.face is not None:
                 try:
                     px_ = tracker.proxy
@@ -3673,12 +3675,13 @@ def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool 
         return None
 
 
-def _face_marks_on(pp, t: int) -> Optional[list]:
-    """The person's face spot marks that are on frame t (None: none)."""
+def _face_marks_on(pp, t: int, kind: str = "remove") -> Optional[list]:
+    """The person's face spot marks of this kind ("remove", "keep") that are on frame t (None: none)."""
     ms = getattr(pp, "face_marks", None)
     if not ms or FACE_MARKS <= 0:
         return None
-    out = [m for m in ms if int(m.get("t0", 0)) <= int(t) and (int(m.get("t1", -1)) < 0 or int(t) <= int(m.get("t1", -1)))]
+    out = [m for m in ms if str(m.get("kind", "remove")) == kind
+           and int(m.get("t0", 0)) <= int(t) and (int(m.get("t1", -1)) < 0 or int(t) <= int(m.get("t1", -1)))]
     return out or None
 
 
@@ -3769,15 +3772,16 @@ def _mark_fade(m, L, P, wf) -> float:
     return g
 
 
-def face_mark_disks(job, shape, y_per_src: float, wf: float, grow: float = 1.0) -> Optional[np.ndarray]:
-    """0..1 at `shape` (the Y plane): the job's face marks on this frame, soft disks (their radius times `grow`); None when there are none or
-    the face is not there."""
-    if not getattr(job, "fmarks", None) or job.face is None or wf <= 0:
+def face_mark_disks(job, shape, y_per_src: float, wf: float, grow: float = 1.0, marks: Optional[list] = None) -> Optional[np.ndarray]:
+    """0..1 at `shape` (the Y plane): the job's face marks on this frame (or the marks given), soft disks (their radius times `grow`); None when
+    there are none or the face is not there."""
+    ms_ = getattr(job, "fmarks", None) if marks is None else marks
+    if not ms_ or job.face is None or wf <= 0:
         return None
     L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
     hY, wY = shape
     out = None
-    for m in job.fmarks:
+    for m in ms_:
         try:
             tri = [int(x) for x in m["tri"]]
             P = L[tri]
@@ -5841,6 +5845,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                             job.bdet = get("bdet", mk_bdet, bkey, btok)
                         job.bmarks = _body_marks(st, p, t, pp, v)
                         job.fmarks = _face_marks_on(pp, t)
+                        job.fkeeps = _face_marks_on(pp, t, "keep")
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -7967,11 +7972,11 @@ def _naso_pres_job(job, Y: np.ndarray, wf: float, scale: float) -> float:
     return float(pj)
 
 
-FOLD_VALLEY = None          # (12/08, IZNA IWALY 1207 JM_#4 / MAI_#1 / MAI_#2 / MAI_#3_1 / SEBI_#2, user: "볼에 마스크 모양이 선명하고 밝게") (size, share, slack):
+FOLD_VALLEY = (0.12, 1.0, 0.002)   # (12/08, IZNA IWALY 1207 JM_#4 / MAI_#1 / MAI_#2 / MAI_#3_1 / SEBI_#2, user: "볼에 마스크 모양이 선명하고 밝게") (size, share, slack):
                            # the nasolabial / mouth-line stages lift the luma no more than the valley that is there: share x (the closing of the
                            # picture by an ellipse size x the face width - the picture) + slack (luma). On a big face the band reached the cheek's
                            # own shading towards the face's edge (a slope with no far side, 148 -> 38 code values over 80 px) and flattened its
-                           # shoulder: a bright plateau with a sharper drop after it, the band's shape. None = as before
+                           # shoulder: a bright plateau with a sharper drop after it, the band's shape. None = as before (1.38.1)
 
 
 def _valley_cap(Y0: np.ndarray, Y1: np.ndarray, band: np.ndarray, wf: float) -> np.ndarray:
@@ -12968,7 +12973,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
     # the stages that do not depend on them, and the final pass, still left a blob on the cheek and a band at the jaw: c037 f6)
     fj_ = [j for j in rf.jobs if float(getattr(j, "focus_w", 1.0)) < 0.999 and j.face is not None and j.wf_src > 0]
     holds = [j.masks["face_hold"] for j in rf.jobs if "face_hold" in j.masks]
-    dY0_ = src["dY"].copy() if ((fj_ or holds or HAIR_GATE is not None or PART_MASKS is not None) and src is not None and "dY" in src) else None
+    dY0_ = src["dY"].copy() if ((fj_ or holds or HAIR_GATE is not None or PART_MASKS is not None or any(getattr(j, "fkeeps", None) for j in rf.jobs))
+                                and src is not None and "dY" in src) else None
 
     for job in rf.jobs:
         v = job.v
@@ -14200,6 +14206,24 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             hl_ = cv2.dilate(hl_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rd_ + 1, 2 * rd_ + 1)))
             R_ = cv2.GaussianBlur(hl_.astype(np.float32) / 255.0, (0, 0), max(1.0, FOCUS_TAKEBACK[1] * wf_))
             k_ = R_ * float(1.0 - np.clip(j_.focus_w, 0.0, 1.0))
+            Y = Y + k_ * (Y_in - Y)
+            kC_ = M(k_, (hC, wC))
+            Cb = Cb + kC_ * (Cb_in - Cb)
+            Cr = Cr + kC_ * (Cr_in - Cr)
+            if dY0_ is not None and src["dY"].shape == k_.shape:
+                src["dY"] = src["dY"] + k_ * (dY0_ - src["dY"])
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    # (12/08, IZNA IWALY 1207 JE_#2 / SR_#3 / MAI_#4: a mole or a mark the spot finder took, a dot the smoothing blurred) the operator's keep marks
+    # (face marks of kind "keep"): the picture as it came in, in their soft disks, after every stage
+    for j_ in rf.jobs:
+        if not getattr(j_, "fkeeps", None) or j_.face is None or j_.wf_src <= 0:
+            continue
+        try:
+            k_ = face_mark_disks(j_, (hY, wY), y_per_src, j_.wf_src * y_per_src, 1.0, j_.fkeeps)
+            if k_ is None:
+                continue
             Y = Y + k_ * (Y_in - Y)
             kC_ = M(k_, (hC, wC))
             Cb = Cb + kC_ * (Cb_in - Cb)

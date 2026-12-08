@@ -84,13 +84,14 @@ def norm_face_marks(v) -> list:
     out = []
     for m in v or []:
         try:
-            if m.get("kind", "remove") != "remove":
+            kind = str(m.get("kind", "remove"))
+            if kind not in ("remove", "keep"):        # (12/08) keep: a spot or mole the detector takes by mistake, left as the picture has it
                 continue
             tri = [int(x) for x in m["tri"]]
             bary = [float(x) for x in m["bary"]]
             if len(tri) != 3 or len(bary) != 3 or not all(0 <= x < 68 for x in tri) or abs(sum(bary) - 1.0) > 1e-3:
                 continue
-            d = dict(id=str(m.get("id") or uuid.uuid4().hex[:8]), kind="remove", tri=tri, bary=bary,
+            d = dict(id=str(m.get("id") or uuid.uuid4().hex[:8]), kind=kind, tri=tri, bary=bary,
                      r=min(0.08, max(0.003, float(m.get("r", 0.015)))), t0=int(m.get("t0", 0)), t1=int(m.get("t1", -1)),
                      note=str(m.get("note") or ""))
             for k in ("turn", "area"):             # the face as it was where the mark was made (its turn, the triangle's area / wf²)
