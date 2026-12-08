@@ -191,3 +191,22 @@ def test_morph_crop_same_as_opencv():
             got = (G.dilate if op == "max" else G.erode)(f, k, iterations=it, **kw)
             assert np.array_equal(got, want), (t, op)
     assert G._state.get("morph_crop", 0) - n0 > 50
+
+
+def test_blur_fft_same_as_opencv():
+    import cv2
+    from contour.retouch import gpuops as G
+    rng = np.random.default_rng(2)
+    n0 = G._state.get("blur_fft", 0)
+    for t in range(16):
+        H, W = int(rng.integers(40, 400)), int(rng.integers(40, 400))
+        sh = (H, W) if t % 3 else (H, W, 3)
+        f = rng.random(sh).astype(np.float32)
+        sig = float(rng.choice([20.0, 45.0, 120.0]))
+        k = (0, 0) if t % 4 else (int(sig * 5) | 1, 0)
+        sy = 0 if t % 5 else sig * 0.5
+        want = cv2.GaussianBlur(f, k, sig, sigmaY=sy)
+        got = G._gauss_cpu(f, k, sig, sy, None)
+        assert got.shape == want.shape and got.dtype == want.dtype
+        assert float(np.abs(got - want).max()) < 1e-5
+    assert G._state.get("blur_fft", 0) - n0 == 16

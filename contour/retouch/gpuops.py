@@ -80,6 +80,79 @@ BLUR_CROP = float(os.environ.get("IWALY_BLUR_CROP", "0.7"))   # (12/08) the CPU 
 BLUR_CROP_MIN = 31                                             # kernels this wide or wider (below, the box costs about what it saves)
 
 
+BLUR_FFT_MIN = int(os.environ.get("IWALY_BLUR_FFT_MIN", "151"))   # (12/08) float32 blurs whose kernel is this wide or wider: by FFT (0: off)
+
+
+def _gauss_ks(src, ksize, sigmaX, sigmaY):
+    sx = float(sigmaX)
+    sy = float(sigmaY) if sigmaY else sx
+    kx, ky = (int(ksize[0]), int(ksize[1])) if ksize else (0, 0)
+    per = 8.0 if src.dtype == np.float32 else 6.0            # OpenCV's own ksize for (0, 0): round(sigma * (4 or 3) * 2 + 1) | 1
+    if kx <= 0:
+        kx = int(round(sx * per + 1.0)) | 1
+    if ky <= 0:
+        ky = int(round(sy * per + 1.0)) | 1
+    if sx <= 0:
+        sx = 0.3 * ((kx - 1) * 0.5 - 1) + 0.8
+    if sy <= 0:
+        sy = 0.3 * ((ky - 1) * 0.5 - 1) + 0.8
+    return kx, ky, sx, sy
+
+
+def _fft_axis(a, g, axis):
+    """a convolved with the odd, symmetric g along axis, a already mirrored out by len(g) // 2 on both ends of it: the middle (float64)."""
+    try:
+        import scipy.fft as _sf
+        rfft, irfft, nfl = (lambda x, n, ax: _sf.rfft(x, n, axis=ax, workers=-1)), (lambda x, n, ax: _sf.irfft(x, n, axis=ax, workers=-1)), _sf.next_fast_len
+    except Exception:                                        # noqa: BLE001
+        rfft, irfft, nfl = (lambda x, n, ax: np.fft.rfft(x, n, axis=ax)), (lambda x, n, ax: np.fft.irfft(x, n, axis=ax)), (lambda n, real=True: n)
+    k = g.size
+    n = a.shape[axis]
+    L = nfl(n + k - 1, True)
+    G = rfft(g.astype(np.float64), L, 0)
+    shp = [1] * a.ndim
+    shp[axis] = G.size
+    c = irfft(rfft(a.astype(np.float64), L, axis) * G.reshape(shp), L, axis)
+    return np.take(c, np.arange(k - 1, n), axis=axis)
+
+
+def _gauss_fft(src, ksize, sigmaX, sigmaY, borderType):
+    """(12/08, MAI_#1: _dark_guard and _fold_flat blur by sigma 200 and more, kernels 1,600 px wide: 6 to 8 s a blur) cv2.GaussianBlur of a
+    float32 picture with a wide kernel, as products of FFTs: OpenCV's kernels and its mirrored border, the same numbers to float rounding
+    (1e-6). Raises LookupError where the kernel is narrow (OpenCV is faster) or the picture is not float32."""
+    if (BLUR_FFT_MIN <= 0 or not isinstance(src, np.ndarray) or src.dtype != np.float32 or src.ndim not in (2, 3)
+            or (borderType is not None and borderType not in (_cv2.BORDER_DEFAULT, _cv2.BORDER_REFLECT_101))):
+        raise LookupError
+    kx, ky, sx, sy = _gauss_ks(src, ksize, sigmaX, sigmaY)
+    if max(kx, ky) < BLUR_FFT_MIN:
+        raise LookupError
+    h, w = src.shape[:2]
+    out = src
+    for ax, k, sg in ((1, kx, sx), (0, ky, sy)):
+        if k <= 1:
+            continue
+        g = _cv2.getGaussianKernel(k, sg, _cv2.CV_64F).reshape(-1)
+        r = k // 2
+        pad = (0, 0, r, r) if ax == 1 else (r, r, 0, 0)
+        a = _cv2.copyMakeBorder(np.ascontiguousarray(out, np.float32), *pad, _cv2.BORDER_REFLECT_101)
+        if a.ndim < src.ndim:
+            a = a[..., None]
+        out = _fft_axis(a, g, ax).astype(np.float32)
+    return np.ascontiguousarray(out)
+
+
+def _gauss_cpu(src, ksize, sigmaX, sigmaY, borderType):
+    try:
+        r_ = _gauss_fft(src, ksize, sigmaX, sigmaY, borderType)
+        _state["blur_fft"] = _state.get("blur_fft", 0) + 1
+        return r_
+    except LookupError:
+        pass
+    if borderType is not None:
+        return _cv2.GaussianBlur(src, ksize, sigmaX, sigmaY=sigmaY, borderType=borderType)
+    return _cv2.GaussianBlur(src, ksize, sigmaX, sigmaY=sigmaY)
+
+
 def _blur_crop(src, ksize, sigmaX, sigmaY, borderType):
     """(12/08, IZNA IWALY 1207 MAI_#1: a face 1,324 px wide feathers a lip, a nose wing, a fold band by kernels of 300 px and more over the whole
     1080x1920 frame: two thirds of the mask making's time) cv2.GaussianBlur of a picture that is 0 outside a box: only the box grown by the
@@ -93,14 +166,7 @@ def _blur_crop(src, ksize, sigmaX, sigmaY, borderType):
         raise LookupError
     if src[0, 0].any() or src[0, -1].any() or src[-1, 0].any() or src[-1, -1].any():
         raise LookupError                                    # touches the corners: the box is the picture
-    sx = float(sigmaX)
-    sy = float(sigmaY) if sigmaY else sx
-    kx, ky = (int(ksize[0]), int(ksize[1])) if ksize else (0, 0)
-    per = 8.0 if src.dtype == np.float32 else 6.0            # OpenCV's own ksize for (0, 0): round(sigma * (4 or 3) * 2 + 1) | 1
-    if kx <= 0:
-        kx = int(round(sx * per + 1.0)) | 1
-    if ky <= 0:
-        ky = int(round(sy * per + 1.0)) | 1
+    kx, ky, _sx, _sy = _gauss_ks(src, ksize, sigmaX, sigmaY)
     if max(kx, ky) < BLUR_CROP_MIN:
         raise LookupError
     nz = src != 0
@@ -114,8 +180,7 @@ def _blur_crop(src, ksize, sigmaX, sigmaY, borderType):
     if (x1 - x0) * (y1 - y0) > BLUR_CROP * h * w:
         raise LookupError
     out = np.zeros_like(src)
-    kw_ = {} if borderType is None else {"borderType": borderType}
-    out[y0:y1, x0:x1] = _cv2.GaussianBlur(np.ascontiguousarray(src[y0:y1, x0:x1]), ksize, sigmaX, sigmaY=sigmaY, **kw_)
+    out[y0:y1, x0:x1] = _gauss_cpu(np.ascontiguousarray(src[y0:y1, x0:x1]), ksize, sigmaX, sigmaY, borderType)
     return out
 
 
@@ -172,9 +237,7 @@ def gaussian_blur(src, ksize, sigmaX, dst=None, sigmaY=0, borderType=None):
             _state["fail"] += 1
     if dst is not None:
         return _cv2.GaussianBlur(src, ksize, sigmaX, dst, sigmaY, borderType if borderType is not None else _cv2.BORDER_DEFAULT)
-    if borderType is not None:
-        return _cv2.GaussianBlur(src, ksize, sigmaX, sigmaY=sigmaY, borderType=borderType)
-    return _cv2.GaussianBlur(src, ksize, sigmaX, sigmaY=sigmaY)
+    return _gauss_cpu(src, ksize, sigmaX, sigmaY, borderType)
 
 
 def _morph_gpu(src, kernel, anchor, iterations, borderType, op):
