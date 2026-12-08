@@ -134,3 +134,60 @@ def _binary_cases(G, cv2, rng):
             assert np.array_equal(G._morph_binary_cpu(src, k, None, 1 + t % 2, None, op), f(src, k, iterations=1 + t % 2))
     with pytest.raises(LookupError):
         G._morph_binary_cpu(np.array([[0, 1, 2]] * 40, np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41)), None, 1, None, "max")
+
+
+def test_blur_crop_same_as_opencv():
+    import cv2
+    from contour.retouch import gpuops as G
+    rng = np.random.default_rng(5)
+    old = G.MIN_PIX
+    G.MIN_PIX = 0
+    try:
+        crop = 0
+        for t in range(160):
+            H, W = int(rng.integers(30, 500)), int(rng.integers(30, 500))
+            ch = (None, 3)[t % 2] if t % 5 == 0 else None
+            dt = np.uint8 if t % 3 == 0 else np.float32
+            f = np.zeros((H, W) if ch is None else (H, W, ch), dt)
+            for _ in range(int(rng.integers(0, 3))):
+                v = int(rng.integers(1, 256)) if dt == np.uint8 else float(rng.random())
+                cv2.ellipse(f, (int(rng.integers(-40, W + 40)), int(rng.integers(-40, H + 40))), (int(rng.integers(1, 50)), int(rng.integers(1, 50))),
+                            0, 0, 360, (v,) * (ch or 1), -1)
+            sig = float(rng.choice([2.0, 5.0, 12.0, 30.0]))
+            k = (0, 0) if t % 4 else (int(sig * 5) | 1, int(sig * 3) | 1)
+            sy = 0 if t % 7 else sig * 0.6
+            want = cv2.GaussianBlur(f, k, sig, sigmaY=sy)
+            got = G.gaussian_blur(f, k, sig, sigmaY=sy)
+            crop = G._state.get("blur_crop", 0)
+            assert got.shape == want.shape and got.dtype == want.dtype
+            assert float(np.abs(got.astype(np.float64) - want).max()) <= (1 if dt == np.uint8 else 1e-6)
+        assert crop > 20
+    finally:
+        G.MIN_PIX = old
+
+
+def test_morph_crop_same_as_opencv():
+    import cv2
+    from contour.retouch import gpuops as G
+    rng = np.random.default_rng(8)
+    n0 = G._state.get("morph_crop", 0)
+    for t in range(200):
+        H, W = int(rng.integers(40, 420)), int(rng.integers(40, 420))
+        dt = np.uint8 if t % 2 else np.float32
+        f = np.zeros((H, W), dt)
+        for _ in range(int(rng.integers(0, 3))):
+            v = int(rng.integers(1, 256)) if dt == np.uint8 else float(rng.random())
+            cv2.ellipse(f, (int(rng.integers(-30, W + 30)), int(rng.integers(-30, H + 30))), (int(rng.integers(1, 40)), int(rng.integers(1, 40))), 0, 0, 360, v, -1)
+        if t % 5 == 0:
+            f = cv2.GaussianBlur(f, (0, 0), 4)
+        if t % 9 == 0 and dt == np.float32:
+            f[H // 2, W // 2] = -0.5                       # below 0: OpenCV
+        k = cv2.getStructuringElement([cv2.MORPH_ELLIPSE, cv2.MORPH_RECT, cv2.MORPH_CROSS][t % 3], (int(rng.integers(15, 90)), int(rng.integers(15, 90))))
+        it = 1 + (t % 4 == 0)
+        anc = None if t % 6 else (min(3, k.shape[1] - 1), min(5, k.shape[0] - 1))
+        for op, fcv in (("max", cv2.dilate), ("min", cv2.erode)):
+            kw = {} if anc is None else {"anchor": anc}
+            want = fcv(f, k, iterations=it, **kw)
+            got = (G.dilate if op == "max" else G.erode)(f, k, iterations=it, **kw)
+            assert np.array_equal(got, want), (t, op)
+    assert G._state.get("morph_crop", 0) - n0 > 50

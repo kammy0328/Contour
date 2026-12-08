@@ -76,6 +76,49 @@ def _ksize(sigma: float) -> int:
     return int(round(float(sigma) * 8.0 + 1.0)) | 1
 
 
+BLUR_CROP = float(os.environ.get("IWALY_BLUR_CROP", "0.7"))   # (12/08) the CPU blur only over the box round what is not 0 when that box is at most this share of the picture (0: off)
+BLUR_CROP_MIN = 31                                             # kernels this wide or wider (below, the box costs about what it saves)
+
+
+def _blur_crop(src, ksize, sigmaX, sigmaY, borderType):
+    """(12/08, IZNA IWALY 1207 MAI_#1: a face 1,324 px wide feathers a lip, a nose wing, a fold band by kernels of 300 px and more over the whole
+    1080x1920 frame: two thirds of the mask making's time) cv2.GaussianBlur of a picture that is 0 outside a box: only the box grown by the
+    kernel's reach and one more pixel is blurred, the rest is 0. The same numbers: outside the grown box no kernel reaches anything that is
+    not 0, and inside it the border OpenCV mirrors in at a cut edge is 0 as the picture is there. Raises LookupError where it does not pay."""
+    if (not isinstance(src, np.ndarray) or src.ndim not in (2, 3) or src.dtype not in (np.float32, np.uint8)
+            or (borderType is not None and borderType not in (_cv2.BORDER_DEFAULT, _cv2.BORDER_REFLECT_101))):
+        raise LookupError
+    h, w = src.shape[:2]
+    if h * w < MIN_PIX:
+        raise LookupError
+    if src[0, 0].any() or src[0, -1].any() or src[-1, 0].any() or src[-1, -1].any():
+        raise LookupError                                    # touches the corners: the box is the picture
+    sx = float(sigmaX)
+    sy = float(sigmaY) if sigmaY else sx
+    kx, ky = (int(ksize[0]), int(ksize[1])) if ksize else (0, 0)
+    per = 8.0 if src.dtype == np.float32 else 6.0            # OpenCV's own ksize for (0, 0): round(sigma * (4 or 3) * 2 + 1) | 1
+    if kx <= 0:
+        kx = int(round(sx * per + 1.0)) | 1
+    if ky <= 0:
+        ky = int(round(sy * per + 1.0)) | 1
+    if max(kx, ky) < BLUR_CROP_MIN:
+        raise LookupError
+    nz = src != 0
+    if nz.ndim == 3:
+        nz = nz.any(axis=2)
+    x, y, bw, bh = _cv2.boundingRect(np.ascontiguousarray(nz).view(np.uint8))
+    if bw == 0 or bh == 0:
+        return np.zeros_like(src)
+    rx, ry = kx // 2 + 1, ky // 2 + 1
+    x0, y0, x1, y1 = max(0, x - rx), max(0, y - ry), min(w, x + bw + rx), min(h, y + bh + ry)
+    if (x1 - x0) * (y1 - y0) > BLUR_CROP * h * w:
+        raise LookupError
+    out = np.zeros_like(src)
+    kw_ = {} if borderType is None else {"borderType": borderType}
+    out[y0:y1, x0:x1] = _cv2.GaussianBlur(np.ascontiguousarray(src[y0:y1, x0:x1]), ksize, sigmaX, sigmaY=sigmaY, **kw_)
+    return out
+
+
 def gaussian_blur(src, ksize, sigmaX, dst=None, sigmaY=0, borderType=None):
     """cv2.GaussianBlur on the GPU when it pays; OpenCV otherwise (same arguments, same result)."""
     _state["calls"] += 1
@@ -118,6 +161,15 @@ def gaussian_blur(src, ksize, sigmaX, dst=None, sigmaY=0, borderType=None):
         pass
     except Exception:
         _state["fail"] += 1
+    if dst is None and BLUR_CROP > 0:
+        try:
+            r_ = _blur_crop(src, ksize, sigmaX, sigmaY, borderType)
+            _state["blur_crop"] = _state.get("blur_crop", 0) + 1
+            return r_
+        except LookupError:
+            pass
+        except Exception:
+            _state["fail"] += 1
     if dst is not None:
         return _cv2.GaussianBlur(src, ksize, sigmaX, dst, sigmaY, borderType if borderType is not None else _cv2.BORDER_DEFAULT)
     if borderType is not None:
@@ -388,8 +440,63 @@ def _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op):
     return out
 
 
+MORPH_CROP = float(os.environ.get("IWALY_MORPH_CROP", "0.7"))   # (12/08) dilate / erode only over the box round what is not 0 when that box is at most this share of the picture (0: off)
+MORPH_CROP_MIN = 15                                              # elements this tall or wide or more
+
+
+def _morph_crop(op, src, kernel, anchor, iterations, borderType):
+    """(12/08) dilate / erode of a picture that is 0 outside a box and nowhere below 0 (uint8, or float32 checked): only the box grown by the
+    element's reach is worked on. Outside the box a dilation is 0 (all it sees is 0) and so is an erosion (the pixel itself is 0 and in the
+    element); inside it the element never reaches past the grown box, so the default border at its cut edges is never looked at for the box,
+    and for a dilation not for the grown box either (OpenCV's dilation border never wins and the picture is 0 there). The same numbers.
+    Raises LookupError where it does not apply or pay."""
+    if (MORPH_CROP <= 0 or not isinstance(src, np.ndarray) or src.ndim != 2 or src.dtype not in (np.uint8, np.float32)
+            or (borderType is not None and borderType != _cv2.BORDER_CONSTANT)):
+        raise LookupError
+    k = np.ones((3, 3), np.uint8) if kernel is None else np.asarray(kernel)
+    if k.ndim != 2 or k.size == 0 or max(k.shape) < MORPH_CROP_MIN:
+        raise LookupError
+    kh, kw = k.shape
+    ax, ay = (kw // 2, kh // 2) if anchor is None or tuple(anchor) == (-1, -1) else (int(anchor[0]), int(anchor[1]))
+    if not (0 <= ax < kw and 0 <= ay < kh) or not k[ay, ax]:
+        raise LookupError
+    h, w = src.shape
+    if src[0, 0] or src[0, -1] or src[-1, 0] or src[-1, -1]:
+        raise LookupError
+    if src.dtype == np.float32 and not (src.min() >= 0):
+        raise LookupError                                  # below 0 (or NaN): 0 is not the least value
+    x, y, bw, bh = _cv2.boundingRect(np.ascontiguousarray(src != 0).view(np.uint8))
+    if bw == 0 or bh == 0:
+        return np.zeros_like(src)
+    it = max(1, int(iterations or 1))
+    mx_, my_ = kw * it + 1, kh * it + 1
+    x0, y0, x1, y1 = max(0, x - mx_), max(0, y - my_), min(w, x + bw + mx_), min(h, y + bh + my_)
+    if (x1 - x0) * (y1 - y0) > MORPH_CROP * h * w:
+        raise LookupError
+    r_ = _morph_paths(op, np.ascontiguousarray(src[y0:y1, x0:x1]), kernel, None, anchor, iterations, borderType, None)
+    out = np.zeros_like(src)
+    if op == "max":
+        out[y0:y1, x0:x1] = r_
+    else:
+        out[y:y + bh, x:x + bw] = r_[y - y0:y - y0 + bh, x - x0:x - x0 + bw]
+    return out
+
+
 def _morph(op, src, kernel, dst=None, anchor=None, iterations=1, borderType=None, borderValue=None):
     _state["calls"] += 1
+    if dst is None and borderValue is None:
+        try:
+            r_ = _morph_crop(op, src, kernel, anchor, iterations, borderType)
+            _state["morph_crop"] = _state.get("morph_crop", 0) + 1
+            return r_
+        except LookupError:
+            pass
+        except Exception:
+            _state["fail"] += 1
+    return _morph_paths(op, src, kernel, dst, anchor, iterations, borderType, borderValue)
+
+
+def _morph_paths(op, src, kernel, dst=None, anchor=None, iterations=1, borderType=None, borderValue=None):
     if dst is None and borderValue is None:
         try:
             return _morph_gpu(src, kernel, anchor, iterations, borderType, op)
