@@ -106,6 +106,18 @@ def test_binary_morphology_same_as_opencv():
     import pytest
     from contour.retouch import gpuops as G
     rng = np.random.default_rng(11)
+    old = G.CPU_BIN_AREA
+    G.CPU_BIN_AREA = 0
+    try:
+        _binary_cases(G, cv2, rng)
+    finally:
+        G.CPU_BIN_AREA = old
+    with pytest.raises(LookupError):            # small elements stay with OpenCV
+        G._morph_binary_cpu(np.zeros((50, 50), np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (101, 101)), None, 1, None, "max")
+
+
+def _binary_cases(G, cv2, rng):
+    import pytest
     for t in range(24):
         H, W = int(rng.integers(40, 220)), int(rng.integers(40, 220))
         src = np.zeros((H, W), np.uint8)

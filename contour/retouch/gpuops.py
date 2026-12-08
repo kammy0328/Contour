@@ -309,6 +309,8 @@ def _rows_pass(x, runs):
 
 
 CPU_BIN_MIN = int(os.environ.get("IWALY_CPU_BIN_MIN", "31"))   # (12/08) two-valued uint8 pictures and elements this tall or wider: _morph_binary_cpu (0: off)
+CPU_BIN_AREA = int(os.environ.get("IWALY_CPU_BIN_AREA", str(241 * 241)))   # (12/08) and this many cells or more: on the 18-core PC OpenCV wins
+# below about r 115 (1080x1920, r 80: 0.04 s against 0.08 s), the binary way wins above (r 200: 0.06 against 0.32 s, r 780: 0.07 against 14.7 s)
 
 
 def _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op):
@@ -323,7 +325,7 @@ def _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op):
             or (borderType is not None and borderType != _cv2.BORDER_CONSTANT)):
         raise LookupError
     k = np.ones((3, 3), np.uint8) if kernel is None else np.asarray(kernel)
-    if k.ndim != 2 or k.size == 0 or max(k.shape) < CPU_BIN_MIN:
+    if k.ndim != 2 or k.size == 0 or max(k.shape) < CPU_BIN_MIN or k.shape[0] * k.shape[1] < CPU_BIN_AREA:
         raise LookupError
     kh, kw = k.shape
     ax, ay = (kw // 2, kh // 2) if anchor is None or tuple(anchor) == (-1, -1) else (int(anchor[0]), int(anchor[1]))
