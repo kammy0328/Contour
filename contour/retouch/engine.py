@@ -2385,6 +2385,7 @@ def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray, shrink=None) -> np.nda
 
 
 EYE_WHITE_V2_CORNER_ONLY = 0.0   # (12/08) > 0: the white mask keeps only its parts within this x the eye's width of an eye corner (a catchlight in the iris is no white); 0 = off (a cut's switch)
+EYE_WHITE_V2_YSMOOTH = 0.0      # (12/09) 0..1: the white's luma (and red) detail evened to its local level, the dotted veins in a shadowed white; 0 = off (a cut's switch)
 EYE_WHITE_V2_RIM_ALL = False     # (12/09, JE_#2 / JE_#3 "눈 아래 회색"): the band along the lower lid is left alone by every part of the white's work (the veins' luma
                                  # fill lifted the white's dark lower edge, the colour work took its pink), into the corners too; False = only DERED keeps it, freed at the corners
 EYE_WHITE_V2_IRIS_OUT = 0.0     # (12/08) > 0: the iris (with its catchlights, closed at this x the face width) taken out of the white mask; 0 = off (a cut's switch)
@@ -2525,6 +2526,26 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 Cb = Cb + 0.5 * f_ * np.clip(cbr_ - Cb, 0, None)
         except Exception:
             pass
+    if EYE_WHITE_V2_YSMOOTH > 1e-6:
+        # (12/09, JE_#2 "눈 핏줄 삭제해", the white under the bangs' shadow: dotted veins that are more luma than red) the white's luma detail evened to its
+        # own local level (a blur over the white only, so the iris and the lids do not bleed in), by this share; the band along the lower lid stays out
+        # when RIM_ALL took it out of mY above
+        try:
+            wm_ = np.clip(mY, 0, 1).astype(np.float32)
+            if float(wm_.max()) > 0.05:
+                sg_ = max(0.8, 0.005 * wf)
+                den_ = cv2.GaussianBlur(wm_, (0, 0), sg_) + 1e-4
+                Yl_ = cv2.GaussianBlur((Y * wm_).astype(np.float32), (0, 0), sg_) / den_
+                core_ = np.clip((wm_ - 0.3) / 0.5, 0, 1)
+                Y = Y + k * float(np.clip(EYE_WHITE_V2_YSMOOTH, 0, 1)) * core_ * np.clip(Yl_ - Y, -0.04, EYE_WHITE_V2_CAP[0])
+                rs_ = lambda a: a if a.shape == Cr.shape else cv2.resize(a, (Cr.shape[1], Cr.shape[0]), interpolation=cv2.INTER_AREA)
+                sgc_ = max(0.6, sg_ * Cr.shape[1] / float(Y.shape[1]))
+                wc_ = rs_(wm_)
+                Crl_ = cv2.GaussianBlur((Cr * wc_).astype(np.float32), (0, 0), sgc_) / (cv2.GaussianBlur(wc_, (0, 0), sgc_) + 1e-4)
+                Cr = Cr + k * float(np.clip(EYE_WHITE_V2_YSMOOTH, 0, 1)) * rs_(core_) * np.clip(Crl_ - Cr, -EYE_WHITE_V2_CAP[1], 0)
+        except Exception:
+            import traceback
+            traceback.print_exc()
     if EYE_WHITE_V2_LIFT > 1e-6:
         Y = Y + k * mY * EYE_WHITE_V2_LIFT * (1 - Y)
     return Y, Cb, Cr

@@ -217,3 +217,20 @@ def test_eye_white_rim_all_keeps_the_lower_edge_everywhere(monkeypatch):
     edge = (slice(44, 46), slice(22, 30))
     assert np.allclose(b[0][edge], Y[edge], atol=2e-3) and np.allclose(b[2][edge], Cr[edge], atol=2e-3)
     assert not (np.allclose(a[0][edge], Y[edge], atol=2e-3) and np.allclose(a[2][edge], Cr[edge], atol=2e-3))
+
+
+def test_eye_white_ysmooth_evens_dots_keeps_outside(monkeypatch):
+    assert RE.EYE_WHITE_V2_YSMOOTH == 0.0
+    rng = np.random.default_rng(5)
+    h, w = 60, 80
+    Y = np.full((h, w), 0.8, np.float32)
+    Y[20:40, 20:60] += 0.03 * rng.standard_normal((20, 40)).astype(np.float32)     # dotted white
+    Cb = np.full((h, w), -0.01, np.float32)
+    Cr = np.full((h, w), 0.01, np.float32)
+    m = np.zeros((h, w), np.float32); m[15:45, 15:65] = 1.0
+    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_YSMOOTH", 0.9)
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    core = (slice(22, 38), slice(22, 58))
+    assert float(b[0][core].std()) < 0.6 * float(a[0][core].std())
+    assert np.allclose(b[0][0:10], a[0][0:10])
