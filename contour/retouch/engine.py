@@ -997,6 +997,50 @@ def face_owned(st, t: int, p: int, lm: np.ndarray, alpha: np.ndarray, shape, sx:
 COVER_SEGS = ("upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r", "thigh_l", "thigh_r", "calf_l", "calf_r")
 
 
+# (12/08, IZNA IWALY 1207 SEBI_#2 f28 / JM_#4 f22, the user: "코옆 음영 보정 삭제", "팔자주름은 보정하되 그림자는 안 뭉개지게": the nasolabial stage lifted
+# the shade right beside the nose wings by up to 8.7 levels, a light crescent; holding the wings out of its band only shrank it) beside each nose wing
+# (landmark 31 / 35 moved out from the nose's tip 33 by [0] of the face width), in a disk of [1] of the face width (soft over a third of it), the change
+# the stages made to the luma between the fine texture's scale (max 1 px, [2] of the face width) and the face's broad light ([3] of the face width) is taken
+# back: the shade's shape stays as it came in, the skin's texture work and the broad tone stay. A cut's switch; None = off (default, as before).
+NOSE_SHADE_KEEP = None        # e.g. (0.035, 0.075, 0.003, 0.06)
+
+
+def _nose_shade_zone(job, shape, y_per_src):
+    """0..1 at shape: the soft disks beside the nose wings (NOSE_SHADE_KEEP), or None."""
+    L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+    if not np.isfinite(L[[31, 33, 35, 0, 16]]).all():
+        return None
+    wf = float(np.hypot(*(L[16] - L[0])))
+    if wf < 20:
+        return None
+    out_, rad_ = float(NOSE_SHADE_KEEP[0]) * wf, float(NOSE_SHADE_KEEP[1]) * wf
+    h, w = shape
+    m = np.zeros(shape, np.uint8)
+    for i in (31, 35):
+        v = L[i] - L[33]
+        n = float(np.hypot(*v))
+        c = L[i] + (v / n * out_ if n > 1e-3 else 0.0)
+        cv2.circle(m, (int(round(c[0])), int(round(c[1]))), max(1, int(round(rad_))), 255, -1)
+    r = _roi(m.astype(np.float32), int(rad_) + 8)
+    if r is None:
+        return None
+    return cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), max(1.0, rad_ / 3.0))
+
+
+def _shade_band(d, w, wf):
+    """d's part between the texture's scale and the broad light's (NOSE_SHADE_KEEP [2], [3]), on w's region (the rest 0)."""
+    r = _roi(w, int(3 * float(NOSE_SHADE_KEEP[3]) * wf) + 8)
+    out = np.zeros_like(d, dtype=np.float32)
+    if r is None:
+        return out
+    y0, y1, x0, x1 = r
+    dc = d[y0:y1, x0:x1].astype(np.float32)
+    lo = cv2.GaussianBlur(dc, (0, 0), max(1.0, float(NOSE_SHADE_KEEP[2]) * wf))
+    hi = cv2.GaussianBlur(dc, (0, 0), max(2.0, float(NOSE_SHADE_KEEP[3]) * wf))
+    out[y0:y1, x0:x1] = lo - hi
+    return out
+
+
 LIMB_FALSE = 0.65     # share of the parser's face skin a limb may hide before it is taken for a wrong limb
 # (12/08, IZNA IWALY 1207 KOKO_#2 f18..f26: the raised arm stands behind the head in profile; its capsule lay over the face's front (nose, lips,
 # front cheek), a third of the face's sure skin, under LIMB_FALSE, and the skin mask lost the front of the face: the retouch came off there)
@@ -14225,6 +14269,22 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         except Exception:
             import traceback
             traceback.print_exc()
+    # (NOSE_SHADE_KEEP) the shade beside the nose wings keeps its shape: what the stages changed there at the shade's scale is taken back
+    if NOSE_SHADE_KEEP is not None:
+        for j_ in rf.jobs:
+            if j_.face is None or j_.wf_src <= 0:
+                continue
+            try:
+                w_ = _nose_shade_zone(j_, (hY, wY), y_per_src)
+                if w_ is None:
+                    continue
+                wf_ = j_.wf_src * y_per_src
+                Y = Y - w_ * _shade_band(Y - Y_in, w_, wf_)
+                if src is not None and "dY" in src and src["dY"].shape == w_.shape:
+                    src["dY"] = src["dY"] - w_ * _shade_band(src["dY"], w_, wf_)
+            except Exception:
+                import traceback
+                traceback.print_exc()
     # (12/08, IZNA IWALY 1207 JE_#2 / SR_#3 / MAI_#4: a mole or a mark the spot finder took, a dot the smoothing blurred) the operator's keep marks
     # (face marks of kind "keep"): the picture as it came in, in their soft disks, after every stage
     for j_ in rf.jobs:
