@@ -308,11 +308,97 @@ def _rows_pass(x, runs):
     return np.vstack(parts)
 
 
+CPU_BIN_MIN = int(os.environ.get("IWALY_CPU_BIN_MIN", "31"))   # (12/08) two-valued uint8 pictures and elements this tall or wider: _morph_binary_cpu (0: off)
+
+
+def _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op):
+    """(12/08, IZNA IWALY 1207 MAI_#1: skin_mask dilates its region by ellipses 1,391 and 1,545 px wide, neck_mask by 657 px: 2.3 s each with
+    the row way) dilate / erode of a uint8 picture holding two values (0 and one other) by an element whose rows are each one run of ones
+    centred on the anchor, the runs no wider further from the anchor row (an ellipse, a disk, a rectangle, a cross): a pixel is set where a
+    set pixel lies within the run of some row of the element. Per row the horizontal distance to the nearest set pixel, then per column
+    how far each source row reaches up and down for that distance, carried along the column with a running max / min: a few passes over
+    the picture whatever the element's size. The same numbers as OpenCV (its default border: nothing outside for a dilation, all set for
+    an erosion). Raises LookupError where this does not apply."""
+    if (CPU_BIN_MIN <= 0 or not isinstance(src, np.ndarray) or src.ndim != 2 or src.dtype != np.uint8
+            or (borderType is not None and borderType != _cv2.BORDER_CONSTANT)):
+        raise LookupError
+    k = np.ones((3, 3), np.uint8) if kernel is None else np.asarray(kernel)
+    if k.ndim != 2 or k.size == 0 or max(k.shape) < CPU_BIN_MIN:
+        raise LookupError
+    kh, kw = k.shape
+    ax, ay = (kw // 2, kh // 2) if anchor is None or tuple(anchor) == (-1, -1) else (int(anchor[0]), int(anchor[1]))
+    if not (0 <= ax < kw and 0 <= ay < kh):
+        raise LookupError
+    half = np.full(kh, -1, np.int64)                     # the half width of each row's run (-1: the row is empty)
+    for i in range(kh):
+        nz = np.flatnonzero(k[i])
+        if nz.size == 0:
+            continue
+        lo, hi = int(nz[0]) - ax, int(nz[-1]) - ax
+        if nz[-1] - nz[0] + 1 != nz.size or lo != -hi:
+            raise LookupError
+        half[i] = hi
+    if half[ay] < 0 or np.any(np.diff(half[:ay + 1]) < 0) or np.any(np.diff(half[ay:]) > 0):
+        raise LookupError                                  # not widest at the anchor row and narrowing away from it
+    mx = int(src.max())
+    if mx == 0:
+        b0 = np.zeros(src.shape, bool)
+    else:
+        b0 = src == mx
+        if not np.all(b0 | (src == 0)):
+            raise LookupError                              # more than two values
+    h, w = src.shape
+    hmax = int(half[ay])
+    # for a distance d (0..hmax), the rows dy of the element whose half width is at least d: dy_lo(d) .. dy_hi(d) (dy = row - anchor row)
+    dy = np.arange(kh) - ay
+    dlo = np.zeros(hmax + 2, np.int64)
+    dhi = np.zeros(hmax + 2, np.int64)
+    for d in range(hmax + 1):
+        rows = dy[half >= d]
+        dlo[d], dhi[d] = int(rows.min()), int(rows.max())
+    BIG = np.int64(1 << 40)
+
+    def dil(b):
+        if not b.any():
+            return np.zeros_like(b)
+        xs = np.arange(w, dtype=np.int64)
+        left = np.where(b, xs, -BIG)
+        np.maximum.accumulate(left, axis=1, out=left)
+        right = np.where(b, xs, BIG)
+        right = np.minimum.accumulate(right[:, ::-1], axis=1)[:, ::-1]
+        dist = np.minimum(xs - left, right - xs)           # the nearest set pixel in the same row (huge where none)
+        ok = dist <= hmax
+        dc = np.where(ok, dist, hmax + 1)
+        ys = np.arange(h, dtype=np.int64)[:, None]
+        # source row y' with distance d sets the outputs y = y' - dy for dy in dlo(d)..dhi(d): from y' - dhi(d) down to y' - dlo(d)
+        down = np.where(ok, ys - dlo[dc], -BIG)            # the lowest output row it reaches (below it)
+        up = np.where(ok, ys - dhi[dc], BIG)               # the highest (above it)
+        np.maximum.accumulate(down, axis=0, out=down)
+        up = np.minimum.accumulate(up[::-1], axis=0)[::-1]
+        return (down >= ys) | (up <= ys)
+
+    b = b0
+    for _ in range(max(1, int(iterations or 1))):
+        b = dil(b) if op == "max" else ~dil(~b)
+    v = mx if mx else 255
+    out = np.zeros(src.shape, np.uint8)
+    out[b] = v if mx else 0
+    return out
+
+
 def _morph(op, src, kernel, dst=None, anchor=None, iterations=1, borderType=None, borderValue=None):
     _state["calls"] += 1
     if dst is None and borderValue is None:
         try:
             return _morph_gpu(src, kernel, anchor, iterations, borderType, op)
+        except LookupError:
+            pass
+        except Exception:
+            _state["fail"] += 1
+        try:
+            r_ = _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op)
+            _state["cpu_bin"] = _state.get("cpu_bin", 0) + 1
+            return r_
         except LookupError:
             pass
         except Exception:

@@ -99,3 +99,26 @@ def test_row_morphology_same_as_opencv():
             G._morph_rows_cpu(n, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (121, 121)), None, 1, None, "max")
     finally:
         G.CPU_ROWS_AREA = old
+
+
+def test_binary_morphology_same_as_opencv():
+    import cv2
+    import pytest
+    from contour.retouch import gpuops as G
+    rng = np.random.default_rng(11)
+    for t in range(24):
+        H, W = int(rng.integers(40, 220)), int(rng.integers(40, 220))
+        src = np.zeros((H, W), np.uint8)
+        for _ in range(int(rng.integers(0, 5))):
+            cv2.ellipse(src, (int(rng.integers(0, W)), int(rng.integers(0, H))), (int(rng.integers(1, 30)), int(rng.integers(1, 30))),
+                        float(rng.integers(0, 180)), 0, 360, 255, -1)
+        if t % 4 == 0:
+            src = ((rng.random((H, W)) > 0.97) * 255).astype(np.uint8)
+        if t % 6 == 0:
+            src[src > 0] = 1
+        k = cv2.getStructuringElement([cv2.MORPH_ELLIPSE, cv2.MORPH_RECT, cv2.MORPH_CROSS][t % 3],
+                                      (int(rng.integers(31, 260)) | 1, int(rng.integers(31, 260)) | 1))
+        for op, f in (("max", cv2.dilate), ("min", cv2.erode)):
+            assert np.array_equal(G._morph_binary_cpu(src, k, None, 1 + t % 2, None, op), f(src, k, iterations=1 + t % 2))
+    with pytest.raises(LookupError):
+        G._morph_binary_cpu(np.array([[0, 1, 2]] * 40, np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41)), None, 1, None, "max")
