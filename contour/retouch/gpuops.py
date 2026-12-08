@@ -99,11 +99,14 @@ def _gauss_ks(src, ksize, sigmaX, sigmaY):
     return kx, ky, sx, sy
 
 
+FFT_WORKERS = int(os.environ.get("IWALY_FFT_WORKERS", "2"))   # threads of one FFT (the masks are made side by side already)
+
+
 def _fft_axis(a, g, axis):
     """a convolved with the odd, symmetric g along axis, a already mirrored out by len(g) // 2 on both ends of it: the middle (float64)."""
     try:
         import scipy.fft as _sf
-        rfft, irfft, nfl = (lambda x, n, ax: _sf.rfft(x, n, axis=ax, workers=-1)), (lambda x, n, ax: _sf.irfft(x, n, axis=ax, workers=-1)), _sf.next_fast_len
+        rfft, irfft, nfl = (lambda x, n, ax: _sf.rfft(x, n, axis=ax, workers=FFT_WORKERS)), (lambda x, n, ax: _sf.irfft(x, n, axis=ax, workers=FFT_WORKERS)), _sf.next_fast_len
     except Exception:                                        # noqa: BLE001
         rfft, irfft, nfl = (lambda x, n, ax: np.fft.rfft(x, n, axis=ax)), (lambda x, n, ax: np.fft.irfft(x, n, axis=ax)), (lambda n, real=True: n)
     k = g.size
@@ -473,12 +476,14 @@ def _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op):
     for d in range(hmax + 1):
         rows = dy[half >= d]
         dlo[d], dhi[d] = int(rows.min()), int(rows.max())
-    BIG = np.int64(1 << 40)
+    BIG = np.int32(1 << 29)
+    dlo = dlo.astype(np.int32)
+    dhi = dhi.astype(np.int32)
 
     def dil(b):
         if not b.any():
             return np.zeros_like(b)
-        xs = np.arange(w, dtype=np.int64)
+        xs = np.arange(w, dtype=np.int32)
         left = np.where(b, xs, -BIG)
         np.maximum.accumulate(left, axis=1, out=left)
         right = np.where(b, xs, BIG)
@@ -486,7 +491,7 @@ def _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op):
         dist = np.minimum(xs - left, right - xs)           # the nearest set pixel in the same row (huge where none)
         ok = dist <= hmax
         dc = np.where(ok, dist, hmax + 1)
-        ys = np.arange(h, dtype=np.int64)[:, None]
+        ys = np.arange(h, dtype=np.int32)[:, None]
         # source row y' with distance d sets the outputs y = y' - dy for dy in dlo(d)..dhi(d): from y' - dhi(d) down to y' - dlo(d)
         down = np.where(ok, ys - dlo[dc], -BIG)            # the lowest output row it reaches (below it)
         up = np.where(ok, ys - dhi[dc], BIG)               # the highest (above it)
@@ -593,34 +598,29 @@ def _morph_grey_ring(src, kernel, anchor, iterations, borderType, op):
         rows = np.flatnonzero(half >= 0)
         if n * rows.size > GREY_RING_MAX:
             raise LookupError
-        # running maxima of the rows: T[j][y, x] = max g[y, x .. x + 2^j - 1]
-        T = [g]
-        j = 1
-        while (1 << j) <= min(w, 2 * int(half.max()) + 1):
-            p_ = T[-1]
+        # running maxima of the rows: T[j, y, x] = max g[y, x .. x + 2^j - 1] (0 past the row's end: never asked for)
+        J = 1
+        while (1 << J) <= min(w, 2 * int(half.max()) + 1):
+            J += 1
+        T = np.zeros((J, h, w), np.uint8)
+        T[0] = g
+        for j in range(1, J):
             s_ = 1 << (j - 1)
-            T.append(np.maximum(p_[:, :w - (1 << j) + 1], p_[:, s_:s_ + w - (1 << j) + 1]))
-            j += 1
+            np.maximum(T[j - 1, :, :w - s_], T[j - 1, :, s_:], out=T[j, :, :w - s_])
         best = np.zeros(n, np.uint8)
-        for i in rows:
-            yy = ry + (i - ay)
+        step = max(1, int(4_000_000 // max(n, 1)))
+        for c0 in range(0, rows.size, step):                     # element rows a chunk at a time, all ring pixels at once
+            ii = rows[c0:c0 + step]
+            yy = ry[None, :] + (ii - ay)[:, None]
             ok = (yy >= 0) & (yy < h)
-            if not ok.any():
-                continue
-            hd = int(half[i])
-            x0 = np.maximum(rx - hd, 0)
-            x1 = np.minimum(rx + hd, w - 1)
-            L = x1 - x0 + 1
-            jj = np.floor(np.log2(np.maximum(L, 1))).astype(np.int64)
+            hd = half[ii][:, None]
+            x0 = np.maximum(rx[None, :] - hd, 0)
+            x1 = np.minimum(rx[None, :] + hd, w - 1)
+            jj = np.floor(np.log2(np.maximum(x1 - x0 + 1, 1))).astype(np.int64)
             yq = np.where(ok, yy, 0)
-            v = np.zeros(n, np.uint8)
-            for j_ in np.unique(jj[ok]):
-                sel = ok & (jj == j_)
-                t_ = T[int(j_)]
-                a_ = t_[yq[sel], x0[sel]]
-                b_ = t_[yq[sel], x1[sel] - (1 << int(j_)) + 1]
-                v[sel] = np.maximum(a_, b_)
-            np.maximum(best, v, out=best)
+            v = np.maximum(T[jj, yq, x0], T[jj, yq, x1 - (1 << jj) + 1])
+            v[~ok] = 0
+            np.maximum(best, v.max(axis=0), out=best)
         out[ry, rx] = best
         return out
 
