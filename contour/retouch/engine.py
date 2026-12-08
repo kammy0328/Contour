@@ -8054,7 +8054,7 @@ def _naso_pres_job(job, Y: np.ndarray, wf: float, scale: float) -> float:
     return float(pj)
 
 
-FOLD_VALLEY = (0.12, 1.0, 0.002)   # (12/08, IZNA IWALY 1207 JM_#4 / MAI_#1 / MAI_#2 / MAI_#3_1 / SEBI_#2, user: "볼에 마스크 모양이 선명하고 밝게") (size, share, slack):
+FOLD_VALLEY = None                 # (12/08: back to a cut's switch, the regression set changed with it on by default (R36: 12 cases, up to 7 levels); IWALY 1207 sets (0.12, 1.0, 0.002)) (12/08, IZNA IWALY 1207 JM_#4 / MAI_#1 / MAI_#2 / MAI_#3_1 / SEBI_#2, user: "볼에 마스크 모양이 선명하고 밝게") (size, share, slack):
                            # the nasolabial / mouth-line stages lift the luma no more than the valley that is there: share x (the closing of the
                            # picture by an ellipse size x the face width - the picture) + slack (luma). On a big face the band reached the cheek's
                            # own shading towards the face's edge (a slope with no far side, 148 -> 38 code values over 80 px) and flattened its
