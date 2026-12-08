@@ -2353,7 +2353,9 @@ EYE_WHITE_V2_GUARD = 2.0       # (11/24) how far from the iris nothing is filled
                                # and its veins stayed); 0 = no guard
 EYE_WHITE_V2_FLAT = 0.0        # (11/24) 0..1: the white's colour evened to its own local level after the vein filling (faint red lines left); 0 = as before
 EYE_WHITE_V2_CAP = (0.10, 0.05)  # most a vein's luma is lifted / its red (Cr) taken down
-EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: the white's red taken to its own cleanest quarter after the filling (soft wide red lines); 0 = as before (a cut's switch)
+EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: a second, wider opening of the white's red (soft wide red lines; red along the white's edge kept); 0 = as before (a cut's switch)
+EYE_WHITE_V2_DERED_R = 3.0     # its disk, in vein sizes
+EYE_WHITE_V2_DERED_CAP = 0.06  # most it takes off one pixel's Cr / adds to its Cb
 
 
 def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float):
@@ -2361,7 +2363,6 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
     shading, its highlight and everything round it stay as they are (no lift, no bleach, no edge)."""
     if float(mY.max()) < 0.05:
         return Y, Cb, Cr
-    Y_in_ = Y                                                            # (the DERED gate reads the luma before the vein fill lifted the lid's shadow band)
     r = max(1, int(round(EYE_WHITE_V2_VEIN * wf)))
     se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     Yc = cv2.morphologyEx(Y.astype(np.float32), cv2.MORPH_CLOSE, se)
@@ -2411,29 +2412,29 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
         except Exception:
             pass
     if EYE_WHITE_V2_DERED > 1e-6:
-        # (12/08, IZNA IWALY 1207 JE_#2 / JE_#3, the user circling the white beside the iris: "실핏줄 더 지워져야": the faint red lines there are wider and softer
-        # than a vein's opening and the local level (FLAT) follows them) the white's red taken down to the clean part of the same white: its Cr to the white's own
-        # lower quartile, its Cb up to its upper quartile, in the white's mask only; the luma (shading, highlight) is not touched
+        # (12/08, IZNA IWALY 1207 JE_#2 / JE_#3, "실핏줄 더 지워져야": the red lines left are softer and wider than the vein opening above) a second opening of the
+        # white's Cr, EYE_WHITE_V2_DERED_R times the vein's size, with everything outside the white taken as red as can be: a red line inside the white (from a corner
+        # included) is narrower than the disk and comes down to the white beside it, while red that lies along the white's edge (the shadowed lower rim, the
+        # waterline: the user, "회색이 눈 아래까지 침범") joins the outside and is kept, and so is the white's own broad tint (a first try took the whole white to its
+        # cleanest quarter: it greyed the lower rim and left the corners). Cb the same way the other side round, at half. The luma is not touched.
         try:
-            sel_ = mC > 0.5
-            # only the white's core: its mask reaches a little past the white onto the lower lid's waterline, which this would grey (JE_#2 f36, both eyes)
-            # (a fixed erosion took the narrow white wedges away whole: the ramp goes with the white's own thickness) nothing in its outer 10 %, full from 40 % in
-            dist_ = cv2.distanceTransform(sel_.astype(np.uint8), cv2.DIST_L2, 3)
-            d95_ = float(np.percentile(dist_[sel_], 95)) if sel_.any() else 0.0
-            wm_ = np.clip((dist_ - 0.10 * d95_) / max(1.0, 0.30 * d95_), 0, 1).astype(np.float32)
-            wm_ = cv2.GaussianBlur(wm_, (0, 0), 1.0) * np.clip(mC, 0, 1)
-            if sel_.sum() > 30 and d95_ >= 2.0:
-                crr_ = float(np.percentile(Cr[sel_], 25))
-                cbr_ = float(np.percentile(Cb[sel_], 60))      # (Cb to its upper quartile, at full: the pink inner white went grey-blue) Cb only to a little past its median, at half
-                # the mask's soft edge reaches the lid's waterline (darker and much redder than a vein): kept out, else it greys (JE_#2 f36 L lower lid)
-                # and the white's shadowed lower edge (natural, a little pink beside the lid) greyed too: only the white's lit part (from its median luma down 1.5 %, gone by 4.5 %)
-                y50_ = float(np.percentile(Y_in_[sel_], 50))
-                gy_ = np.clip((Y_in_ - (y50_ - 0.045)) / 0.03, 0, 1)   # (JE_#2 f36 L: the lid's shadow band ~0.07 under the white's core still went grey at -0.07 / 0.05)
-                ex_ = Cr - crr_
-                ge_ = np.clip((0.055 - ex_) / 0.025, 0, 1)
-                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * wm_ * gy_ * ge_
-                Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
-                Cb = Cb + 0.5 * f_ * np.clip(cbr_ - Cb, 0, None)
+            ins_ = (mC > 0.5)
+            if ins_.sum() > 30:
+                R_ = max(2, int(round(EYE_WHITE_V2_DERED_R * rc)))
+                seR_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * R_ + 1, 2 * R_ + 1))
+                hi_, lo_ = float(Cr.max()) + 1.0, float(Cb.min()) - 1.0
+                crp_ = np.where(ins_, Cr, hi_).astype(np.float32)
+                cbp_ = np.where(ins_, Cb, lo_).astype(np.float32)
+                cro_ = cv2.morphologyEx(crp_, cv2.MORPH_OPEN, seR_)
+                cbc_ = cv2.morphologyEx(cbp_, cv2.MORPH_CLOSE, seR_)
+                dnR_ = np.where(ins_, np.clip(Cr - cro_, 0, EYE_WHITE_V2_DERED_CAP), 0).astype(np.float32)
+                upR_ = np.where(ins_, np.clip(cbc_ - Cb, 0, EYE_WHITE_V2_DERED_CAP), 0).astype(np.float32)
+                sR_ = max(0.7, 0.3 * R_)
+                dnR_ = cv2.GaussianBlur(dnR_, (0, 0), sR_)
+                upR_ = cv2.GaussianBlur(upR_, (0, 0), sR_)
+                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * np.clip(mC, 0, 1)
+                Cr = Cr - f_ * np.minimum(dnR_, np.clip(Cr - cro_, 0, None))                 # never past the opened picture itself
+                Cb = Cb + 0.5 * f_ * np.minimum(upR_, np.clip(cbc_ - Cb, 0, None))
         except Exception:
             pass
     if EYE_WHITE_V2_LIFT > 1e-6:

@@ -120,14 +120,16 @@ def test_eye_white_dered_keeps_the_shadowed_white(monkeypatch):
     assert np.allclose(b[2][40:48, 20:60], a[2][40:48, 20:60], atol=1e-3)
 
 
-def test_eye_white_dered_gate_reads_the_luma_before_the_fill(monkeypatch):
-    # a thin shadow band by the lid: the vein fill (a closing) lifts it toward the white, the gate must still see it as shadow
+def test_eye_white_dered_takes_a_corner_vein_keeps_the_white_tint(monkeypatch):
+    # a soft red line from the white's corner (touching its edge) comes down; the white's own even tint does not move (no greying of the whole white)
     h, w = 60, 80
-    Y = np.full((h, w), 0.8, np.float32); Y[44:47] = 0.70
+    Y = np.full((h, w), 0.8, np.float32)
     Cb = np.full((h, w), -0.01, np.float32)
-    Cr = np.full((h, w), 0.01, np.float32); Cr[44:47] = 0.03
+    Cr = np.full((h, w), 0.02, np.float32)
+    Cr[28:33, 10:45] = 0.05                                          # from the left edge of the white inwards, 5 px wide
     m = np.zeros((h, w), np.float32); m[10:50, 10:70] = 1.0
     a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
     monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
     b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
-    assert np.allclose(b[2][44:47, 20:60], a[2][44:47, 20:60], atol=1e-3)
+    assert float(b[2][29:32, 20:40].mean()) < float(a[2][29:32, 20:40].mean()) - 0.015
+    assert np.allclose(b[2][40:48, 20:60], a[2][40:48, 20:60], atol=1e-3)     # the white's own tint
