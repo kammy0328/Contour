@@ -2414,14 +2414,17 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
         # than a vein's opening and the local level (FLAT) follows them) the white's red taken down to the clean part of the same white: its Cr to the white's own
         # lower quartile, its Cb up to its upper quartile, in the white's mask only; the luma (shading, highlight) is not touched
         try:
-            wm_ = np.clip(mC, 0, 1).astype(np.float32)
-            sel_ = wm_ > 0.5
-            if sel_.sum() > 30:
+            sel_ = mC > 0.5
+            # only the white's core: its mask reaches a little past the white onto the lower lid's waterline, which this would grey (JE_#2 f36, both eyes)
+            e_ = max(2, int(round(3 * r)))
+            core_ = cv2.erode(sel_.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * e_ + 1, 2 * e_ + 1)))
+            wm_ = cv2.GaussianBlur(core_.astype(np.float32), (0, 0), max(1.0, 0.5 * e_)) * np.clip(mC, 0, 1)
+            if sel_.sum() > 30 and core_.any():
                 crr_ = float(np.percentile(Cr[sel_], 25))
                 cbr_ = float(np.percentile(Cb[sel_], 75))
                 # the mask's soft edge reaches the lid's waterline (darker and much redder than a vein): kept out, else it greys (JE_#2 f36 L lower lid)
                 y25_ = float(np.percentile(Y[sel_], 25))
-                gy_ = np.clip((Y - (y25_ - 0.10)) / 0.05, 0, 1)
+                gy_ = np.clip((Y - (y25_ - 0.06)) / 0.04, 0, 1)
                 ex_ = Cr - crr_
                 ge_ = np.clip((0.055 - ex_) / 0.025, 0, 1)
                 f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * wm_ * gy_ * ge_
