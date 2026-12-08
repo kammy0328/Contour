@@ -218,5 +218,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.38.0: R30 64케이스(face-ramp-1207, NaN 가드 전) 63 동일, beep_c023_track f7 1.1레벨 변화 → NaN이 든 마스크에서 행 방식이 NaN을 퍼뜨림, NaN이면 OpenCV로 → R31 8케이스(c023 포함) 전부 동일 (12/08)"
+ },
+ {
+  "tree": "1ad58aaad98d",
+  "code": "1393dfd763fe",
+  "run": "R32_speed2",
+  "at": "2026-12-08 11:07:46",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.38.1: 큰 얼굴 속도 2차(두 값/회색 고리 모폴로지, 블러·모폴로지 0 아닌 영역만, 넓은 블러 FFT) R32 64케이스 전부 동일 (12/08)"
  }
 ]
