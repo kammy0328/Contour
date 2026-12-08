@@ -2425,9 +2425,9 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 crr_ = float(np.percentile(Cr[sel_], 25))
                 cbr_ = float(np.percentile(Cb[sel_], 60))      # (Cb to its upper quartile, at full: the pink inner white went grey-blue) Cb only to a little past its median, at half
                 # the mask's soft edge reaches the lid's waterline (darker and much redder than a vein): kept out, else it greys (JE_#2 f36 L lower lid)
-                # and the white's shadowed lower edge (natural, a little pink beside the lid) greyed too: only the white's lit part (from its median luma down 2 %, gone by 7 %)
+                # and the white's shadowed lower edge (natural, a little pink beside the lid) greyed too: only the white's lit part (from its median luma down 1.5 %, gone by 4.5 %)
                 y50_ = float(np.percentile(Y[sel_], 50))
-                gy_ = np.clip((Y - (y50_ - 0.07)) / 0.05, 0, 1)
+                gy_ = np.clip((Y - (y50_ - 0.045)) / 0.03, 0, 1)   # (JE_#2 f36 L: the lid's shadow band ~0.07 under the white's core still went grey at -0.07 / 0.05)
                 ex_ = Cr - crr_
                 ge_ = np.clip((0.055 - ex_) / 0.025, 0, 1)
                 f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * wm_ * gy_ * ge_
