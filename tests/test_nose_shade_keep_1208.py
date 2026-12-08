@@ -199,3 +199,21 @@ def test_eye_white_iris_out_and_corner_only(monkeypatch):
         assert float(b[side].mean()) > 0.8 * float(a[side].mean()) > 0.1          # the white beside the iris stays
         assert float(a[50:55, cx - 20:cx - 15].max()) > 0.8                       # without the switches the catchlight was white
         assert float(b[50:55, cx - 20:cx - 15].max()) < 0.1                       # now it is out
+
+
+def test_eye_white_rim_all_keeps_the_lower_edge_everywhere(monkeypatch):
+    assert RE.EYE_WHITE_V2_RIM_ALL is False
+    lm = _lm_one_eye()
+    h, w = 60, 80
+    Y = np.full((h, w), 0.8, np.float32)
+    Cb = np.full((h, w), -0.01, np.float32)
+    Cr = np.full((h, w), 0.01, np.float32)
+    Y[44:46, 22:30] = 0.70; Cr[44:46, 22:30] = 0.05     # the white's dark pink lower edge, near the outer corner (36)
+    m = np.zeros((h, w), np.float32); m[14:47, 12:68] = 1.0
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
+    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0, lm=lm)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_RIM_ALL", True)
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0, lm=lm)
+    edge = (slice(44, 46), slice(22, 30))
+    assert np.allclose(b[0][edge], Y[edge], atol=2e-3) and np.allclose(b[2][edge], Cr[edge], atol=2e-3)
+    assert not (np.allclose(a[0][edge], Y[edge], atol=2e-3) and np.allclose(a[2][edge], Cr[edge], atol=2e-3))

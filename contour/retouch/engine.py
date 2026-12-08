@@ -2385,6 +2385,8 @@ def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray, shrink=None) -> np.nda
 
 
 EYE_WHITE_V2_CORNER_ONLY = 0.0   # (12/08) > 0: the white mask keeps only its parts within this x the eye's width of an eye corner (a catchlight in the iris is no white); 0 = off (a cut's switch)
+EYE_WHITE_V2_RIM_ALL = False     # (12/09, JE_#2 / JE_#3 "눈 아래 회색"): the band along the lower lid is left alone by every part of the white's work (the veins' luma
+                                 # fill lifted the white's dark lower edge, the colour work took its pink), into the corners too; False = only DERED keeps it, freed at the corners
 EYE_WHITE_V2_IRIS_OUT = 0.0     # (12/08) > 0: the iris (with its catchlights, closed at this x the face width) taken out of the white mask; 0 = off (a cut's switch)
 EYE_WHITE_V2_WIDE_FILL = False   # (12/08, JE_#2 "핏줄 아직도"): the veins' luma fill uses DERED's wider white too (the vein fill's own 0.88 left the outer corners' dark lines); False = off
 EYE_WHITE_V2_VEIN = 0.006      # of the face width: the widest vein (the closing / opening size)
@@ -2400,7 +2402,7 @@ EYE_WHITE_V2_CARUNCLE = 0.025   # (12/08) DERED leaves a disk of this x the face
 EYE_WHITE_V2_RIM = (0.012, 0.022, 0.035)  # the band along the lower lid DERED leaves alone: full to [0], gone by [1] x the face width; faded within [2] of the corners
 
 
-def _lower_lid_keep(shape, lm, wf: float, sc: float) -> np.ndarray:
+def _lower_lid_keep(shape, lm, wf: float, sc: float, corners: bool = True) -> np.ndarray:
     """1 along each eye's lower-lid line (landmarks 36-41-40-39 / 45-46-47-42) out to EYE_WHITE_V2_RIM[0] x the face width, 0 by [1]; faded to 0 within [2] x the
     face width of the eye's two corners (the corners' veins are to go)."""
     h, w = int(shape[0]), int(shape[1])
@@ -2418,7 +2420,8 @@ def _lower_lid_keep(shape, lm, wf: float, sc: float) -> np.ndarray:
         kb = np.clip((r1 - d) / max(1e-3, r1 - r0), 0, 1)
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
         dc = np.minimum(np.hypot(xx - P[0, 0], yy - P[0, 1]), np.hypot(xx - P[-1, 0], yy - P[-1, 1]))
-        kb = kb * np.clip(dc / max(1e-3, rc), 0, 1)
+        if corners:
+            kb = kb * np.clip(dc / max(1e-3, rc), 0, 1)
         # the inner corner's caruncle (pink flesh, not a vein) kept whole: a soft disk round landmark 39 / 42
         if EYE_WHITE_V2_CARUNCLE:
             rr = float(EYE_WHITE_V2_CARUNCLE) * wfc
@@ -2451,6 +2454,17 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 up = up * (1.0 - near_.astype(np.float32))
     except Exception:
         pass
+    rimY_ = rimC_ = None
+    if EYE_WHITE_V2_RIM_ALL and lm is not None:
+        try:
+            rimY_ = _lower_lid_keep(mY.shape, lm, wf, 1.0, corners=False)
+            rimC_ = _lower_lid_keep(mC.shape, lm, wf, float(mC.shape[1]) / float(max(1, mY.shape[1])), corners=False)
+            mY = mY * (1.0 - rimY_)
+            mC = mC * (1.0 - rimC_)
+            if mC2 is not None:
+                mC2 = mC2 * (1.0 - rimC_)
+        except Exception:
+            rimY_ = rimC_ = None
     rc = max(1, int(round(r * cs)))
     sec = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rc + 1, 2 * rc + 1))
     Cro = cv2.morphologyEx(Cr.astype(np.float32), cv2.MORPH_OPEN, sec)
