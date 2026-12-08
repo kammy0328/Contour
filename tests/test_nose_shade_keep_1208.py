@@ -106,3 +106,15 @@ def test_eye_white_dered_stays_off_the_mask_edge(monkeypatch):
     monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
     b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
     assert np.allclose(b[2][10:12, 10:70], a[2][10:12, 10:70], atol=2e-3)   # the outermost rows of the mask barely change
+
+
+def test_eye_white_dered_keeps_the_shadowed_white(monkeypatch):
+    h, w = 60, 80
+    Y = np.full((h, w), 0.8, np.float32); Y[38:50] = 0.70             # the white's shadowed lower edge
+    Cb = np.full((h, w), -0.01, np.float32)
+    Cr = np.full((h, w), 0.01, np.float32); Cr[38:50] = 0.025
+    m = np.zeros((h, w), np.float32); m[10:50, 10:70] = 1.0
+    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    assert np.allclose(b[2][40:48, 20:60], a[2][40:48, 20:60], atol=1e-3)

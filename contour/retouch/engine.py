@@ -2416,17 +2416,18 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
         try:
             sel_ = mC > 0.5
             # only the white's core: its mask reaches a little past the white onto the lower lid's waterline, which this would grey (JE_#2 f36, both eyes)
-            # (a fixed erosion took the narrow white wedges away whole: the ramp goes with the white's own thickness) nothing in its outer 15 %, full from 50 % in
+            # (a fixed erosion took the narrow white wedges away whole: the ramp goes with the white's own thickness) nothing in its outer 10 %, full from 40 % in
             dist_ = cv2.distanceTransform(sel_.astype(np.uint8), cv2.DIST_L2, 3)
             d95_ = float(np.percentile(dist_[sel_], 95)) if sel_.any() else 0.0
-            wm_ = np.clip((dist_ - 0.15 * d95_) / max(1.0, 0.35 * d95_), 0, 1).astype(np.float32)
+            wm_ = np.clip((dist_ - 0.10 * d95_) / max(1.0, 0.30 * d95_), 0, 1).astype(np.float32)
             wm_ = cv2.GaussianBlur(wm_, (0, 0), 1.0) * np.clip(mC, 0, 1)
             if sel_.sum() > 30 and d95_ >= 2.0:
                 crr_ = float(np.percentile(Cr[sel_], 25))
                 cbr_ = float(np.percentile(Cb[sel_], 75))
                 # the mask's soft edge reaches the lid's waterline (darker and much redder than a vein): kept out, else it greys (JE_#2 f36 L lower lid)
-                y25_ = float(np.percentile(Y[sel_], 25))
-                gy_ = np.clip((Y - (y25_ - 0.06)) / 0.04, 0, 1)
+                # and the white's shadowed lower edge (natural, a little pink beside the lid) greyed too: only the white's lit part (from its median luma down 2 %, gone by 7 %)
+                y50_ = float(np.percentile(Y[sel_], 50))
+                gy_ = np.clip((Y - (y50_ - 0.07)) / 0.05, 0, 1)
                 ex_ = Cr - crr_
                 ge_ = np.clip((0.055 - ex_) / 0.025, 0, 1)
                 f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * wm_ * gy_ * ge_
