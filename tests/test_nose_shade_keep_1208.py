@@ -118,3 +118,16 @@ def test_eye_white_dered_keeps_the_shadowed_white(monkeypatch):
     monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
     b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
     assert np.allclose(b[2][40:48, 20:60], a[2][40:48, 20:60], atol=1e-3)
+
+
+def test_eye_white_dered_gate_reads_the_luma_before_the_fill(monkeypatch):
+    # a thin shadow band by the lid: the vein fill (a closing) lifts it toward the white, the gate must still see it as shadow
+    h, w = 60, 80
+    Y = np.full((h, w), 0.8, np.float32); Y[44:47] = 0.70
+    Cb = np.full((h, w), -0.01, np.float32)
+    Cr = np.full((h, w), 0.01, np.float32); Cr[44:47] = 0.03
+    m = np.zeros((h, w), np.float32); m[10:50, 10:70] = 1.0
+    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    assert np.allclose(b[2][44:47, 20:60], a[2][44:47, 20:60], atol=1e-3)
