@@ -95,6 +95,11 @@ def face_polygon(lm: np.ndarray, lift: Optional[float] = None) -> Optional[np.nd
     span = float(abs((pts[8] - bc) @ up)) / max(Wf, 1e-6)
     if lift is None:
         lift = 0.33 * float(np.clip((span - 0.45) / 0.35, 0.25, 1.0))
+        if FOREHEAD_LIFT_MIN is not None:
+            # (12/08, IZNA IWALY 1207 MAI_#2 f53 / MAI_#3_1 f8, "이마 보정 안 된 것처럼 보임": a face looking a little down, the guessed arc stopped low and
+            # the tone and spot stages (which go by this outline) left the forehead's upper half out; the skin mask had it through the parser) the arc
+            # reaches at least this high
+            lift = max(lift, float(FOREHEAD_LIFT_MIN))
         if FOREHEAD_LIFT_MAX is not None:
             # (12/02 MG SUNRISE feedback 7/9/12/14: a head tilted far back against the sky, the fringe lying where the arc reached and the parser
             # blind in the backlight: the skin and texture stages smeared the fringe) the guessed arc is held to this height
@@ -105,6 +110,7 @@ def face_polygon(lm: np.ndarray, lift: Optional[float] = None) -> Optional[np.nd
 
 
 FOREHEAD_LIFT_MAX = None   # of the face width: the most the guessed forehead arc reaches above the brows (None: as guessed, up to 0.33)
+FOREHEAD_LIFT_MIN = None   # of the face width: the least it reaches (a cut's switch, "SK.FOREHEAD_LIFT_MIN"; None: as guessed)
 FOREHEAD_PARSED = 0.55  # of the face width: how far above the brows the parser's skin is taken as forehead
 EYE_BELOW = 0.18       # of the eye's width: how far below the eye's middle the eye area reaches
 BROW_TH = 0.04        # brow band left out (0.075 left a visible unretouched band above the brows)
