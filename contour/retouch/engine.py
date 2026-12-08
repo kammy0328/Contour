@@ -2347,10 +2347,46 @@ def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray, shrink=None) -> np.nda
         wr = np.clip((Rc - rlo) / max(rhi - rlo, 0.02), 0, 1)
         wm = (wy * wr * inside).astype(np.float32)
         wm = cv2.morphologyEx(wm, cv2.MORPH_OPEN, se)
+        if EYE_WHITE_V2_IRIS_OUT > 0:
+            # (12/08, JE_#2): the iris taken out whole: its dark part (under the white's 40th luma percentile x 0.8), closed over its catchlights at
+            # EYE_WHITE_V2_IRIS_OUT x the face width, the largest piece's convex hull, grown by 0.6 x the closing's size
+            core_ = np.zeros((h, w), np.uint8)
+            _poly(core_, c + (e - c) * 0.75)                  # off the lids' lashes
+            dk_ = ((Yl < 0.8 * ylo) & (core_ > 0)).astype(np.uint8)
+            kr_ = max(1, int(round(float(EYE_WHITE_V2_IRIS_OUT) * Wf)))
+            dk_ = cv2.morphologyEx(dk_, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr_ + 1, 2 * kr_ + 1)))
+            n_, lab_, stt_, _ = cv2.connectedComponentsWithStats(dk_, connectivity=8)
+            if n_ > 1:
+                big_ = 1 + int(np.argmax(stt_[1:, cv2.CC_STAT_AREA]))
+                ir_ = (lab_ == big_).astype(np.uint8)
+                cs_, _ = cv2.findContours(ir_, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if cs_:
+                    cv2.fillConvexPoly(ir_, cv2.convexHull(np.vstack(cs_)), 1)   # a catchlight on the iris' rim leaves a notch: the hull fills it
+                gr_ = max(1, int(round(0.6 * kr_)))
+                ir_ = cv2.dilate(ir_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gr_ + 1, 2 * gr_ + 1)))
+                wm = wm * (1 - ir_.astype(np.float32))
+        if EYE_WHITE_V2_CORNER_ONLY:
+            # (12/08, JE_#2 "동그라미가 눈동자 안까지"): the iris' catchlight is light and red-free like the white and was taken as white; the white
+            # always reaches an eye corner, a catchlight never: only the parts within EYE_WHITE_V2_CORNER_ONLY x the eye's width of a corner stay
+            n_, lab_ = cv2.connectedComponents((wm > 0.25).astype(np.uint8), connectivity=8)
+            if n_ > 1:
+                ew_ = float(np.hypot(*(e[3] - e[0])))
+                keep_ = np.zeros(n_, bool)
+                yy_, xx_ = np.nonzero(lab_)
+                ll_ = lab_[yy_, xx_]
+                dc_ = np.minimum(np.hypot(xx_ - e[0, 0], yy_ - e[0, 1]), np.hypot(xx_ - e[3, 0], yy_ - e[3, 1]))
+                near_ = dc_ < float(EYE_WHITE_V2_CORNER_ONLY) * ew_
+                keep_[np.unique(ll_[near_])] = True
+                keep_[0] = False
+                grow_ = cv2.dilate(keep_[lab_].astype(np.uint8), se)
+                wm = wm * grow_
         out = np.maximum(out, wm * inside)
     return np.clip(cv2.GaussianBlur(out, (0, 0), max(0.6, 0.0015 * Wf)), 0, 1)
 
 
+EYE_WHITE_V2_CORNER_ONLY = 0.0   # (12/08) > 0: the white mask keeps only its parts within this x the eye's width of an eye corner (a catchlight in the iris is no white); 0 = off (a cut's switch)
+EYE_WHITE_V2_IRIS_OUT = 0.0     # (12/08) > 0: the iris (with its catchlights, closed at this x the face width) taken out of the white mask; 0 = off (a cut's switch)
+EYE_WHITE_V2_WIDE_FILL = False   # (12/08, JE_#2 "핏줄 아직도"): the veins' luma fill uses DERED's wider white too (the vein fill's own 0.88 left the outer corners' dark lines); False = off
 EYE_WHITE_V2_VEIN = 0.006      # of the face width: the widest vein (the closing / opening size)
 EYE_WHITE_V2_GUARD = 2.0       # (11/24) how far from the iris nothing is filled, in veins' sizes (2: as on 11/24 g; INT_c001 f119: the white beside the iris is narrow
                                # and its veins stayed); 0 = no guard
@@ -14231,7 +14267,11 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 except Exception:
                     lmw_ = None
             mC2_ = M(job.masks["eyew2"], (hC, wC)) if job.masks.get("eyew2") is not None else None
-            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mY, mC, wf, cs, k, lm=lmw_, mC2=mC2_)
+            mYv_ = mY
+            if EYE_WHITE_V2_WIDE_FILL and job.masks.get("eyew2") is not None:
+                mYv_ = np.maximum(mY, M(job.masks["eyew2"], (hY, wY)))
+                mC = np.maximum(mC, mC2_)
+            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mYv_, mC, wf, cs, k, lm=lmw_, mC2=mC2_)
         elif "eyew" in job.masks and v["eye_white"] > 1e-4:
             # thin red veins: even out locally first
             rr = max(1, int(round(0.012 * wf)))

@@ -169,3 +169,33 @@ def test_eye_white_dered_ygate_off_by_default_keeps_the_iris_rim(monkeypatch):
     assert np.allclose(b[2][iris], a[2][iris] * 0 + Cr[iris], atol=2e-3)    # the iris keeps its colour
     line = (slice(10, 50), slice(95, 99))
     assert float(b[2][line].mean()) < float(Cr[line].mean()) - 0.02         # the vein away from it still goes
+
+
+def _eyes_img():
+    h, w = 120, 400
+    rgb = np.full((h, w, 3), (0.62, 0.48, 0.40), np.float32)           # skin
+    lm = np.full((68, 2), np.nan, np.float32)
+    lm[0] = (0, 60); lm[16] = (400, 60)
+    for base, cx in ((36, 100), (42, 300)):
+        pts = np.array([(cx - 60, 60), (cx - 30, 35), (cx + 30, 35), (cx + 60, 60), (cx + 30, 85), (cx - 30, 85)], np.float32)
+        lm[base:base + 6] = pts
+        m = np.zeros((h, w), np.uint8); cv2.fillPoly(m, [np.round(pts).astype(np.int32)], 1)
+        rgb[m > 0] = (0.86, 0.82, 0.80)                                   # the white
+        cv2.circle(rgb, (cx, 60), 22, (0.30, 0.24, 0.16), -1)              # the iris
+        cv2.circle(rgb, (cx - 18, 52), 4, (0.97, 0.97, 0.97), -1)          # a catchlight on its rim
+    rgb = rgb + 0.02 * np.random.default_rng(3).standard_normal(rgb.shape).astype(np.float32)
+    return np.clip(rgb, 0, 1), lm
+
+
+def test_eye_white_iris_out_and_corner_only(monkeypatch):
+    assert RE.EYE_WHITE_V2_CORNER_ONLY == 0.0 and RE.EYE_WHITE_V2_IRIS_OUT == 0.0 and RE.EYE_WHITE_V2_WIDE_FILL is False
+    rgb, lm = _eyes_img()
+    a = RE._eye_white_mask_v2(lm, rgb, 0.98)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_CORNER_ONLY", 0.3)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_IRIS_OUT", 0.02)
+    b = RE._eye_white_mask_v2(lm, rgb, 0.98)
+    for cx in (100, 300):
+        side = (slice(50, 70), slice(cx - 50, cx - 38))
+        assert float(b[side].mean()) > 0.8 * float(a[side].mean()) > 0.1          # the white beside the iris stays
+        assert float(a[50:55, cx - 20:cx - 15].max()) > 0.8                       # without the switches the catchlight was white
+        assert float(b[50:55, cx - 20:cx - 15].max()) < 0.1                       # now it is out
