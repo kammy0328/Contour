@@ -202,7 +202,7 @@ def test_blur_fft_same_as_opencv():
         H, W = int(rng.integers(40, 400)), int(rng.integers(40, 400))
         sh = (H, W) if t % 3 else (H, W, 3)
         f = rng.random(sh).astype(np.float32)
-        sig = float(rng.choice([20.0, 45.0, 120.0]))
+        sig = float(rng.choice([26.0, 45.0, 120.0]))
         k = (0, 0) if t % 4 else (int(sig * 5) | 1, 0)
         sy = 0 if t % 5 else sig * 0.5
         want = cv2.GaussianBlur(f, k, sig, sigmaY=sy)

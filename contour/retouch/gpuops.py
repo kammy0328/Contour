@@ -80,7 +80,7 @@ BLUR_CROP = float(os.environ.get("IWALY_BLUR_CROP", "0.7"))   # (12/08) the CPU 
 BLUR_CROP_MIN = 31                                             # kernels this wide or wider (below, the box costs about what it saves)
 
 
-BLUR_FFT_MIN = int(os.environ.get("IWALY_BLUR_FFT_MIN", "151"))   # (12/08) float32 blurs whose kernel is this wide or wider: by FFT (0: off)
+BLUR_FFT_MIN = int(os.environ.get("IWALY_BLUR_FFT_MIN", "201"))   # (12/08) float32 blurs whose kernel is this wide or wider: by FFT (0: off; one thread: OpenCV 0.056 s, FFT 0.055 s at 201)
 
 
 def _gauss_ks(src, ksize, sigmaX, sigmaY):
@@ -103,20 +103,28 @@ FFT_WORKERS = int(os.environ.get("IWALY_FFT_WORKERS", "2"))   # threads of one F
 
 
 def _fft_axis(a, g, axis):
-    """a convolved with the odd, symmetric g along axis, a already mirrored out by len(g) // 2 on both ends of it: the middle (float64)."""
-    try:
-        import scipy.fft as _sf
-        rfft, irfft, nfl = (lambda x, n, ax: _sf.rfft(x, n, axis=ax, workers=FFT_WORKERS)), (lambda x, n, ax: _sf.irfft(x, n, axis=ax, workers=FFT_WORKERS)), _sf.next_fast_len
-    except Exception:                                        # noqa: BLE001
-        rfft, irfft, nfl = (lambda x, n, ax: np.fft.rfft(x, n, axis=ax)), (lambda x, n, ax: np.fft.irfft(x, n, axis=ax)), (lambda n, real=True: n)
+    """a convolved with the odd, symmetric g along axis, a already mirrored out by len(g) // 2 on both ends of it: the middle. In float32
+    (complex64): its rounding is that of OpenCV's own float32 sums (1e-6 of the picture's range)."""
     k = g.size
     n = a.shape[axis]
-    L = nfl(n + k - 1, True)
-    G = rfft(g.astype(np.float64), L, 0)
-    shp = [1] * a.ndim
-    shp[axis] = G.size
-    c = irfft(rfft(a.astype(np.float64), L, axis) * G.reshape(shp), L, axis)
-    return np.take(c, np.arange(k - 1, n), axis=axis)
+    a = np.asarray(a, np.float32)
+    g = np.asarray(g, np.float32)
+    try:
+        import scipy.fft as _sf
+        L = _sf.next_fast_len(n + k - 1, True)
+        G = _sf.rfft(g, L)
+        shp = [1] * a.ndim
+        shp[axis] = G.size
+        c = _sf.irfft(_sf.rfft(a, L, axis=axis, workers=FFT_WORKERS) * G.reshape(shp), L, axis=axis, workers=FFT_WORKERS)
+    except ImportError:
+        L = n + k - 1
+        G = np.fft.rfft(g, L)
+        shp = [1] * a.ndim
+        shp[axis] = G.size
+        c = np.fft.irfft(np.fft.rfft(a, L, axis=axis) * G.reshape(shp), L, axis=axis)
+    sl = [slice(None)] * a.ndim
+    sl[axis] = slice(k - 1, n)
+    return c[tuple(sl)]
 
 
 def _gauss_fft(src, ksize, sigmaX, sigmaY, borderType):
