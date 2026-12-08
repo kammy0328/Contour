@@ -2353,12 +2353,34 @@ EYE_WHITE_V2_GUARD = 2.0       # (11/24) how far from the iris nothing is filled
                                # and its veins stayed); 0 = no guard
 EYE_WHITE_V2_FLAT = 0.0        # (11/24) 0..1: the white's colour evened to its own local level after the vein filling (faint red lines left); 0 = as before
 EYE_WHITE_V2_CAP = (0.10, 0.05)  # most a vein's luma is lifted / its red (Cr) taken down
-EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: a second, wider opening of the white's red (soft wide red lines; red along the white's edge kept); 0 = as before (a cut's switch)
-EYE_WHITE_V2_DERED_R = 3.0     # its disk, in vein sizes
-EYE_WHITE_V2_DERED_CAP = 0.06  # most it takes off one pixel's Cr / adds to its Cb
+EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: the white's red taken to its cleanest quarter (soft wide red lines), the lower-lid band kept; 0 = as before (a cut's switch)
+EYE_WHITE_V2_RIM = (0.012, 0.022, 0.035)  # the band along the lower lid DERED leaves alone: full to [0], gone by [1] x the face width; faded within [2] of the corners
 
 
-def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float):
+def _lower_lid_keep(shape, lm, wf: float, sc: float) -> np.ndarray:
+    """1 along each eye's lower-lid line (landmarks 36-41-40-39 / 45-46-47-42) out to EYE_WHITE_V2_RIM[0] x the face width, 0 by [1]; faded to 0 within [2] x the
+    face width of the eye's two corners (the corners' veins are to go)."""
+    h, w = int(shape[0]), int(shape[1])
+    out = np.zeros((h, w), np.float32)
+    L = np.asarray(lm, np.float32)[:, :2] * float(sc)
+    wfc = float(wf) * float(sc)
+    r0, r1, rc = (float(x) * wfc for x in EYE_WHITE_V2_RIM)
+    for chain in ((36, 41, 40, 39), (45, 46, 47, 42)):
+        P = L[list(chain)]
+        if not np.isfinite(P).all():
+            continue
+        line = np.full((h, w), 255, np.uint8)
+        cv2.polylines(line, [np.round(P).astype(np.int32)], False, 0, 1)
+        d = cv2.distanceTransform(line, cv2.DIST_L2, 3)
+        kb = np.clip((r1 - d) / max(1e-3, r1 - r0), 0, 1)
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        dc = np.minimum(np.hypot(xx - P[0, 0], yy - P[0, 1]), np.hypot(xx - P[-1, 0], yy - P[-1, 1]))
+        kb = kb * np.clip(dc / max(1e-3, rc), 0, 1)
+        out = np.maximum(out, kb)
+    return out
+
+
+def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float, lm=None):
     """Only the veins: a thin dark line in the luma is closed over (grey closing) and a thin red line in Cr opened away (grey opening), at the size of a vein; the white's own
     shading, its highlight and everything round it stay as they are (no lift, no bleach, no edge)."""
     if float(mY.max()) < 0.05:
@@ -2412,29 +2434,21 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
         except Exception:
             pass
     if EYE_WHITE_V2_DERED > 1e-6:
-        # (12/08, IZNA IWALY 1207 JE_#2 / JE_#3, "실핏줄 더 지워져야": the red lines left are softer and wider than the vein opening above) a second opening of the
-        # white's Cr, EYE_WHITE_V2_DERED_R times the vein's size, with everything outside the white taken as red as can be: a red line inside the white (from a corner
-        # included) is narrower than the disk and comes down to the white beside it, while red that lies along the white's edge (the shadowed lower rim, the
-        # waterline: the user, "회색이 눈 아래까지 침범") joins the outside and is kept, and so is the white's own broad tint (a first try took the whole white to its
-        # cleanest quarter: it greyed the lower rim and left the corners). Cb the same way the other side round, at half. The luma is not touched.
+        # (12/08, IZNA IWALY 1207 JE_#2 / JE_#3, "실핏줄 더 지워져야": the red lines left are softer and wider than the vein opening above) the white's red taken to the
+        # clean part of the same white: Cr to the white's own lower quartile, Cb half way to a little past its median; the luma is not touched. Kept out: the band
+        # along the lower lid (the white's shadowed rim and the waterline are naturally pink: taken to the white's level they went grey, the user: "회색이 눈 아래까지
+        # 침범"), from the landmarks' lower-lid line, fading out towards the eye's corners where the veins gather (a gate by the white's luma and thickness, tried
+        # before, still greyed the rim and left the corners); and what is far redder than the white (lid skin inside the mask's soft edge)
         try:
-            ins_ = (mC > 0.5)
-            if ins_.sum() > 30:
-                R_ = max(2, int(round(EYE_WHITE_V2_DERED_R * rc)))
-                seR_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * R_ + 1, 2 * R_ + 1))
-                hi_, lo_ = float(Cr.max()) + 1.0, float(Cb.min()) - 1.0
-                crp_ = np.where(ins_, Cr, hi_).astype(np.float32)
-                cbp_ = np.where(ins_, Cb, lo_).astype(np.float32)
-                cro_ = cv2.morphologyEx(crp_, cv2.MORPH_OPEN, seR_)
-                cbc_ = cv2.morphologyEx(cbp_, cv2.MORPH_CLOSE, seR_)
-                dnR_ = np.where(ins_, np.clip(Cr - cro_, 0, EYE_WHITE_V2_DERED_CAP), 0).astype(np.float32)
-                upR_ = np.where(ins_, np.clip(cbc_ - Cb, 0, EYE_WHITE_V2_DERED_CAP), 0).astype(np.float32)
-                sR_ = max(0.7, 0.3 * R_)
-                dnR_ = cv2.GaussianBlur(dnR_, (0, 0), sR_)
-                upR_ = cv2.GaussianBlur(upR_, (0, 0), sR_)
-                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * np.clip(mC, 0, 1)
-                Cr = Cr - f_ * np.minimum(dnR_, np.clip(Cr - cro_, 0, None))                 # never past the opened picture itself
-                Cb = Cb + 0.5 * f_ * np.minimum(upR_, np.clip(cbc_ - Cb, 0, None))
+            sel_ = mC > 0.5
+            if sel_.sum() > 30:
+                crr_ = float(np.percentile(Cr[sel_], 25))
+                cbr_ = float(np.percentile(Cb[sel_], 60))
+                ge_ = np.clip((0.055 - (Cr - crr_)) / 0.025, 0, 1)
+                keep_ = _lower_lid_keep(mC.shape, lm, wf, float(mC.shape[1]) / float(max(1, mY.shape[1]))) if lm is not None else np.zeros(mC.shape, np.float32)
+                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * np.clip(mC, 0, 1) * ge_ * (1.0 - keep_)
+                Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
+                Cb = Cb + 0.5 * f_ * np.clip(cbr_ - Cb, 0, None)
         except Exception:
             pass
     if EYE_WHITE_V2_LIFT > 1e-6:
@@ -14183,7 +14197,13 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 import traceback
                 traceback.print_exc()
         elif "eyew" in job.masks and v["eye_white"] > 1e-4 and EYE_WHITE_V2 > 1e-4:
-            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mY, mC, wf, cs, k)
+            lmw_ = None
+            if EYE_WHITE_V2_DERED > 1e-6 and job.face is not None:
+                try:
+                    lmw_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+                except Exception:
+                    lmw_ = None
+            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mY, mC, wf, cs, k, lm=lmw_)
         elif "eyew" in job.masks and v["eye_white"] > 1e-4:
             # thin red veins: even out locally first
             rr = max(1, int(round(0.012 * wf)))

@@ -96,28 +96,24 @@ def test_eye_white_dered_keeps_the_lid(monkeypatch):
     assert np.allclose(b[2][44:50], a[2][44:50], atol=1e-4)
 
 
-def test_eye_white_dered_stays_off_the_mask_edge(monkeypatch):
+def _lm_one_eye():
+    lm = np.full((68, 2), np.nan, np.float32)
+    lm[36] = (10, 30); lm[37] = (25, 12); lm[38] = (55, 12); lm[39] = (70, 30); lm[40] = (55, 48); lm[41] = (25, 48)
+    return lm
+
+
+def test_eye_white_dered_keeps_the_lower_lid_band(monkeypatch):
+    # the white's pink rim along the lower lid stays (taken to the white's level it went grey); the same red higher up comes down
     h, w = 60, 80
     Y = np.full((h, w), 0.8, np.float32)
     Cb = np.full((h, w), -0.01, np.float32)
-    Cr = np.full((h, w), 0.03, np.float32); Cr[20:40, 20:60] = 0.01   # the white's clean middle; its mask's rim (lid, same luma) redder
+    Cr = np.full((h, w), 0.01, np.float32); Cr[44:50] = 0.03; Cr[16:28, 30:50] = 0.03
     m = np.zeros((h, w), np.float32); m[10:50, 10:70] = 1.0
-    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0, lm=_lm_one_eye())
     monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
-    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
-    assert np.allclose(b[2][10:12, 10:70], a[2][10:12, 10:70], atol=2e-3)   # the outermost rows of the mask barely change
-
-
-def test_eye_white_dered_keeps_the_shadowed_white(monkeypatch):
-    h, w = 60, 80
-    Y = np.full((h, w), 0.8, np.float32); Y[38:50] = 0.70             # the white's shadowed lower edge
-    Cb = np.full((h, w), -0.01, np.float32)
-    Cr = np.full((h, w), 0.01, np.float32); Cr[38:50] = 0.025
-    m = np.zeros((h, w), np.float32); m[10:50, 10:70] = 1.0
-    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
-    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
-    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
-    assert np.allclose(b[2][40:48, 20:60], a[2][40:48, 20:60], atol=1e-3)
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0, lm=_lm_one_eye())
+    assert np.allclose(b[2][45:49, 30:50], a[2][45:49, 30:50], atol=1e-3)
+    assert float(b[2][18:26, 32:48].mean()) < float(a[2][18:26, 32:48].mean()) - 0.01
 
 
 def test_eye_white_dered_takes_a_corner_vein_keeps_the_white_tint(monkeypatch):
