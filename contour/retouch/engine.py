@@ -2353,6 +2353,7 @@ EYE_WHITE_V2_GUARD = 2.0       # (11/24) how far from the iris nothing is filled
                                # and its veins stayed); 0 = no guard
 EYE_WHITE_V2_FLAT = 0.0        # (11/24) 0..1: the white's colour evened to its own local level after the vein filling (faint red lines left); 0 = as before
 EYE_WHITE_V2_CAP = (0.10, 0.05)  # most a vein's luma is lifted / its red (Cr) taken down
+EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: the white's red taken to its own cleanest quarter after the filling (soft wide red lines); 0 = as before (a cut's switch)
 
 
 def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float):
@@ -2406,6 +2407,21 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 f_ = k * float(np.clip(EYE_WHITE_V2_FLAT, 0, 1)) * wm_
                 Cr = Cr - f_ * np.clip(Cr - Crl_, 0, EYE_WHITE_V2_CAP[1])
                 Cb = Cb + f_ * np.clip(Cbl_ - Cb, 0, EYE_WHITE_V2_CAP[1])
+        except Exception:
+            pass
+    if EYE_WHITE_V2_DERED > 1e-6:
+        # (12/08, IZNA IWALY 1207 JE_#2 / JE_#3, the user circling the white beside the iris: "실핏줄 더 지워져야": the faint red lines there are wider and softer
+        # than a vein's opening and the local level (FLAT) follows them) the white's red taken down to the clean part of the same white: its Cr to the white's own
+        # lower quartile, its Cb up to its upper quartile, in the white's mask only; the luma (shading, highlight) is not touched
+        try:
+            wm_ = np.clip(mC, 0, 1).astype(np.float32)
+            sel_ = wm_ > 0.5
+            if sel_.sum() > 30:
+                crr_ = float(np.percentile(Cr[sel_], 25))
+                cbr_ = float(np.percentile(Cb[sel_], 75))
+                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * wm_
+                Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
+                Cb = Cb + f_ * np.clip(cbr_ - Cb, 0, None)
         except Exception:
             pass
     if EYE_WHITE_V2_LIFT > 1e-6:

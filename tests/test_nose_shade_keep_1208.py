@@ -63,3 +63,21 @@ def test_fine_texture_work_stays(monkeypatch):
     hp = lambda a: a - cv2.GaussianBlur(a, (0, 0), 3)
     # the smoothed texture is not given back to the source's grain (most of the fine change stays)
     assert hp(out)[sel].std() < 0.6 * hp(Y_in)[sel].std()
+
+
+def test_eye_white_dered_off_by_default_and_takes_red_down(monkeypatch):
+    assert RE.EYE_WHITE_V2_DERED == 0.0
+    rng = np.random.default_rng(1)
+    h, w = 60, 80
+    Y = np.full((h, w), 0.8, np.float32)
+    Cb = np.full((h, w), -0.01, np.float32)
+    Cr = (0.01 + 0.004 * rng.standard_normal((h, w))).astype(np.float32)
+    Cr[:, 30:40] += 0.03                       # a soft wide red line
+    m = np.zeros((h, w), np.float32); m[10:50, 10:70] = 1.0
+    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    line = (slice(10, 50), slice(30, 40))
+    assert float(b[2][line].mean()) < float(a[2][line].mean()) - 0.02
+    assert np.allclose(b[0], a[0])                                   # the luma is not touched
+    assert np.allclose(b[2][0:10], a[2][0:10])                       # outside the white nothing changes
