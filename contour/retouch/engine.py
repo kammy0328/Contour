@@ -7967,6 +7967,34 @@ def _naso_pres_job(job, Y: np.ndarray, wf: float, scale: float) -> float:
     return float(pj)
 
 
+FOLD_VALLEY = None          # (12/08, IZNA IWALY 1207 JM_#4 / MAI_#1 / MAI_#2 / MAI_#3_1 / SEBI_#2, user: "볼에 마스크 모양이 선명하고 밝게") (size, share, slack):
+                           # the nasolabial / mouth-line stages lift the luma no more than the valley that is there: share x (the closing of the
+                           # picture by an ellipse size x the face width - the picture) + slack (luma). On a big face the band reached the cheek's
+                           # own shading towards the face's edge (a slope with no far side, 148 -> 38 code values over 80 px) and flattened its
+                           # shoulder: a bright plateau with a sharper drop after it, the band's shape. None = as before
+
+
+def _valley_cap(Y0: np.ndarray, Y1: np.ndarray, band: np.ndarray, wf: float) -> np.ndarray:
+    """Y1 with its lift over Y0 held to the depth of the valley Y0 has there (FOLD_VALLEY): darkening and the change in a
+    real crease are left as they are. Continuous: the cap is the closing's depth itself, the result the smaller of two smooth fields."""
+    size, share, slack = FOLD_VALLEY
+    k = max(5, int(round(float(size) * wf)) | 1)
+    r = _roi(np.abs(Y1 - Y0) + band, k + 4)
+    if r is None:
+        return Y1
+    y0, y1, x0, x1 = r
+    a = np.ascontiguousarray(Y0[y0:y1, x0:x1], np.float32)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    pad = k // 2 + 1
+    ap = cv2.copyMakeBorder(a, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    depth = (cv2.morphologyEx(ap, cv2.MORPH_CLOSE, se)[pad:-pad, pad:-pad] - a).clip(0, None)
+    cap = float(share) * depth + float(slack)
+    d = Y1[y0:y1, x0:x1] - a
+    out = Y1.copy()
+    out[y0:y1, x0:x1] = a + np.where(d > 0, np.minimum(d, cap), d)
+    return out
+
+
 def _soft_cap(d: np.ndarray, up: float, dn: float) -> np.ndarray:
     """c tanh(d / c) on each side: slope 1 for small changes, never more than up above / dn below."""
     up, dn = max(1e-4, float(up)), max(1e-4, float(dn))
@@ -13595,6 +13623,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 if he_ is not None:
                     mY = mY * (1.0 - he_)
                 Y_fb_ = Y if FOLD_TOTAL_CAP else None            # (the luma before this key's fold stages: their total change is capped below, FOLD_TOTAL_CAP)
+                Y_fv_ = Y if FOLD_VALLEY else None
                 Y = _fold_fill(Y, mY, exY, 0.95 * k, max(0.8, sf * wf), max(2.0, ss * wf), True,
                                valley=max(1.5, 1.6 * fw_ * wf))
                 fcf_ = NASO_FOLD if (key == "nasolabial" and NASO_FOLD) else {}
@@ -13616,6 +13645,12 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                     fcf_.get("excl"), fcf_.get("edge"), fcf_.get("cap"))
                 if Y_fb_ is not None:
                     Y = Y_fb_ + _soft_cap(Y - Y_fb_, FOLD_TOTAL_CAP[0], FOLD_TOTAL_CAP[1])
+                if Y_fv_ is not None:
+                    try:
+                        Y = _valley_cap(Y_fv_, Y, np.clip(band, 0, 1).astype(np.float32), wf)
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
                 mC = M(mY, (hC, wC))
                 Cb = _fold_fill(Cb, mC, exC, 0.7 * k, max(0.8, sf * wf * cs), max(1.5, ss * wf * cs), False)
                 Cr = _fold_fill(Cr, mC, exC, 0.7 * k, max(0.8, sf * wf * cs), max(1.5, ss * wf * cs), False)
