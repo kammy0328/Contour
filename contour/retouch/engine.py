@@ -1041,6 +1041,9 @@ def _shade_band(d, w, wf):
     return out
 
 
+FACE_KEEP_SPOT = None   # (12/08) (lo, hi, grow): a keep mark keeps only the dark spot in it (darker than its surroundings by lo..hi, grown by grow x the blur's size); None = the whole disk
+
+
 LIMB_FALSE = 0.65     # share of the parser's face skin a limb may hide before it is taken for a wrong limb
 # (12/08, IZNA IWALY 1207 KOKO_#2 f18..f26: the raised arm stands behind the head in profile; its capsule lay over the face's front (nose, lips,
 # front cheek), a third of the face's sure skin, under LIMB_FALSE, and the skin mask lost the front of the face: the retouch came off there)
@@ -14355,6 +14358,21 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             k_ = face_mark_disks(j_, (hY, wY), y_per_src, j_.wf_src * y_per_src, 1.0, j_.fkeeps)
             if k_ is None:
                 continue
+            if FACE_KEEP_SPOT is not None:
+                # (12/08, IZNA IWALY 1207 JE_#3, the user: "점 주위로 보정 안된 거 티나": the whole disk kept showed as an unretouched halo round the mole)
+                # only the dark spot itself is kept: what the picture has darker than its own surroundings (a blur of the disk's size) by lo..hi
+                lo_, hi_, gr_ = (float(x) for x in FACE_KEEP_SPOT)
+                r_ = _roi(k_, int(0.08 * j_.wf_src * y_per_src) + 8)
+                if r_ is not None:
+                    y0_, y1_, x0_, x1_ = r_
+                    Yi_ = Y_in[y0_:y1_, x0_:x1_].astype(np.float32)
+                    sg_ = max(2.0, 0.02 * j_.wf_src * y_per_src)
+                    dk_ = np.clip((cv2.GaussianBlur(Yi_, (0, 0), sg_) - Yi_ - lo_) / max(1e-4, hi_ - lo_), 0, 1)
+                    gp_ = max(1, int(round(gr_ * sg_)))
+                    dk_ = cv2.dilate(dk_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gp_ + 1, 2 * gp_ + 1)))
+                    dk_ = cv2.GaussianBlur(dk_, (0, 0), max(0.8, 0.5 * gp_))
+                    ks_ = np.zeros_like(k_); ks_[y0_:y1_, x0_:x1_] = k_[y0_:y1_, x0_:x1_] * dk_
+                    k_ = ks_
             Y = Y + k_ * (Y_in - Y)
             kC_ = M(k_, (hC, wC))
             Cb = Cb + kC_ * (Cb_in - Cb)

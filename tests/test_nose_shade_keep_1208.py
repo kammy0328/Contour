@@ -144,3 +144,7 @@ def test_eye_white_dered_wider_mask_reaches_the_corner_and_keeps_the_caruncle(mo
     b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0, lm=_lm_one_eye(), mC2=m2)
     assert float(b[2][27:33, 14:19].mean()) < 0.025                   # the outer corner's red comes down
     assert float(b[2][28:32, 66:70].mean()) > 0.033                   # the caruncle stays
+
+
+def test_face_keep_spot_switch_exists():
+    assert RE.FACE_KEEP_SPOT is None
