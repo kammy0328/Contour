@@ -998,6 +998,12 @@ COVER_SEGS = ("upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r", "thigh_l",
 
 
 LIMB_FALSE = 0.65     # share of the parser's face skin a limb may hide before it is taken for a wrong limb
+# (12/08, IZNA IWALY 1207 KOKO_#2 f18..f26: the raised arm stands behind the head in profile; its capsule lay over the face's front (nose, lips,
+# front cheek), a third of the face's sure skin, under LIMB_FALSE, and the skin mask lost the front of the face: the retouch came off there)
+# (lo, hi): where the parser is sure of this face's skin (lo .. hi, times its trust) the limb cover is given back to the face, also when less than
+# LIMB_FALSE of the face is hidden. The arm beside the face (no face skin to the parser) stays covered. A forearm the parser takes for the face
+# (cuts 032, 033, 035) would be given back too, so it is a cut's switch. None = off (default, as before).
+LIMB_PARSE_TRIM = None
 HAND_RAW_MIN = 2.2    # confidence of the whole-body model's hand points to count as a hand in front of a face (1.5 took
                       # hands that are not in the picture for real: in the close-up of cut 069 both "hands" sat on the
                       # lower face (1.4 and 1.7), and mouth, chin and jaw lost their retouch; real ones are 2.6 and up)
@@ -5198,6 +5204,10 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         hid = float((sure * cv_).sum()) / max(sk_, 1.0)
                         if sk_ > 50 and hid > LIMB_FALSE:
                             cv_ = (cv_ * (1.0 - sure)).astype(np.float32)
+                        elif LIMB_PARSE_TRIM is not None and float(fmaps.get("trust", 0)) > 0:
+                            lo_, hi_ = float(LIMB_PARSE_TRIM[0]), float(LIMB_PARSE_TRIM[1])
+                            tr_ = np.clip((np.asarray(fmaps["skin"], np.float32) - lo_) / max(1e-6, hi_ - lo_), 0.0, 1.0) * float(fmaps.get("trust", 1.0))
+                            cv_ = (cv_ * (1.0 - tr_)).astype(np.float32)
                     if cv_ is not None:
                         state["prob"] = state["prob"] * (1.0 - cv_)
                     state["cover"] = cv_
