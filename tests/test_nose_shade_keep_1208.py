@@ -148,3 +148,24 @@ def test_eye_white_dered_wider_mask_reaches_the_corner_and_keeps_the_caruncle(mo
 
 def test_face_keep_spot_switch_exists():
     assert RE.FACE_KEEP_SPOT is None
+
+
+def test_eye_white_dered_ygate_off_by_default_keeps_the_iris_rim(monkeypatch):
+    assert RE.EYE_WHITE_V2_DERED_YGATE is None
+    h, w = 60, 120
+    Y = np.full((h, w), 0.8, np.float32)
+    Cb = np.full((h, w), -0.01, np.float32)
+    Cr = np.full((h, w), 0.01, np.float32)
+    yy, xx = np.mgrid[0:h, 0:w]
+    iris = np.hypot(xx - 40, yy - 30) < 14
+    Y[iris] = 0.35; Cr[iris] = 0.045                 # brown iris, redder than the white
+    Cr[:, 95:99] += 0.03                             # a soft red line far from the iris
+    m = np.zeros((h, w), np.float32); m[5:55, 5:115] = 1.0
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
+    a = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    assert float(a[2][iris].mean()) < 0.045 - 0.01                  # without the gate the iris loses its red (went grey)
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED_YGATE", (0.72, 0.85))
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
+    assert np.allclose(b[2][iris], a[2][iris] * 0 + Cr[iris], atol=2e-3)    # the iris keeps its colour
+    line = (slice(10, 50), slice(95, 99))
+    assert float(b[2][line].mean()) < float(Cr[line].mean()) - 0.02         # the vein away from it still goes

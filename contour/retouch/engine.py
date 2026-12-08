@@ -2358,6 +2358,8 @@ EYE_WHITE_V2_FLAT = 0.0        # (11/24) 0..1: the white's colour evened to its 
 EYE_WHITE_V2_CAP = (0.10, 0.05)  # most a vein's luma is lifted / its red (Cr) taken down
 EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: the white's red taken to its cleanest quarter (soft wide red lines), the lower-lid band kept; 0 = as before (a cut's switch)
 EYE_WHITE_V2_DERED_SHRINK = 0.98  # (12/08) DERED's white from the landmark polygon shrunk this little (the vein fill's 0.88 left the corners out); None = the vein fill's
+EYE_WHITE_V2_DERED_YGATE = None   # (12/08, JE_#2 "동그라미가 눈동자 안까지") (lo, hi): DERED only where the luma is at least lo..hi of the white's own (70th percentile),
+                                  # pulled a vein's size away from what is darker (the iris' rim, whose brown went grey); None = no gate (a cut's switch)
 EYE_WHITE_V2_CARUNCLE = 0.025   # (12/08) DERED leaves a disk of this x the face width round the inner corner (39 / 42) alone (the caruncle)
 EYE_WHITE_V2_RIM = (0.012, 0.022, 0.035)  # the band along the lower lid DERED leaves alone: full to [0], gone by [1] x the face width; faded within [2] of the corners
 
@@ -2458,6 +2460,17 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 ge_ = np.clip((0.055 - (Cr - crr_)) / 0.025, 0, 1)
                 keep_ = _lower_lid_keep(mC.shape, lm, wf, float(mC.shape[1]) / float(max(1, mY.shape[1]))) if lm is not None else np.zeros(mC.shape, np.float32)
                 f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * np.clip(mD_, 0, 1) * ge_ * (1.0 - keep_)
+                if EYE_WHITE_V2_DERED_YGATE is not None:
+                    selY_ = mY > 0.3
+                    if selY_.sum() > 20:
+                        lo_, hi_ = (float(x) for x in EYE_WHITE_V2_DERED_YGATE)
+                        refY_ = float(np.percentile(Y[selY_], 70))
+                        gY_ = np.clip((Y / max(1e-4, refY_) - lo_) / max(1e-3, hi_ - lo_), 0, 1).astype(np.float32)
+                        gY_ = cv2.erode(gY_, se)                       # a vein's size away from the iris' rim
+                        gY_ = cv2.GaussianBlur(gY_, (0, 0), max(0.5, 0.5 * r))
+                        if gY_.shape != f_.shape:
+                            gY_ = cv2.resize(gY_, (f_.shape[1], f_.shape[0]), interpolation=cv2.INTER_AREA)
+                        f_ = f_ * gY_
                 Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
                 Cb = Cb + 0.5 * f_ * np.clip(cbr_ - Cb, 0, None)
         except Exception:
