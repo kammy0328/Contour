@@ -2419,7 +2419,12 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
             if sel_.sum() > 30:
                 crr_ = float(np.percentile(Cr[sel_], 25))
                 cbr_ = float(np.percentile(Cb[sel_], 75))
-                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * wm_
+                # the mask's soft edge reaches the lid's waterline (darker and much redder than a vein): kept out, else it greys (JE_#2 f36 L lower lid)
+                y25_ = float(np.percentile(Y[sel_], 25))
+                gy_ = np.clip((Y - (y25_ - 0.10)) / 0.05, 0, 1)
+                ex_ = Cr - crr_
+                ge_ = np.clip((0.055 - ex_) / 0.025, 0, 1)
+                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * wm_ * gy_ * ge_
                 Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
                 Cb = Cb + f_ * np.clip(cbr_ - Cb, 0, None)
         except Exception:
