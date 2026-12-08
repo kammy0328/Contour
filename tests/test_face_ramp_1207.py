@@ -210,3 +210,26 @@ def test_blur_fft_same_as_opencv():
         assert got.shape == want.shape and got.dtype == want.dtype
         assert float(np.abs(got - want).max()) < 1e-5
     assert G._state.get("blur_fft", 0) - n0 == 16
+
+
+def test_grey_ring_morphology_same_as_opencv():
+    import cv2
+    from contour.retouch import gpuops as G
+    rng = np.random.default_rng(4)
+    old = G.CPU_BIN_AREA
+    G.CPU_BIN_AREA = 0
+    try:
+        for t in range(30):
+            H, W = int(rng.integers(40, 260)), int(rng.integers(40, 260))
+            f = np.zeros((H, W), np.uint8)
+            pts = (rng.random((5, 2)) * [W, H] * 4).astype(np.int32)
+            cv2.fillPoly(f, [pts], 255, lineType=cv2.LINE_AA, shift=2)
+            if t % 5 == 0:
+                f = (f * 0.6).astype(np.uint8)
+            k = cv2.getStructuringElement([cv2.MORPH_ELLIPSE, cv2.MORPH_RECT, cv2.MORPH_CROSS][t % 3],
+                                          (int(rng.integers(31, 160)) | 1, int(rng.integers(31, 160)) | 1))
+            it = 1 + (t % 4 == 0)
+            for op, fc in (("max", cv2.dilate), ("min", cv2.erode)):
+                assert np.array_equal(G._morph_grey_ring(f, k, None, it, None, op), fc(f, k, iterations=it)), (t, op)
+    finally:
+        G.CPU_BIN_AREA = old

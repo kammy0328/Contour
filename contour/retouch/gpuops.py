@@ -545,6 +545,91 @@ def _morph_crop(op, src, kernel, anchor, iterations, borderType):
     return out
 
 
+GREY_RING_MAX = int(os.environ.get("IWALY_GREY_RING_MAX", "40000000"))   # (12/08) pixel x element-row look-ups _morph_grey_ring may make (more: the row way)
+
+
+def _morph_grey_ring(src, kernel, anchor, iterations, borderType, op):
+    """(12/08, MAI_#1: neck_mask dilates its anti-aliased band by an ellipse 657 px wide: 2 to 5 s with the row way) dilate / erode of a uint8
+    picture that is mostly one value and 0 with a thin rim between (an anti-aliased polygon), by the elements _morph_binary_cpu takes: where
+    the picture's top value reaches, the dilation is that value (a two-valued dilation); where nothing reaches it is 0 (another); only on the
+    thin ring left is the max looked up, row by row of the element, in a table of running maxima of the picture's rows. An erosion is
+    255 - the dilation of 255 - the picture (OpenCV's border: 255 for an erosion, nothing for a dilation). The same numbers. Raises
+    LookupError where this does not apply or the ring is not thin."""
+    if (CPU_BIN_MIN <= 0 or not isinstance(src, np.ndarray) or src.ndim != 2 or src.dtype != np.uint8
+            or (borderType is not None and borderType != _cv2.BORDER_CONSTANT)):
+        raise LookupError
+    k = np.ones((3, 3), np.uint8) if kernel is None else np.asarray(kernel)
+    if k.ndim != 2 or k.size == 0 or max(k.shape) < CPU_BIN_MIN or k.shape[0] * k.shape[1] < CPU_BIN_AREA:
+        raise LookupError
+    kh, kw = k.shape
+    ax, ay = (kw // 2, kh // 2) if anchor is None or tuple(anchor) == (-1, -1) else (int(anchor[0]), int(anchor[1]))
+    if not (0 <= ax < kw and 0 <= ay < kh):
+        raise LookupError
+    half = np.full(kh, -1, np.int64)
+    for i in range(kh):
+        nz = np.flatnonzero(k[i])
+        if nz.size == 0:
+            continue
+        lo, hi = int(nz[0]) - ax, int(nz[-1]) - ax
+        if nz[-1] - nz[0] + 1 != nz.size or lo != -hi:
+            raise LookupError
+        half[i] = hi
+    if half[ay] < 0 or np.any(np.diff(half[:ay + 1]) < 0) or np.any(np.diff(half[ay:]) > 0):
+        raise LookupError
+    h, w = src.shape
+
+    def dil(g):
+        mx = int(g.max())
+        if mx == 0:
+            return np.zeros_like(g)
+        dA = _morph_binary_cpu((g == mx).view(np.uint8), k, anchor, 1, None, "max") > 0
+        dP = _morph_binary_cpu((g > 0).view(np.uint8), k, anchor, 1, None, "max") > 0
+        out = np.zeros_like(g)
+        out[dA] = mx
+        ry, rx = np.nonzero(dP & ~dA)
+        n = ry.size
+        if n == 0:
+            return out
+        rows = np.flatnonzero(half >= 0)
+        if n * rows.size > GREY_RING_MAX:
+            raise LookupError
+        # running maxima of the rows: T[j][y, x] = max g[y, x .. x + 2^j - 1]
+        T = [g]
+        j = 1
+        while (1 << j) <= min(w, 2 * int(half.max()) + 1):
+            p_ = T[-1]
+            s_ = 1 << (j - 1)
+            T.append(np.maximum(p_[:, :w - (1 << j) + 1], p_[:, s_:s_ + w - (1 << j) + 1]))
+            j += 1
+        best = np.zeros(n, np.uint8)
+        for i in rows:
+            yy = ry + (i - ay)
+            ok = (yy >= 0) & (yy < h)
+            if not ok.any():
+                continue
+            hd = int(half[i])
+            x0 = np.maximum(rx - hd, 0)
+            x1 = np.minimum(rx + hd, w - 1)
+            L = x1 - x0 + 1
+            jj = np.floor(np.log2(np.maximum(L, 1))).astype(np.int64)
+            yq = np.where(ok, yy, 0)
+            v = np.zeros(n, np.uint8)
+            for j_ in np.unique(jj[ok]):
+                sel = ok & (jj == j_)
+                t_ = T[int(j_)]
+                a_ = t_[yq[sel], x0[sel]]
+                b_ = t_[yq[sel], x1[sel] - (1 << int(j_)) + 1]
+                v[sel] = np.maximum(a_, b_)
+            np.maximum(best, v, out=best)
+        out[ry, rx] = best
+        return out
+
+    b = src
+    for _ in range(max(1, int(iterations or 1))):
+        b = dil(b) if op == "max" else (255 - dil(255 - b)).astype(np.uint8)
+    return b
+
+
 def _morph(op, src, kernel, dst=None, anchor=None, iterations=1, borderType=None, borderValue=None):
     _state["calls"] += 1
     if dst is None and borderValue is None:
@@ -570,6 +655,14 @@ def _morph_paths(op, src, kernel, dst=None, anchor=None, iterations=1, borderTyp
         try:
             r_ = _morph_binary_cpu(src, kernel, anchor, iterations, borderType, op)
             _state["cpu_bin"] = _state.get("cpu_bin", 0) + 1
+            return r_
+        except LookupError:
+            pass
+        except Exception:
+            _state["fail"] += 1
+        try:
+            r_ = _morph_grey_ring(src, kernel, anchor, iterations, borderType, op)
+            _state["cpu_ring"] = _state.get("cpu_ring", 0) + 1
             return r_
         except LookupError:
             pass
