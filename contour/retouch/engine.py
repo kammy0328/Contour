@@ -2314,7 +2314,7 @@ def eye_white_mask(lm: np.ndarray, rgb_f: np.ndarray) -> np.ndarray:
     return _feather(out, 0.003 * Wf)
 
 
-def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray) -> np.ndarray:
+def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray, shrink=None) -> np.ndarray:
     """The sclera of both eyes (EYE_WHITE_V2): inside each eye's landmark polygon (shrunk), the pixels that are light once thin dark lines are closed over (the white and its
     veins; the iris, the pupil and the lashes stay dark after the closing) and high in red; 0..1, soft by a pixel or two (nothing outside the eye)."""
     h, w = rgb_f.shape[:2]
@@ -2333,7 +2333,7 @@ def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray) -> np.ndarray:
         e = L[idx]
         c = e.mean(0)
         m = np.zeros((h, w), np.uint8)
-        _poly(m, c + (e - c) * EYE_WHITE_V2_SHRINK)
+        _poly(m, c + (e - c) * (EYE_WHITE_V2_SHRINK if shrink is None else float(shrink)))
         inside = m > 0
         if inside.sum() < 12:
             continue
@@ -2354,6 +2354,8 @@ EYE_WHITE_V2_GUARD = 2.0       # (11/24) how far from the iris nothing is filled
 EYE_WHITE_V2_FLAT = 0.0        # (11/24) 0..1: the white's colour evened to its own local level after the vein filling (faint red lines left); 0 = as before
 EYE_WHITE_V2_CAP = (0.10, 0.05)  # most a vein's luma is lifted / its red (Cr) taken down
 EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: the white's red taken to its cleanest quarter (soft wide red lines), the lower-lid band kept; 0 = as before (a cut's switch)
+EYE_WHITE_V2_DERED_SHRINK = 0.98  # (12/08) DERED's white from the landmark polygon shrunk this little (the vein fill's 0.88 left the corners out); None = the vein fill's
+EYE_WHITE_V2_CARUNCLE = 0.025   # (12/08) DERED leaves a disk of this x the face width round the inner corner (39 / 42) alone (the caruncle)
 EYE_WHITE_V2_RIM = (0.012, 0.022, 0.035)  # the band along the lower lid DERED leaves alone: full to [0], gone by [1] x the face width; faded within [2] of the corners
 
 
@@ -2376,11 +2378,16 @@ def _lower_lid_keep(shape, lm, wf: float, sc: float) -> np.ndarray:
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
         dc = np.minimum(np.hypot(xx - P[0, 0], yy - P[0, 1]), np.hypot(xx - P[-1, 0], yy - P[-1, 1]))
         kb = kb * np.clip(dc / max(1e-3, rc), 0, 1)
+        # the inner corner's caruncle (pink flesh, not a vein) kept whole: a soft disk round landmark 39 / 42
+        if EYE_WHITE_V2_CARUNCLE:
+            rr = float(EYE_WHITE_V2_CARUNCLE) * wfc
+            di = np.hypot(xx - P[-1, 0], yy - P[-1, 1])
+            kb = np.maximum(kb, np.clip((1.5 * rr - di) / max(1e-3, 0.5 * rr), 0, 1))
         out = np.maximum(out, kb)
     return out
 
 
-def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float, lm=None):
+def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float, lm=None, mC2=None):
     """Only the veins: a thin dark line in the luma is closed over (grey closing) and a thin red line in Cr opened away (grey opening), at the size of a vein; the white's own
     shading, its highlight and everything round it stay as they are (no lift, no bleach, no edge)."""
     if float(mY.max()) < 0.05:
@@ -2440,13 +2447,14 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
         # 침범"), from the landmarks' lower-lid line, fading out towards the eye's corners where the veins gather (a gate by the white's luma and thickness, tried
         # before, still greyed the rim and left the corners); and what is far redder than the white (lid skin inside the mask's soft edge)
         try:
-            sel_ = mC > 0.5
+            mD_ = mC if mC2 is None else np.maximum(mC, mC2)
+            sel_ = mD_ > 0.5
             if sel_.sum() > 30:
-                crr_ = float(np.percentile(Cr[sel_], 25))
-                cbr_ = float(np.percentile(Cb[sel_], 60))
+                crr_ = float(np.percentile(Cr[mC > 0.5], 25)) if (mC > 0.5).sum() > 30 else float(np.percentile(Cr[sel_], 25))
+                cbr_ = float(np.percentile(Cb[mC > 0.5], 60)) if (mC > 0.5).sum() > 30 else float(np.percentile(Cb[sel_], 60))
                 ge_ = np.clip((0.055 - (Cr - crr_)) / 0.025, 0, 1)
                 keep_ = _lower_lid_keep(mC.shape, lm, wf, float(mC.shape[1]) / float(max(1, mY.shape[1]))) if lm is not None else np.zeros(mC.shape, np.float32)
-                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * np.clip(mC, 0, 1) * ge_ * (1.0 - keep_)
+                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * np.clip(mD_, 0, 1) * ge_ * (1.0 - keep_)
                 Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
                 Cb = Cb + 0.5 * f_ * np.clip(cbr_ - Cb, 0, None)
         except Exception:
@@ -5859,6 +5867,9 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 job.masks["teeth"] = get("teeth", lambda: teeth_mask(lm, base()["rgbf"])) * fw
             if v["eye_white"] > 1e-4 and (EYE_WHITE_MIN_WF is None or float(job.wf_src) >= float(EYE_WHITE_MIN_WF)):
                 job.masks["eyew"] = get("eyew", lambda: eye_white_mask(lm, base()["rgbf"])) * fw
+                if EYE_WHITE_V2 > 1e-4 and EYE_WHITE_V2_DERED > 1e-6 and EYE_WHITE_V2_DERED_SHRINK is not None:
+                    # (12/08) DERED's own white: the landmark polygon less shrunk, so the eye's corners (where the user's veins are) are in it
+                    job.masks["eyew2"] = get("eyew2", lambda: _eye_white_mask_v2(lm, base()["rgbf"], EYE_WHITE_V2_DERED_SHRINK), f"{float(EYE_WHITE_V2_DERED_SHRINK):.3f}") * fw
         if body_on:
             # body skin (1.23): its own area, apart from the face's regions (retouch.bodyskin)
             try:
@@ -11779,7 +11790,7 @@ def _part_takeback(Y, Cb, Cr, Y0, Cb0, Cr0, rf, M, src=None, dY0=None):
         ok = getattr(j, "_part_ok", None)
         wf = float(getattr(j, "_part_wf", 0.0))
         own = None
-        for nm_ in ("lips", "teeth", "eyew"):
+        for nm_ in ("lips", "teeth", "eyew", "eyew2"):
             if j.masks.get(nm_) is not None:
                 o_ = np.clip(M(j.masks[nm_], (hY, wY)).astype(np.float32), 0, 1)
                 own = o_ if own is None else np.maximum(own, o_)
@@ -14203,7 +14214,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     lmw_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
                 except Exception:
                     lmw_ = None
-            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mY, mC, wf, cs, k, lm=lmw_)
+            mC2_ = M(job.masks["eyew2"], (hC, wC)) if job.masks.get("eyew2") is not None else None
+            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mY, mC, wf, cs, k, lm=lmw_, mC2=mC2_)
         elif "eyew" in job.masks and v["eye_white"] > 1e-4:
             # thin red veins: even out locally first
             rr = max(1, int(round(0.012 * wf)))

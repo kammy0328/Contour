@@ -129,3 +129,18 @@ def test_eye_white_dered_takes_a_corner_vein_keeps_the_white_tint(monkeypatch):
     b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0)
     assert float(b[2][29:32, 20:40].mean()) < float(a[2][29:32, 20:40].mean()) - 0.015
     assert np.allclose(b[2][40:48, 20:60], a[2][40:48, 20:60], atol=1e-3)     # the white's own tint
+
+
+def test_eye_white_dered_wider_mask_reaches_the_corner_and_keeps_the_caruncle(monkeypatch):
+    h, w = 60, 80
+    Y = np.full((h, w), 0.8, np.float32)
+    Cb = np.full((h, w), -0.01, np.float32)
+    Cr = np.full((h, w), 0.01, np.float32)
+    Cr[26:34, 12:20] = 0.035                                         # red at the outer corner (36 at x 10)
+    Cr[26:34, 62:70] = 0.035                                         # pink at the inner corner (39 at x 70)
+    m = np.zeros((h, w), np.float32); m[14:46, 22:58] = 1.0           # the vein fill's (shrunk) white: the corners outside it
+    m2 = np.zeros((h, w), np.float32); m2[12:48, 10:72] = 1.0         # DERED's own white
+    monkeypatch.setattr(RE, "EYE_WHITE_V2_DERED", 1.0)
+    b = RE._eye_white_apply_v2(Y.copy(), Cb.copy(), Cr.copy(), m, m, 400.0, 1.0, 1.0, lm=_lm_one_eye(), mC2=m2)
+    assert float(b[2][27:33, 14:19].mean()) < 0.025                   # the outer corner's red comes down
+    assert float(b[2][28:32, 66:70].mean()) > 0.033                   # the caruncle stays
