@@ -229,5 +229,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.38.1: 큰 얼굴 속도 2차(두 값/회색 고리 모폴로지, 블러·모폴로지 0 아닌 영역만, 넓은 블러 FFT) R32 64케이스 전부 동일 (12/08)"
+ },
+ {
+  "tree": "643d51bffe09",
+  "code": "af56a8347651",
+  "run": "R41_scale",
+  "at": "2026-12-09 23:51:20",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "bigface-scale-1209 (fold-valley-1208 b095f8a + APPLY_SCALE_WF / _pxs / APPLY_SCALE_UP, 새 스위치 기본 꺼짐) R41 64케이스 전부 동일 (12/09)"
  }
 ]

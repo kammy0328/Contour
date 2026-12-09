@@ -99,6 +99,7 @@ class Job:
     bdet: Optional[dict] = None            # the body's spot candidates of this frame (retouch.bodyspots)
     bmarks: Optional[list] = None          # the operator's body spot marks as they lie on this frame
     fmarks: Optional[list] = None          # the operator's face spot marks on this frame (FACE_MARKS: norm_face_marks entries)
+    fkeeps: Optional[list] = None          # (12/08) the operator's face keep marks on this frame (kind "keep"): left as the picture has them
     fhands: Optional[tuple] = None         # (FACE_MARK_HANDS) the hands' area on this frame where the job has face marks: ((h, w) of the analysis picture, (y0, y1, x0, x1), 0..1 there)
     forehead_hold: Optional[float] = None  # the forehead's hold from the skin stage of this frame (SKIN_FOREHEAD_HOLD / SKIN_FOREHEAD_AUTO); None = SKIN_FOREHEAD_HOLD
     forehead_cover: Optional[float] = None # how much of the lower forehead hair covers on this frame (SKIN_FOREHEAD_AUTO), for the record
@@ -996,7 +997,60 @@ def face_owned(st, t: int, p: int, lm: np.ndarray, alpha: np.ndarray, shape, sx:
 COVER_SEGS = ("upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r", "thigh_l", "thigh_r", "calf_l", "calf_r")
 
 
+# (12/08, IZNA IWALY 1207 SEBI_#2 f28 / JM_#4 f22, the user: "코옆 음영 보정 삭제", "팔자주름은 보정하되 그림자는 안 뭉개지게": the nasolabial stage lifted
+# the shade right beside the nose wings by up to 8.7 levels, a light crescent; holding the wings out of its band only shrank it) beside each nose wing
+# (landmark 31 / 35 moved out from the nose's tip 33 by [0] of the face width), in a disk of [1] of the face width (soft over a third of it), the change
+# the stages made to the luma between the fine texture's scale (max 1 px, [2] of the face width) and the face's broad light ([3] of the face width) is taken
+# back: the shade's shape stays as it came in, the skin's texture work and the broad tone stay. A cut's switch; None = off (default, as before).
+NOSE_SHADE_KEEP = None        # e.g. (0.035, 0.075, 0.003, 0.06)
+
+
+def _nose_shade_zone(job, shape, y_per_src):
+    """0..1 at shape: the soft disks beside the nose wings (NOSE_SHADE_KEEP), or None."""
+    L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+    if not np.isfinite(L[[31, 33, 35, 0, 16]]).all():
+        return None
+    wf = float(np.hypot(*(L[16] - L[0])))
+    if wf < 20:
+        return None
+    out_, rad_ = float(NOSE_SHADE_KEEP[0]) * wf, float(NOSE_SHADE_KEEP[1]) * wf
+    h, w = shape
+    m = np.zeros(shape, np.uint8)
+    for i in (31, 35):
+        v = L[i] - L[33]
+        n = float(np.hypot(*v))
+        c = L[i] + (v / n * out_ if n > 1e-3 else 0.0)
+        cv2.circle(m, (int(round(c[0])), int(round(c[1]))), max(1, int(round(rad_))), 255, -1)
+    r = _roi(m.astype(np.float32), int(rad_) + 8)
+    if r is None:
+        return None
+    return cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), max(1.0, rad_ / 3.0))
+
+
+def _shade_band(d, w, wf):
+    """d's part between the texture's scale and the broad light's (NOSE_SHADE_KEEP [2], [3]), on w's region (the rest 0)."""
+    r = _roi(w, int(3 * float(NOSE_SHADE_KEEP[3]) * wf) + 8)
+    out = np.zeros_like(d, dtype=np.float32)
+    if r is None:
+        return out
+    y0, y1, x0, x1 = r
+    dc = d[y0:y1, x0:x1].astype(np.float32)
+    lo = cv2.GaussianBlur(dc, (0, 0), max(1.0, float(NOSE_SHADE_KEEP[2]) * wf))
+    hi = cv2.GaussianBlur(dc, (0, 0), max(2.0, float(NOSE_SHADE_KEEP[3]) * wf))
+    out[y0:y1, x0:x1] = lo - hi
+    return out
+
+
+FACE_KEEP_SPOT = None   # (12/08) (lo, hi, grow): a keep mark keeps only the dark spot in it (darker than its surroundings by lo..hi, grown by grow x the blur's size); None = the whole disk
+
+
 LIMB_FALSE = 0.65     # share of the parser's face skin a limb may hide before it is taken for a wrong limb
+# (12/08, IZNA IWALY 1207 KOKO_#2 f18..f26: the raised arm stands behind the head in profile; its capsule lay over the face's front (nose, lips,
+# front cheek), a third of the face's sure skin, under LIMB_FALSE, and the skin mask lost the front of the face: the retouch came off there)
+# (lo, hi): where the parser is sure of this face's skin (lo .. hi, times its trust) the limb cover is given back to the face, also when less than
+# LIMB_FALSE of the face is hidden. The arm beside the face (no face skin to the parser) stays covered. A forearm the parser takes for the face
+# (cuts 032, 033, 035) would be given back too, so it is a cut's switch. None = off (default, as before).
+LIMB_PARSE_TRIM = None
 HAND_RAW_MIN = 2.2    # confidence of the whole-body model's hand points to count as a hand in front of a face (1.5 took
                       # hands that are not in the picture for real: in the close-up of cut 069 both "hands" sat on the
                       # lower face (1.4 and 1.7), and mouth, chin and jaw lost their retouch; real ones are 2.6 and up)
@@ -2263,7 +2317,7 @@ def eye_white_mask(lm: np.ndarray, rgb_f: np.ndarray) -> np.ndarray:
     return _feather(out, 0.003 * Wf)
 
 
-def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray) -> np.ndarray:
+def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray, shrink=None) -> np.ndarray:
     """The sclera of both eyes (EYE_WHITE_V2): inside each eye's landmark polygon (shrunk), the pixels that are light once thin dark lines are closed over (the white and its
     veins; the iris, the pupil and the lashes stay dark after the closing) and high in red; 0..1, soft by a pixel or two (nothing outside the eye)."""
     h, w = rgb_f.shape[:2]
@@ -2282,7 +2336,7 @@ def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray) -> np.ndarray:
         e = L[idx]
         c = e.mean(0)
         m = np.zeros((h, w), np.uint8)
-        _poly(m, c + (e - c) * EYE_WHITE_V2_SHRINK)
+        _poly(m, c + (e - c) * (EYE_WHITE_V2_SHRINK if shrink is None else float(shrink)))
         inside = m > 0
         if inside.sum() < 12:
             continue
@@ -2293,18 +2347,92 @@ def _eye_white_mask_v2(lm: np.ndarray, rgb_f: np.ndarray) -> np.ndarray:
         wr = np.clip((Rc - rlo) / max(rhi - rlo, 0.02), 0, 1)
         wm = (wy * wr * inside).astype(np.float32)
         wm = cv2.morphologyEx(wm, cv2.MORPH_OPEN, se)
+        if EYE_WHITE_V2_IRIS_OUT > 0:
+            # (12/08, JE_#2): the iris taken out whole: its dark part (under the white's 40th luma percentile x 0.8), closed over its catchlights at
+            # EYE_WHITE_V2_IRIS_OUT x the face width, the largest piece's convex hull, grown by 0.6 x the closing's size
+            core_ = np.zeros((h, w), np.uint8)
+            _poly(core_, c + (e - c) * 0.75)                  # off the lids' lashes
+            dk_ = ((Yl < 0.8 * ylo) & (core_ > 0)).astype(np.uint8)
+            kr_ = max(1, int(round(float(EYE_WHITE_V2_IRIS_OUT) * Wf)))
+            dk_ = cv2.morphologyEx(dk_, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr_ + 1, 2 * kr_ + 1)))
+            n_, lab_, stt_, _ = cv2.connectedComponentsWithStats(dk_, connectivity=8)
+            if n_ > 1:
+                big_ = 1 + int(np.argmax(stt_[1:, cv2.CC_STAT_AREA]))
+                ir_ = (lab_ == big_).astype(np.uint8)
+                cs_, _ = cv2.findContours(ir_, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if cs_:
+                    cv2.fillConvexPoly(ir_, cv2.convexHull(np.vstack(cs_)), 1)   # a catchlight on the iris' rim leaves a notch: the hull fills it
+                gr_ = max(1, int(round(0.6 * kr_)))
+                ir_ = cv2.dilate(ir_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gr_ + 1, 2 * gr_ + 1)))
+                wm = wm * (1 - ir_.astype(np.float32))
+        if EYE_WHITE_V2_CORNER_ONLY:
+            # (12/08, JE_#2 "동그라미가 눈동자 안까지"): the iris' catchlight is light and red-free like the white and was taken as white; the white
+            # always reaches an eye corner, a catchlight never: only the parts within EYE_WHITE_V2_CORNER_ONLY x the eye's width of a corner stay
+            n_, lab_ = cv2.connectedComponents((wm > 0.25).astype(np.uint8), connectivity=8)
+            if n_ > 1:
+                ew_ = float(np.hypot(*(e[3] - e[0])))
+                keep_ = np.zeros(n_, bool)
+                yy_, xx_ = np.nonzero(lab_)
+                ll_ = lab_[yy_, xx_]
+                dc_ = np.minimum(np.hypot(xx_ - e[0, 0], yy_ - e[0, 1]), np.hypot(xx_ - e[3, 0], yy_ - e[3, 1]))
+                near_ = dc_ < float(EYE_WHITE_V2_CORNER_ONLY) * ew_
+                keep_[np.unique(ll_[near_])] = True
+                keep_[0] = False
+                grow_ = cv2.dilate(keep_[lab_].astype(np.uint8), se)
+                wm = wm * grow_
         out = np.maximum(out, wm * inside)
     return np.clip(cv2.GaussianBlur(out, (0, 0), max(0.6, 0.0015 * Wf)), 0, 1)
 
 
+EYE_WHITE_V2_CORNER_ONLY = 0.0   # (12/08) > 0: the white mask keeps only its parts within this x the eye's width of an eye corner (a catchlight in the iris is no white); 0 = off (a cut's switch)
+EYE_WHITE_V2_YSMOOTH = 0.0      # (12/09) 0..1: the white's luma (and red) detail evened to its local level, the dotted veins in a shadowed white; 0 = off (a cut's switch)
+EYE_WHITE_V2_RIM_ALL = False     # (12/09, JE_#2 / JE_#3 "눈 아래 회색"): the band along the lower lid is left alone by every part of the white's work (the veins' luma
+                                 # fill lifted the white's dark lower edge, the colour work took its pink), into the corners too; False = only DERED keeps it, freed at the corners
+EYE_WHITE_V2_IRIS_OUT = 0.0     # (12/08) > 0: the iris (with its catchlights, closed at this x the face width) taken out of the white mask; 0 = off (a cut's switch)
+EYE_WHITE_V2_WIDE_FILL = False   # (12/08, JE_#2 "핏줄 아직도"): the veins' luma fill uses DERED's wider white too (the vein fill's own 0.88 left the outer corners' dark lines); False = off
 EYE_WHITE_V2_VEIN = 0.006      # of the face width: the widest vein (the closing / opening size)
 EYE_WHITE_V2_GUARD = 2.0       # (11/24) how far from the iris nothing is filled, in veins' sizes (2: as on 11/24 g; INT_c001 f119: the white beside the iris is narrow
                                # and its veins stayed); 0 = no guard
 EYE_WHITE_V2_FLAT = 0.0        # (11/24) 0..1: the white's colour evened to its own local level after the vein filling (faint red lines left); 0 = as before
 EYE_WHITE_V2_CAP = (0.10, 0.05)  # most a vein's luma is lifted / its red (Cr) taken down
+EYE_WHITE_V2_DERED = 0.0       # (12/08) 0..1: the white's red taken to its cleanest quarter (soft wide red lines), the lower-lid band kept; 0 = as before (a cut's switch)
+EYE_WHITE_V2_DERED_SHRINK = 0.98  # (12/08) DERED's white from the landmark polygon shrunk this little (the vein fill's 0.88 left the corners out); None = the vein fill's
+EYE_WHITE_V2_DERED_YGATE = None   # (12/08, JE_#2 "동그라미가 눈동자 안까지") (lo, hi): DERED only where the luma is at least lo..hi of the white's own (70th percentile),
+                                  # pulled a vein's size away from what is darker (the iris' rim, whose brown went grey); None = no gate (a cut's switch)
+EYE_WHITE_V2_CARUNCLE = 0.025   # (12/08) DERED leaves a disk of this x the face width round the inner corner (39 / 42) alone (the caruncle)
+EYE_WHITE_V2_RIM = (0.012, 0.022, 0.035)  # the band along the lower lid DERED leaves alone: full to [0], gone by [1] x the face width; faded within [2] of the corners
 
 
-def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float):
+def _lower_lid_keep(shape, lm, wf: float, sc: float, corners: bool = True) -> np.ndarray:
+    """1 along each eye's lower-lid line (landmarks 36-41-40-39 / 45-46-47-42) out to EYE_WHITE_V2_RIM[0] x the face width, 0 by [1]; faded to 0 within [2] x the
+    face width of the eye's two corners (the corners' veins are to go)."""
+    h, w = int(shape[0]), int(shape[1])
+    out = np.zeros((h, w), np.float32)
+    L = np.asarray(lm, np.float32)[:, :2] * float(sc)
+    wfc = float(wf) * float(sc)
+    r0, r1, rc = (float(x) * wfc for x in EYE_WHITE_V2_RIM)
+    for chain in ((36, 41, 40, 39), (45, 46, 47, 42)):
+        P = L[list(chain)]
+        if not np.isfinite(P).all():
+            continue
+        line = np.full((h, w), 255, np.uint8)
+        cv2.polylines(line, [np.round(P).astype(np.int32)], False, 0, 1)
+        d = cv2.distanceTransform(line, cv2.DIST_L2, 3)
+        kb = np.clip((r1 - d) / max(1e-3, r1 - r0), 0, 1)
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        dc = np.minimum(np.hypot(xx - P[0, 0], yy - P[0, 1]), np.hypot(xx - P[-1, 0], yy - P[-1, 1]))
+        if corners:
+            kb = kb * np.clip(dc / max(1e-3, rc), 0, 1)
+        # the inner corner's caruncle (pink flesh, not a vein) kept whole: a soft disk round landmark 39 / 42
+        if EYE_WHITE_V2_CARUNCLE:
+            rr = float(EYE_WHITE_V2_CARUNCLE) * wfc
+            di = np.hypot(xx - P[-1, 0], yy - P[-1, 1])
+            kb = np.maximum(kb, np.clip((1.5 * rr - di) / max(1e-3, 0.5 * rr), 0, 1))
+        out = np.maximum(out, kb)
+    return out
+
+
+def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.ndarray, mC: np.ndarray, wf: float, cs: float, k: float, lm=None, mC2=None):
     """Only the veins: a thin dark line in the luma is closed over (grey closing) and a thin red line in Cr opened away (grey opening), at the size of a vein; the white's own
     shading, its highlight and everything round it stay as they are (no lift, no bleach, no edge)."""
     if float(mY.max()) < 0.05:
@@ -2327,6 +2455,17 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 up = up * (1.0 - near_.astype(np.float32))
     except Exception:
         pass
+    rimY_ = rimC_ = None
+    if EYE_WHITE_V2_RIM_ALL and lm is not None:
+        try:
+            rimY_ = _lower_lid_keep(mY.shape, lm, wf, 1.0, corners=False)
+            rimC_ = _lower_lid_keep(mC.shape, lm, wf, float(mC.shape[1]) / float(max(1, mY.shape[1])), corners=False)
+            mY = mY * (1.0 - rimY_)
+            mC = mC * (1.0 - rimC_)
+            if mC2 is not None:
+                mC2 = mC2 * (1.0 - rimC_)
+        except Exception:
+            rimY_ = rimC_ = None
     rc = max(1, int(round(r * cs)))
     sec = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rc + 1, 2 * rc + 1))
     Cro = cv2.morphologyEx(Cr.astype(np.float32), cv2.MORPH_OPEN, sec)
@@ -2357,6 +2496,56 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 Cb = Cb + f_ * np.clip(Cbl_ - Cb, 0, EYE_WHITE_V2_CAP[1])
         except Exception:
             pass
+    if EYE_WHITE_V2_DERED > 1e-6:
+        # (12/08, IZNA IWALY 1207 JE_#2 / JE_#3, "실핏줄 더 지워져야": the red lines left are softer and wider than the vein opening above) the white's red taken to the
+        # clean part of the same white: Cr to the white's own lower quartile, Cb half way to a little past its median; the luma is not touched. Kept out: the band
+        # along the lower lid (the white's shadowed rim and the waterline are naturally pink: taken to the white's level they went grey, the user: "회색이 눈 아래까지
+        # 침범"), from the landmarks' lower-lid line, fading out towards the eye's corners where the veins gather (a gate by the white's luma and thickness, tried
+        # before, still greyed the rim and left the corners); and what is far redder than the white (lid skin inside the mask's soft edge)
+        try:
+            mD_ = mC if mC2 is None else np.maximum(mC, mC2)
+            sel_ = mD_ > 0.5
+            if sel_.sum() > 30:
+                crr_ = float(np.percentile(Cr[mC > 0.5], 25)) if (mC > 0.5).sum() > 30 else float(np.percentile(Cr[sel_], 25))
+                cbr_ = float(np.percentile(Cb[mC > 0.5], 60)) if (mC > 0.5).sum() > 30 else float(np.percentile(Cb[sel_], 60))
+                ge_ = np.clip((0.055 - (Cr - crr_)) / 0.025, 0, 1)
+                keep_ = _lower_lid_keep(mC.shape, lm, wf, float(mC.shape[1]) / float(max(1, mY.shape[1]))) if lm is not None else np.zeros(mC.shape, np.float32)
+                f_ = k * float(np.clip(EYE_WHITE_V2_DERED, 0, 1)) * np.clip(mD_, 0, 1) * ge_ * (1.0 - keep_)
+                if EYE_WHITE_V2_DERED_YGATE is not None:
+                    selY_ = mY > 0.3
+                    if selY_.sum() > 20:
+                        lo_, hi_ = (float(x) for x in EYE_WHITE_V2_DERED_YGATE)
+                        refY_ = float(np.percentile(Y[selY_], 70))
+                        gY_ = np.clip((Y / max(1e-4, refY_) - lo_) / max(1e-3, hi_ - lo_), 0, 1).astype(np.float32)
+                        gY_ = cv2.erode(gY_, se)                       # a vein's size away from the iris' rim
+                        gY_ = cv2.GaussianBlur(gY_, (0, 0), max(0.5, 0.5 * r))
+                        if gY_.shape != f_.shape:
+                            gY_ = cv2.resize(gY_, (f_.shape[1], f_.shape[0]), interpolation=cv2.INTER_AREA)
+                        f_ = f_ * gY_
+                Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
+                Cb = Cb + 0.5 * f_ * np.clip(cbr_ - Cb, 0, None)
+        except Exception:
+            pass
+    if EYE_WHITE_V2_YSMOOTH > 1e-6:
+        # (12/09, JE_#2 "눈 핏줄 삭제해", the white under the bangs' shadow: dotted veins that are more luma than red) the white's luma detail evened to its
+        # own local level (a blur over the white only, so the iris and the lids do not bleed in), by this share; the band along the lower lid stays out
+        # when RIM_ALL took it out of mY above
+        try:
+            wm_ = np.clip(mY, 0, 1).astype(np.float32)
+            if float(wm_.max()) > 0.05:
+                sg_ = max(0.8, 0.005 * wf)
+                den_ = cv2.GaussianBlur(wm_, (0, 0), sg_) + 1e-4
+                Yl_ = cv2.GaussianBlur((Y * wm_).astype(np.float32), (0, 0), sg_) / den_
+                core_ = np.clip((wm_ - 0.3) / 0.5, 0, 1)
+                Y = Y + k * float(np.clip(EYE_WHITE_V2_YSMOOTH, 0, 1)) * core_ * np.clip(Yl_ - Y, -0.04, EYE_WHITE_V2_CAP[0])
+                rs_ = lambda a: a if a.shape == Cr.shape else cv2.resize(a, (Cr.shape[1], Cr.shape[0]), interpolation=cv2.INTER_AREA)
+                sgc_ = max(0.6, sg_ * Cr.shape[1] / float(Y.shape[1]))
+                wc_ = rs_(wm_)
+                Crl_ = cv2.GaussianBlur((Cr * wc_).astype(np.float32), (0, 0), sgc_) / (cv2.GaussianBlur(wc_, (0, 0), sgc_) + 1e-4)
+                Cr = Cr + k * float(np.clip(EYE_WHITE_V2_YSMOOTH, 0, 1)) * rs_(core_) * np.clip(Crl_ - Cr, -EYE_WHITE_V2_CAP[1], 0)
+        except Exception:
+            import traceback
+            traceback.print_exc()
     if EYE_WHITE_V2_LIFT > 1e-6:
         Y = Y + k * mY * EYE_WHITE_V2_LIFT * (1 - Y)
     return Y, Cb, Cr
@@ -3066,6 +3255,7 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
             jj.body_size = float(np.clip(getattr(pp, "body_blemish_size", 40.0) / 100.0, 0, 1))
             jj.bmarks = _body_marks(st, j.p, t, pp, jj.v)
             jj.fmarks = _face_marks_on(pp, t)
+            jj.fkeeps = _face_marks_on(pp, t, "keep")
             if jj.fmarks and FACE_MARK_HANDS > 0 and jj.face is not None:
                 try:
                     px_ = tracker.proxy
@@ -3673,12 +3863,13 @@ def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool 
         return None
 
 
-def _face_marks_on(pp, t: int) -> Optional[list]:
-    """The person's face spot marks that are on frame t (None: none)."""
+def _face_marks_on(pp, t: int, kind: str = "remove") -> Optional[list]:
+    """The person's face spot marks of this kind ("remove", "keep") that are on frame t (None: none)."""
     ms = getattr(pp, "face_marks", None)
     if not ms or FACE_MARKS <= 0:
         return None
-    out = [m for m in ms if int(m.get("t0", 0)) <= int(t) and (int(m.get("t1", -1)) < 0 or int(t) <= int(m.get("t1", -1)))]
+    out = [m for m in ms if str(m.get("kind", "remove")) == kind
+           and int(m.get("t0", 0)) <= int(t) and (int(m.get("t1", -1)) < 0 or int(t) <= int(m.get("t1", -1)))]
     return out or None
 
 
@@ -3769,15 +3960,16 @@ def _mark_fade(m, L, P, wf) -> float:
     return g
 
 
-def face_mark_disks(job, shape, y_per_src: float, wf: float, grow: float = 1.0) -> Optional[np.ndarray]:
-    """0..1 at `shape` (the Y plane): the job's face marks on this frame, soft disks (their radius times `grow`); None when there are none or
-    the face is not there."""
-    if not getattr(job, "fmarks", None) or job.face is None or wf <= 0:
+def face_mark_disks(job, shape, y_per_src: float, wf: float, grow: float = 1.0, marks: Optional[list] = None) -> Optional[np.ndarray]:
+    """0..1 at `shape` (the Y plane): the job's face marks on this frame (or the marks given), soft disks (their radius times `grow`); None when
+    there are none or the face is not there."""
+    ms_ = getattr(job, "fmarks", None) if marks is None else marks
+    if not ms_ or job.face is None or wf <= 0:
         return None
     L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
     hY, wY = shape
     out = None
-    for m in job.fmarks:
+    for m in ms_:
         try:
             tri = [int(x) for x in m["tri"]]
             P = L[tri]
@@ -3957,7 +4149,7 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
                     cut_ = 1.0 - zone_ * (1.0 - cut_)
                 d_ = d_ * cut_
                 hole = d_ > 0.08
-    sig = float(np.clip(GRAIN_SIGMA * _ph(hY) / 1080.0 * 0.5, 0.6, 1.2))     # (what is finer than about half the grain band stays)
+    sig = float(np.clip(GRAIN_SIGMA * _ph(hY) / 1080.0 * 0.5, 0.6 / _pxs(), 1.2 / _pxs()))     # (what is finer than about half the grain band stays; _pxs: APPLY_SCALE_WF)
     # (11/30 BTv1 f128, the user: the spot gone but "a grey round mask" there) the whole disk was laid on the membrane: the skin in it that was
     # no spot at all went flat and, its colour taken from a ring that holds the shade beside the nose, paler and greyer than the bridge. Now
     # only the spot's own pixels move: those darker than the membrane (the scab) or redder (its flush), by as much as they are off, never past
@@ -5194,6 +5386,10 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         hid = float((sure * cv_).sum()) / max(sk_, 1.0)
                         if sk_ > 50 and hid > LIMB_FALSE:
                             cv_ = (cv_ * (1.0 - sure)).astype(np.float32)
+                        elif LIMB_PARSE_TRIM is not None and float(fmaps.get("trust", 0)) > 0:
+                            lo_, hi_ = float(LIMB_PARSE_TRIM[0]), float(LIMB_PARSE_TRIM[1])
+                            tr_ = np.clip((np.asarray(fmaps["skin"], np.float32) - lo_) / max(1e-6, hi_ - lo_), 0.0, 1.0) * float(fmaps.get("trust", 1.0))
+                            cv_ = (cv_ * (1.0 - tr_)).astype(np.float32)
                     if cv_ is not None:
                         state["prob"] = state["prob"] * (1.0 - cv_)
                     state["cover"] = cv_
@@ -5758,6 +5954,9 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 job.masks["teeth"] = get("teeth", lambda: teeth_mask(lm, base()["rgbf"])) * fw
             if v["eye_white"] > 1e-4 and (EYE_WHITE_MIN_WF is None or float(job.wf_src) >= float(EYE_WHITE_MIN_WF)):
                 job.masks["eyew"] = get("eyew", lambda: eye_white_mask(lm, base()["rgbf"])) * fw
+                if EYE_WHITE_V2 > 1e-4 and EYE_WHITE_V2_DERED > 1e-6 and EYE_WHITE_V2_DERED_SHRINK is not None:
+                    # (12/08) DERED's own white: the landmark polygon less shrunk, so the eye's corners (where the user's veins are) are in it
+                    job.masks["eyew2"] = get("eyew2", lambda: _eye_white_mask_v2(lm, base()["rgbf"], EYE_WHITE_V2_DERED_SHRINK), f"{float(EYE_WHITE_V2_DERED_SHRINK):.3f}") * fw
         if body_on:
             # body skin (1.23): its own area, apart from the face's regions (retouch.bodyskin)
             try:
@@ -5841,6 +6040,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                             job.bdet = get("bdet", mk_bdet, bkey, btok)
                         job.bmarks = _body_marks(st, p, t, pp, v)
                         job.fmarks = _face_marks_on(pp, t)
+                        job.fkeeps = _face_marks_on(pp, t, "keep")
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -7240,7 +7440,7 @@ def _spot_fill(Y, Cb, Cr, mY, S, Sred, k: float, size: float, cs: float, plane_h
     # back, _keep_fine) where the flaw is only likely; where it is sure, only what is finer than DET_FINE, because
     # a small spot's sharp core is in that band and stayed as a dot. Nothing is put in its place
     # (plane_h: the plane's height when Y is only a piece of it: the grain band follows the plane, not the piece)
-    sig_g = float(np.clip(GRAIN_SIGMA * (plane_h or _ph(Y.shape[0])) / 1080.0, 0.8, 2.4))
+    sig_g = float(np.clip(GRAIN_SIGMA * (plane_h or _ph(Y.shape[0])) / 1080.0, 0.8 / _pxs(), 2.4 / _pxs()))
     Ys = cv2.GaussianBlur(roi, (0, 0), sig_f)
     if sig_g > sig_f * 1.2:
         sure = _ss(DET_SURE[0], DET_SURE[1], sp)
@@ -7965,6 +8165,34 @@ def _naso_pres_job(job, Y: np.ndarray, wf: float, scale: float) -> float:
         except Exception:
             pass
     return float(pj)
+
+
+FOLD_VALLEY = None                 # (12/08: back to a cut's switch, the regression set changed with it on by default (R36: 12 cases, up to 7 levels); IWALY 1207 sets (0.12, 1.0, 0.002)) (12/08, IZNA IWALY 1207 JM_#4 / MAI_#1 / MAI_#2 / MAI_#3_1 / SEBI_#2, user: "볼에 마스크 모양이 선명하고 밝게") (size, share, slack):
+                           # the nasolabial / mouth-line stages lift the luma no more than the valley that is there: share x (the closing of the
+                           # picture by an ellipse size x the face width - the picture) + slack (luma). On a big face the band reached the cheek's
+                           # own shading towards the face's edge (a slope with no far side, 148 -> 38 code values over 80 px) and flattened its
+                           # shoulder: a bright plateau with a sharper drop after it, the band's shape. None = as before (1.38.1)
+
+
+def _valley_cap(Y0: np.ndarray, Y1: np.ndarray, band: np.ndarray, wf: float) -> np.ndarray:
+    """Y1 with its lift over Y0 held to the depth of the valley Y0 has there (FOLD_VALLEY): darkening and the change in a
+    real crease are left as they are. Continuous: the cap is the closing's depth itself, the result the smaller of two smooth fields."""
+    size, share, slack = FOLD_VALLEY
+    k = max(5, int(round(float(size) * wf)) | 1)
+    r = _roi(np.abs(Y1 - Y0) + band, k + 4)
+    if r is None:
+        return Y1
+    y0, y1, x0, x1 = r
+    a = np.ascontiguousarray(Y0[y0:y1, x0:x1], np.float32)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    pad = k // 2 + 1
+    ap = cv2.copyMakeBorder(a, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    depth = (cv2.morphologyEx(ap, cv2.MORPH_CLOSE, se)[pad:-pad, pad:-pad] - a).clip(0, None)
+    cap = float(share) * depth + float(slack)
+    d = Y1[y0:y1, x0:x1] - a
+    out = Y1.copy()
+    out[y0:y1, x0:x1] = a + np.where(d > 0, np.minimum(d, cap), d)
+    return out
 
 
 def _soft_cap(d: np.ndarray, up: float, dn: float) -> np.ndarray:
@@ -9473,8 +9701,8 @@ def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine:
     B = _bump_base(yc, D, TEXTURE_SMOOTH * wf)
     # (client's 1st PV feedback 11/28, c023 f0 ~ 2 "화장한 부분에 색이 조금 깨집니다": the made-up chin's fine streaks, 3 px on a face 880 px wide,
     # were finer than the fine cut there, 0.004 of the face, and stayed) the fine cut is the film's grain, no wider than TEXTURE_FINE_PX
-    fpx = fine * wf if TEXTURE_FINE_PX is None else min(fine * wf, float(TEXTURE_FINE_PX))
-    d = cv2.GaussianBlur(B - yc, (0, 0), max(0.6, fpx))
+    fpx = fine * wf if TEXTURE_FINE_PX is None else min(fine * wf, float(TEXTURE_FINE_PX) / _pxs())     # (_pxs: the full size's px, APPLY_SCALE_WF)
+    d = cv2.GaussianBlur(B - yc, (0, 0), max(0.6 / _pxs(), fpx))
     d = float(cap) * np.tanh(d / float(cap))
     out = Y.astype(np.float32, copy=True)
     out[y0:y1, x0:x1] = yc + float(k) * mc * d
@@ -9845,7 +10073,7 @@ def _keep_fine(before: np.ndarray, after: np.ndarray, m: np.ndarray, rows: Optio
     rows: the plane's height when before and after are a piece of it."""
     if before.shape != after.shape or m is None or m.shape != after.shape:
         return after
-    sg = float(np.clip(GRAIN_SIGMA * (rows or _ph(after.shape[0])) / 1080.0, 0.8, 2.4))
+    sg = float(np.clip(GRAIN_SIGMA * (rows or _ph(after.shape[0])) / 1080.0, 0.8 / _pxs(), 2.4 / _pxs()))   # (_pxs: the bounds in the full size's px, APPLY_SCALE_WF)
     fb = before - cv2.GaussianBlur(before, (0, 0), sg)
     fa = after - cv2.GaussianBlur(after, (0, 0), sg)
     # all of it wherever the smoothing reached (scaled by the mask, the partly smoothed edges kept less grain)
@@ -11649,7 +11877,7 @@ def _part_takeback(Y, Cb, Cr, Y0, Cb0, Cr0, rf, M, src=None, dY0=None):
         ok = getattr(j, "_part_ok", None)
         wf = float(getattr(j, "_part_wf", 0.0))
         own = None
-        for nm_ in ("lips", "teeth", "eyew"):
+        for nm_ in ("lips", "teeth", "eyew", "eyew2"):
             if j.masks.get(nm_) is not None:
                 o_ = np.clip(M(j.masks[nm_], (hY, wY)).astype(np.float32), 0, 1)
                 own = o_ if own is None else np.maximum(own, o_)
@@ -12890,6 +13118,13 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
 _PLANE = threading.local()      # APPLY_ROI: the whole picture's height while a piece of it is worked on (sizes that follow the picture's height)
 
 
+def _pxs() -> float:
+    """(APPLY_SCALE_WF) full size px per plane px while a piece is worked at a smaller size (1 otherwise): the bounds given in px (the grain band's
+    0.8 to 2.4 px) are the full size's."""
+    v = getattr(_PLANE, "px", None)
+    return float(v) if v else 1.0
+
+
 def _ph(h: int) -> int:
     """The picture's height for the sizes that follow it (grain, the cloth's reach): the whole picture's while a piece of it is worked on."""
     v = getattr(_PLANE, "h", None)
@@ -12940,7 +13175,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
     # the stages that do not depend on them, and the final pass, still left a blob on the cheek and a band at the jaw: c037 f6)
     fj_ = [j for j in rf.jobs if float(getattr(j, "focus_w", 1.0)) < 0.999 and j.face is not None and j.wf_src > 0]
     holds = [j.masks["face_hold"] for j in rf.jobs if "face_hold" in j.masks]
-    dY0_ = src["dY"].copy() if ((fj_ or holds or HAIR_GATE is not None or PART_MASKS is not None) and src is not None and "dY" in src) else None
+    dY0_ = src["dY"].copy() if ((fj_ or holds or HAIR_GATE is not None or PART_MASKS is not None or any(getattr(j, "fkeeps", None) for j in rf.jobs))
+                                and src is not None and "dY" in src) else None
 
     for job in rf.jobs:
         v = job.v
@@ -13595,6 +13831,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 if he_ is not None:
                     mY = mY * (1.0 - he_)
                 Y_fb_ = Y if FOLD_TOTAL_CAP else None            # (the luma before this key's fold stages: their total change is capped below, FOLD_TOTAL_CAP)
+                Y_fv_ = Y if FOLD_VALLEY else None
                 Y = _fold_fill(Y, mY, exY, 0.95 * k, max(0.8, sf * wf), max(2.0, ss * wf), True,
                                valley=max(1.5, 1.6 * fw_ * wf))
                 fcf_ = NASO_FOLD if (key == "nasolabial" and NASO_FOLD) else {}
@@ -13616,6 +13853,12 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                     fcf_.get("excl"), fcf_.get("edge"), fcf_.get("cap"))
                 if Y_fb_ is not None:
                     Y = Y_fb_ + _soft_cap(Y - Y_fb_, FOLD_TOTAL_CAP[0], FOLD_TOTAL_CAP[1])
+                if Y_fv_ is not None:
+                    try:
+                        Y = _valley_cap(Y_fv_, Y, np.clip(band, 0, 1).astype(np.float32), wf)
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
                 mC = M(mY, (hC, wC))
                 Cb = _fold_fill(Cb, mC, exC, 0.7 * k, max(0.8, sf * wf * cs), max(1.5, ss * wf * cs), False)
                 Cr = _fold_fill(Cr, mC, exC, 0.7 * k, max(0.8, sf * wf * cs), max(1.5, ss * wf * cs), False)
@@ -14059,7 +14302,18 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 import traceback
                 traceback.print_exc()
         elif "eyew" in job.masks and v["eye_white"] > 1e-4 and EYE_WHITE_V2 > 1e-4:
-            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mY, mC, wf, cs, k)
+            lmw_ = None
+            if EYE_WHITE_V2_DERED > 1e-6 and job.face is not None:
+                try:
+                    lmw_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+                except Exception:
+                    lmw_ = None
+            mC2_ = M(job.masks["eyew2"], (hC, wC)) if job.masks.get("eyew2") is not None else None
+            mYv_ = mY
+            if EYE_WHITE_V2_WIDE_FILL and job.masks.get("eyew2") is not None:
+                mYv_ = np.maximum(mY, M(job.masks["eyew2"], (hY, wY)))
+                mC = np.maximum(mC, mC2_)
+            Y, Cb, Cr = _eye_white_apply_v2(Y, Cb, Cr, mYv_, mC, wf, cs, k, lm=lmw_, mC2=mC2_)
         elif "eyew" in job.masks and v["eye_white"] > 1e-4:
             # thin red veins: even out locally first
             rr = max(1, int(round(0.012 * wf)))
@@ -14174,6 +14428,55 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         except Exception:
             import traceback
             traceback.print_exc()
+    # (NOSE_SHADE_KEEP) the shade beside the nose wings keeps its shape: what the stages changed there at the shade's scale is taken back
+    if NOSE_SHADE_KEEP is not None:
+        for j_ in rf.jobs:
+            if j_.face is None or j_.wf_src <= 0:
+                continue
+            try:
+                w_ = _nose_shade_zone(j_, (hY, wY), y_per_src)
+                if w_ is None:
+                    continue
+                wf_ = j_.wf_src * y_per_src
+                Y = Y - w_ * _shade_band(Y - Y_in, w_, wf_)
+                if src is not None and "dY" in src and src["dY"].shape == w_.shape:
+                    src["dY"] = src["dY"] - w_ * _shade_band(src["dY"], w_, wf_)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+    # (12/08, IZNA IWALY 1207 JE_#2 / SR_#3 / MAI_#4: a mole or a mark the spot finder took, a dot the smoothing blurred) the operator's keep marks
+    # (face marks of kind "keep"): the picture as it came in, in their soft disks, after every stage
+    for j_ in rf.jobs:
+        if not getattr(j_, "fkeeps", None) or j_.face is None or j_.wf_src <= 0:
+            continue
+        try:
+            k_ = face_mark_disks(j_, (hY, wY), y_per_src, j_.wf_src * y_per_src, 1.0, j_.fkeeps)
+            if k_ is None:
+                continue
+            if FACE_KEEP_SPOT is not None:
+                # (12/08, IZNA IWALY 1207 JE_#3, the user: "점 주위로 보정 안된 거 티나": the whole disk kept showed as an unretouched halo round the mole)
+                # only the dark spot itself is kept: what the picture has darker than its own surroundings (a blur of the disk's size) by lo..hi
+                lo_, hi_, gr_ = (float(x) for x in FACE_KEEP_SPOT)
+                r_ = _roi(k_, int(0.08 * j_.wf_src * y_per_src) + 8)
+                if r_ is not None:
+                    y0_, y1_, x0_, x1_ = r_
+                    Yi_ = Y_in[y0_:y1_, x0_:x1_].astype(np.float32)
+                    sg_ = max(2.0, 0.02 * j_.wf_src * y_per_src)
+                    dk_ = np.clip((cv2.GaussianBlur(Yi_, (0, 0), sg_) - Yi_ - lo_) / max(1e-4, hi_ - lo_), 0, 1)
+                    gp_ = max(1, int(round(gr_ * sg_)))
+                    dk_ = cv2.dilate(dk_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gp_ + 1, 2 * gp_ + 1)))
+                    dk_ = cv2.GaussianBlur(dk_, (0, 0), max(0.8, 0.5 * gp_))
+                    ks_ = np.zeros_like(k_); ks_[y0_:y1_, x0_:x1_] = k_[y0_:y1_, x0_:x1_] * dk_
+                    k_ = ks_
+            Y = Y + k_ * (Y_in - Y)
+            kC_ = M(k_, (hC, wC))
+            Cb = Cb + kC_ * (Cb_in - Cb)
+            Cr = Cr + kC_ * (Cr_in - Cr)
+            if dY0_ is not None and src["dY"].shape == k_.shape:
+                src["dY"] = src["dY"] + k_ * (dY0_ - src["dY"])
+        except Exception:
+            import traceback
+            traceback.print_exc()
     return Y, Cb, Cr
 
 
@@ -14227,6 +14530,13 @@ APPLY_ROI_BODY = True    # (12/07) a person with 몸 피부 매끈하게 / 몸 �
                          # such a person on the whole frame, as before
 APPLY_ROI_BODY_VALUES = ("body_skin", "body_blemish")
 APPLY_ROI_PLAIN = True   # (1.26.3) display-referred footage on the people's pieces too (before: only log footage, retouch.logwrap)
+APPLY_SCALE_WF = None    # (12/09 ZB1_KJW_LIVE: a 4K close-up, the face 1,589 to 2,970 px wide, 40 to 60 s a frame of apply alone) a face wider than this
+                         # (plane px) has its piece worked at a smaller size, s = 2 / k (the first k with the face at most this wide and the picture's size
+                         # whole at it), and only the change made there is brought up to the full size and added to the original piece. The stages go by
+                         # face widths, so they do at the small size what they did at the full one; what is finer than a px of the small size (the grain,
+                         # the finest texture) stays as the original has it. None: every face at its own size, as before
+APPLY_SCALE_UP = "cubic"    # how the change made at the small size is brought up: "cubic" (12/09 j3028n: ZB1 023 cheek texture taken 82 to 89 % of the full size's, linear 69 to 79 %) or "linear"
+APPLY_SCALE_KMAX = 24    # k tried from the first one that fits the face, this many on (the whole picture must come out in whole px at 2 / k)
 
 
 def roi_pieces(planes, rf: "RetouchFrame", y_per_src: float, dbg=None) -> Optional[list]:
@@ -14262,12 +14572,138 @@ def roi_pieces(planes, rf: "RetouchFrame", y_per_src: float, dbg=None) -> Option
     return boxes
 
 
-def apply_on_pieces(planes, rf: "RetouchFrame", y_per_src: float, boxes: list, one) -> List[np.ndarray]:
+def _apply_scale(j, y_per_src: float, plane_wh, al: int):
+    """(APPLY_SCALE_WF) the Fraction 2 / k this job's piece is worked at, or None (its own size)."""
+    from fractions import Fraction
+    cap = float(APPLY_SCALE_WF or 0)
+    try:
+        if cap <= 0 or j.face is None or not (float(j.wf_src) > 0):
+            return None
+        if float((j.v or {}).get("grain", 0)) > 1e-4:
+            return None                 # (the grain is made at the plane's own px: it would come up blurred)
+        wf = float(j.wf_src) * float(y_per_src)
+        if wf <= cap:
+            return None
+        W, H = int(plane_wh[0]), int(plane_wh[1])
+        k0 = max(3, int(np.ceil(2.0 * wf / cap)))
+        for k in range(k0, k0 + int(APPLY_SCALE_KMAX)):
+            s = Fraction(2, k)
+            ws, hs = W * s, H * s
+            if ws.denominator == 1 and hs.denominator == 1 and int(ws) % al == 0 and int(hs) % al == 0 and int(ws) >= 8 * al and int(hs) >= 8 * al:
+                return s
+    except Exception:
+        return None
+    return None
+
+
+def _scaled_box(box, s, plane_wh, al: int):
+    """(APPLY_SCALE_WF) a piece at the scale s: (its box at s, its box at the full size). The box at s takes in the whole of `box`, its corners
+    on a grid of 2 al px at s, so the full size's box is whole px on the chroma's grid too."""
+    import math
+    from fractions import Fraction
+    x0, y0, x1, y1 = (int(v) for v in box)
+    W, H = int(plane_wh[0]), int(plane_wh[1])
+    Ws, Hs = int(W * s), int(H * s)
+    u = 2 * int(al)
+    xs0 = int(math.floor(Fraction(x0) * s / u)) * u
+    ys0 = int(math.floor(Fraction(y0) * s / u)) * u
+    xs1 = min(Ws, int(math.ceil(Fraction(x1) * s / u)) * u)
+    ys1 = min(Hs, int(math.ceil(Fraction(y1) * s / u)) * u)
+    full = []
+    for v_, lim_, lims_ in ((xs0, W, Ws), (ys0, H, Hs), (xs1, W, Ws), (ys1, H, Hs)):
+        f_ = Fraction(v_) / s
+        full.append(lim_ if v_ == lims_ else int(f_))
+        if v_ != lims_ and f_.denominator != 1:
+            return None
+    return (xs0, ys0, xs1, ys1), tuple(full)
+
+
+def _scaled_piece(planes_out, rf, j, box, plane_wh, y_per_src: float, al: int, s, one, maxv=None):
+    """(APPLY_SCALE_WF) job j worked on its piece at the scale s: the piece read from planes_out at the full size, brought down (area), retouched
+    there by one(sub, rf_of_the_piece, y_per_src at s), and the change brought up (linear) and added to the full size's piece, in place.
+    The piece's job (for its naso_pres), or None when it could not be done (then nothing is changed)."""
+    W, H = plane_wh
+    bx = _scaled_box(box, s, plane_wh, al)
+    if bx is None:
+        return None
+    (xs0, ys0, xs1, ys1), (x0, y0, x1, y1) = bx
+    Ws, Hs = int(W * s), int(H * s)
+    fs = float(s)
+    with _tm("apply.scaled"):
+        rfs = roi_frame(rf, j, (xs0, ys0, xs1, ys1), (Ws, Hs), y_per_src * fs)
+        full_, small_ = [], []
+        for pl in planes_out[:3]:
+            kx, ky = W // pl.shape[1], H // pl.shape[0]
+            f_ = pl[y0 // ky:y1 // ky, x0 // kx:x1 // kx]
+            full_.append(f_)
+            small_.append(cv2.resize(f_.astype(np.float32), ((xs1 - xs0) // kx, (ys1 - ys0) // ky), interpolation=cv2.INTER_AREA))
+        old_px = getattr(_PLANE, "px", None)
+        _PLANE.px = 1.0 / fs
+        try:
+            res = one([np.array(a_, copy=True) for a_ in small_], rfs, y_per_src * fs)
+        finally:
+            _PLANE.px = old_px
+        for pl, f_, a_, r_ in zip(planes_out[:3], full_, small_, res[:3]):
+            kx, ky = W // pl.shape[1], H // pl.shape[0]
+            d_ = np.asarray(r_, np.float32) - a_
+            if not np.any(d_):
+                continue
+            up_ = cv2.resize(d_, (f_.shape[1], f_.shape[0]), interpolation=cv2.INTER_CUBIC if str(APPLY_SCALE_UP) == "cubic" else cv2.INTER_LINEAR)
+            v_ = f_.astype(np.float32) + up_
+            if np.issubdtype(pl.dtype, np.integer):
+                hi_ = float(maxv) if maxv is not None else float(np.iinfo(pl.dtype).max)
+                v_ = np.clip(np.rint(v_), 0, hi_)
+            pl[y0 // ky:y1 // ky, x0 // kx:x1 // kx] = v_.astype(pl.dtype)
+    return rfs.jobs[0]
+
+
+def _plane_al(planes) -> Optional[int]:
+    """The chroma's grid (luma px) of YUV planes, or None when they cannot be cut alike."""
+    if len(planes) < 3:
+        return None
+    H, W = planes[0].shape[:2]
+    al = 2
+    for pl in planes[1:3]:
+        if W % pl.shape[1] or H % pl.shape[0]:
+            return None
+        al = max(al, W // pl.shape[1], H // pl.shape[0])
+    return al
+
+
+def scale_whole_boxes(planes, rf: "RetouchFrame", y_per_src: float) -> Optional[list]:
+    """(APPLY_SCALE_WF) when the people's pieces are not used (they cover most of the picture: a face filling a close-up) and every job would be
+    worked at a smaller size, the whole picture as each one's piece; None otherwise."""
+    if not APPLY_SCALE_WF or float(APPLY_ROI or 0) <= 0 or rf is None or not rf.jobs:
+        return None
+    al = _plane_al(planes)
+    if al is None:
+        return None
+    H, W = planes[0].shape[:2]
+    for j in rf.jobs:
+        if roi_job_ok(j) is not True or _apply_scale(j, y_per_src, (W, H), al) is None:
+            return None
+    return [(0, 0, W, H)] * len(rf.jobs)
+
+
+def apply_on_pieces(planes, rf: "RetouchFrame", y_per_src: float, boxes: list, one, scaled=None, maxv=None) -> List[np.ndarray]:
     """Each person on their own piece, one after the other (a later person's piece is read from the planes the earlier ones left).
-    one(sub_planes, rf_of_the_piece) -> the piece's planes retouched."""
+    one(sub_planes, rf_of_the_piece) -> the piece's planes retouched. scaled(sub_planes, rf_of_the_piece, y_per_src): the same at another size,
+    for the jobs APPLY_SCALE_WF works smaller (None: every job at its own size); maxv: the planes' top code value there."""
     H, W = planes[0].shape[:2]
     out = [np.array(p, copy=True) for p in planes[:3]]
+    al_ = _plane_al(planes) if (APPLY_SCALE_WF and scaled is not None) else None
     for j, (x0, y0, x1, y1) in zip(rf.jobs, boxes):
+        s_ = _apply_scale(j, y_per_src, (W, H), al_) if al_ is not None else None
+        if s_ is not None:
+            try:
+                js_ = _scaled_piece(out, rf, j, (x0, y0, x1, y1), (W, H), y_per_src, al_, s_, scaled, maxv)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                js_ = None
+            if js_ is not None:
+                j.naso_pres = js_.naso_pres
+                continue
         rfj = roi_frame(rf, j, (x0, y0, x1, y1), (W, H), y_per_src)
         sub = []
         for pl in out:
@@ -14489,9 +14925,18 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
                 import traceback
                 traceback.print_exc()
                 boxes_ = None
+            if boxes_ is None and APPLY_SCALE_WF:
+                try:
+                    boxes_ = scale_whole_boxes(planes, rf, y_per_src)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    boxes_ = None
             if boxes_ is not None:
                 return apply_on_pieces(planes, rf, y_per_src, boxes_,
-                                       lambda sub, rfj: apply_planes(sub, subsample, max_value, pix_fmt, rfj, y_per_src, None, rng, _roi=False))
+                                       lambda sub, rfj: apply_planes(sub, subsample, max_value, pix_fmt, rfj, y_per_src, None, rng, _roi=False),
+                                       (lambda sub, rfj, yps: apply_planes(sub, subsample, max_value, pix_fmt, rfj, yps, None, rng, _roi=False))
+                                       if APPLY_SCALE_WF else None, max_value)
         # the file's own range (limited: Y 64..940 in 10 bits): read as if full range, every retouch that depends on
         # the brightness worked on other values than in the preview (grey 51 + skin brightness 50 %: 86 / 95)
         y0, ys, c0, cs_ = yuv_scale(max_value, rng)
