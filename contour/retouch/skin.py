@@ -1440,6 +1440,15 @@ def _sstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
+def _pxs() -> float:
+    """(engine.APPLY_SCALE_WF) full size px per plane px while a face's piece is worked at a smaller size; 1 otherwise. The bounds in px (the grain's
+    bands) are the full size's."""
+    import sys as _sys
+    e_ = _sys.modules.get("contour.retouch.engine")
+    v_ = getattr(getattr(e_, "_PLANE", None), "px", None) if e_ is not None else None
+    return float(v_) if v_ else 1.0
+
+
 def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float, r: int,
                    eps: float = 0.0012, relative: bool = False) -> np.ndarray:
     """I float32 (0..1-ish), mask same size. Returns the smoothed channel (only where mask > 0).
@@ -1481,8 +1490,10 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         sq_ = float(np.clip(sq_, FS_SQ_CLIP[0], FS_SQ_CLIP[1]))
         d_ = abs(sq_ - 1.0)
         sq_ = 1.0 + np.sign(sq_ - 1.0) * max(d_ - FS_SQ_DEAD, 0.0)
+        pxs_ = _pxs()
         gpx_ = FS_GRAIN_PX_SMALL + (FS_GRAIN_PX - FS_GRAIN_PX_SMALL) * float(
-            np.clip((wf_ - FS_GRAIN_WF[0]) / (FS_GRAIN_WF[1] - FS_GRAIN_WF[0]), 0.0, 1.0))
+            np.clip((wf_ * pxs_ - FS_GRAIN_WF[0]) / (FS_GRAIN_WF[1] - FS_GRAIN_WF[0]), 0.0, 1.0))
+        gpx_ = gpx_ / pxs_                  # (pxs_: the bounds in the full size's px, engine.APPLY_SCALE_WF)
         lh_ = _line_hold(roi, wf_) if FS_LINE else None
         prev = roi
         ps = 0.0
@@ -1492,7 +1503,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         acc_w = None if ekeep_ is None else np.zeros_like(roi)
         for i_, (fs_, g_) in enumerate(zip(FS_S, FS_G)):
             s_ = fs_ * wf_
-            if s_ < ps + 0.15:
+            if s_ < ps + 0.15 / pxs_:
                 continue
             sg_ = float(np.sqrt(s_ * s_ - ps * ps))
             if wsup is not None:
@@ -1506,8 +1517,8 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
             ps = s_
             if g_ > 1.0:
                 # crisper only where the band is wider than the picture's own pixel grain
-                g_ = 1.0 + (g_ - 1.0) * float(np.clip((s_ - 0.45) / 0.35, 0.0, 1.0))
-            if g_ < 1.0 and s_ >= FS_SQ_PX and sq_ != 1.0:
+                g_ = 1.0 + (g_ - 1.0) * float(np.clip((s_ * pxs_ - 0.45) / 0.35, 0.0, 1.0))
+            if g_ < 1.0 and s_ * pxs_ >= FS_SQ_PX and sq_ != 1.0:
                 # what is left of the band follows the sharpness: sharper frame, thinner; softer frame, left more
                 f_ = -float(min(k_ * (1.0 - g_) * sq_, 1.0))
             else:
@@ -1572,10 +1583,10 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
             # the passes took from that band is given back, or the face comes out cleaner than the picture around it
             # (a soft patch on grainy footage). On the largest faces that band is pores, and it is left as fitted
             # (the reference keeps its finest band as strong as the next one)
-            r1_ = max(1, int(round(TEX_R[0] * wf_)))
+            r1_ = max(1, int(round(TEX_R[0] * wf_ * pxs_)))
             gk_ = TEX_GRAIN_KEEP * float(np.clip((6.0 - r1_) / 4.0, 0.0, 1.0))
             if gk_ > 1e-3:
-                acc = acc - gk_ * (acc - cv2.GaussianBlur(acc, (0, 0), TEX_GRAIN_PX))
+                acc = acc - gk_ * (acc - cv2.GaussianBlur(acc, (0, 0), TEX_GRAIN_PX / pxs_))
         if PIT > 0:
             # what the edge-keeping passes left of the pits: a dark spot of pit size, low in contrast. Soft in both
             # directions (no threshold that can switch from frame to frame); strong marks (face paint, moles) are above the cap

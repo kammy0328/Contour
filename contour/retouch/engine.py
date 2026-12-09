@@ -4149,7 +4149,7 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
                     cut_ = 1.0 - zone_ * (1.0 - cut_)
                 d_ = d_ * cut_
                 hole = d_ > 0.08
-    sig = float(np.clip(GRAIN_SIGMA * _ph(hY) / 1080.0 * 0.5, 0.6, 1.2))     # (what is finer than about half the grain band stays)
+    sig = float(np.clip(GRAIN_SIGMA * _ph(hY) / 1080.0 * 0.5, 0.6 / _pxs(), 1.2 / _pxs()))     # (what is finer than about half the grain band stays; _pxs: APPLY_SCALE_WF)
     # (11/30 BTv1 f128, the user: the spot gone but "a grey round mask" there) the whole disk was laid on the membrane: the skin in it that was
     # no spot at all went flat and, its colour taken from a ring that holds the shade beside the nose, paler and greyer than the bridge. Now
     # only the spot's own pixels move: those darker than the membrane (the scab) or redder (its flush), by as much as they are off, never past
@@ -7440,7 +7440,7 @@ def _spot_fill(Y, Cb, Cr, mY, S, Sred, k: float, size: float, cs: float, plane_h
     # back, _keep_fine) where the flaw is only likely; where it is sure, only what is finer than DET_FINE, because
     # a small spot's sharp core is in that band and stayed as a dot. Nothing is put in its place
     # (plane_h: the plane's height when Y is only a piece of it: the grain band follows the plane, not the piece)
-    sig_g = float(np.clip(GRAIN_SIGMA * (plane_h or _ph(Y.shape[0])) / 1080.0, 0.8, 2.4))
+    sig_g = float(np.clip(GRAIN_SIGMA * (plane_h or _ph(Y.shape[0])) / 1080.0, 0.8 / _pxs(), 2.4 / _pxs()))
     Ys = cv2.GaussianBlur(roi, (0, 0), sig_f)
     if sig_g > sig_f * 1.2:
         sure = _ss(DET_SURE[0], DET_SURE[1], sp)
@@ -9701,8 +9701,8 @@ def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine:
     B = _bump_base(yc, D, TEXTURE_SMOOTH * wf)
     # (client's 1st PV feedback 11/28, c023 f0 ~ 2 "화장한 부분에 색이 조금 깨집니다": the made-up chin's fine streaks, 3 px on a face 880 px wide,
     # were finer than the fine cut there, 0.004 of the face, and stayed) the fine cut is the film's grain, no wider than TEXTURE_FINE_PX
-    fpx = fine * wf if TEXTURE_FINE_PX is None else min(fine * wf, float(TEXTURE_FINE_PX))
-    d = cv2.GaussianBlur(B - yc, (0, 0), max(0.6, fpx))
+    fpx = fine * wf if TEXTURE_FINE_PX is None else min(fine * wf, float(TEXTURE_FINE_PX) / _pxs())     # (_pxs: the full size's px, APPLY_SCALE_WF)
+    d = cv2.GaussianBlur(B - yc, (0, 0), max(0.6 / _pxs(), fpx))
     d = float(cap) * np.tanh(d / float(cap))
     out = Y.astype(np.float32, copy=True)
     out[y0:y1, x0:x1] = yc + float(k) * mc * d
@@ -10073,7 +10073,7 @@ def _keep_fine(before: np.ndarray, after: np.ndarray, m: np.ndarray, rows: Optio
     rows: the plane's height when before and after are a piece of it."""
     if before.shape != after.shape or m is None or m.shape != after.shape:
         return after
-    sg = float(np.clip(GRAIN_SIGMA * (rows or _ph(after.shape[0])) / 1080.0, 0.8, 2.4))
+    sg = float(np.clip(GRAIN_SIGMA * (rows or _ph(after.shape[0])) / 1080.0, 0.8 / _pxs(), 2.4 / _pxs()))   # (_pxs: the bounds in the full size's px, APPLY_SCALE_WF)
     fb = before - cv2.GaussianBlur(before, (0, 0), sg)
     fa = after - cv2.GaussianBlur(after, (0, 0), sg)
     # all of it wherever the smoothing reached (scaled by the mask, the partly smoothed edges kept less grain)
@@ -13118,6 +13118,13 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
 _PLANE = threading.local()      # APPLY_ROI: the whole picture's height while a piece of it is worked on (sizes that follow the picture's height)
 
 
+def _pxs() -> float:
+    """(APPLY_SCALE_WF) full size px per plane px while a piece is worked at a smaller size (1 otherwise): the bounds given in px (the grain band's
+    0.8 to 2.4 px) are the full size's."""
+    v = getattr(_PLANE, "px", None)
+    return float(v) if v else 1.0
+
+
 def _ph(h: int) -> int:
     """The picture's height for the sizes that follow it (grain, the cloth's reach): the whole picture's while a piece of it is worked on."""
     v = getattr(_PLANE, "h", None)
@@ -14523,6 +14530,12 @@ APPLY_ROI_BODY = True    # (12/07) a person with 몸 피부 매끈하게 / 몸 �
                          # such a person on the whole frame, as before
 APPLY_ROI_BODY_VALUES = ("body_skin", "body_blemish")
 APPLY_ROI_PLAIN = True   # (1.26.3) display-referred footage on the people's pieces too (before: only log footage, retouch.logwrap)
+APPLY_SCALE_WF = None    # (12/09 ZB1_KJW_LIVE: a 4K close-up, the face 1,589 to 2,970 px wide, 40 to 60 s a frame of apply alone) a face wider than this
+                         # (plane px) has its piece worked at a smaller size, s = 2 / k (the first k with the face at most this wide and the picture's size
+                         # whole at it), and only the change made there is brought up to the full size and added to the original piece. The stages go by
+                         # face widths, so they do at the small size what they did at the full one; what is finer than a px of the small size (the grain,
+                         # the finest texture) stays as the original has it. None: every face at its own size, as before
+APPLY_SCALE_KMAX = 24    # k tried from the first one that fits the face, this many on (the whole picture must come out in whole px at 2 / k)
 
 
 def roi_pieces(planes, rf: "RetouchFrame", y_per_src: float, dbg=None) -> Optional[list]:
@@ -14558,12 +14571,138 @@ def roi_pieces(planes, rf: "RetouchFrame", y_per_src: float, dbg=None) -> Option
     return boxes
 
 
-def apply_on_pieces(planes, rf: "RetouchFrame", y_per_src: float, boxes: list, one) -> List[np.ndarray]:
+def _apply_scale(j, y_per_src: float, plane_wh, al: int):
+    """(APPLY_SCALE_WF) the Fraction 2 / k this job's piece is worked at, or None (its own size)."""
+    from fractions import Fraction
+    cap = float(APPLY_SCALE_WF or 0)
+    try:
+        if cap <= 0 or j.face is None or not (float(j.wf_src) > 0):
+            return None
+        if float((j.v or {}).get("grain", 0)) > 1e-4:
+            return None                 # (the grain is made at the plane's own px: it would come up blurred)
+        wf = float(j.wf_src) * float(y_per_src)
+        if wf <= cap:
+            return None
+        W, H = int(plane_wh[0]), int(plane_wh[1])
+        k0 = max(3, int(np.ceil(2.0 * wf / cap)))
+        for k in range(k0, k0 + int(APPLY_SCALE_KMAX)):
+            s = Fraction(2, k)
+            ws, hs = W * s, H * s
+            if ws.denominator == 1 and hs.denominator == 1 and int(ws) % al == 0 and int(hs) % al == 0 and int(ws) >= 8 * al and int(hs) >= 8 * al:
+                return s
+    except Exception:
+        return None
+    return None
+
+
+def _scaled_box(box, s, plane_wh, al: int):
+    """(APPLY_SCALE_WF) a piece at the scale s: (its box at s, its box at the full size). The box at s takes in the whole of `box`, its corners
+    on a grid of 2 al px at s, so the full size's box is whole px on the chroma's grid too."""
+    import math
+    from fractions import Fraction
+    x0, y0, x1, y1 = (int(v) for v in box)
+    W, H = int(plane_wh[0]), int(plane_wh[1])
+    Ws, Hs = int(W * s), int(H * s)
+    u = 2 * int(al)
+    xs0 = int(math.floor(Fraction(x0) * s / u)) * u
+    ys0 = int(math.floor(Fraction(y0) * s / u)) * u
+    xs1 = min(Ws, int(math.ceil(Fraction(x1) * s / u)) * u)
+    ys1 = min(Hs, int(math.ceil(Fraction(y1) * s / u)) * u)
+    full = []
+    for v_, lim_, lims_ in ((xs0, W, Ws), (ys0, H, Hs), (xs1, W, Ws), (ys1, H, Hs)):
+        f_ = Fraction(v_) / s
+        full.append(lim_ if v_ == lims_ else int(f_))
+        if v_ != lims_ and f_.denominator != 1:
+            return None
+    return (xs0, ys0, xs1, ys1), tuple(full)
+
+
+def _scaled_piece(planes_out, rf, j, box, plane_wh, y_per_src: float, al: int, s, one, maxv=None):
+    """(APPLY_SCALE_WF) job j worked on its piece at the scale s: the piece read from planes_out at the full size, brought down (area), retouched
+    there by one(sub, rf_of_the_piece, y_per_src at s), and the change brought up (linear) and added to the full size's piece, in place.
+    The piece's job (for its naso_pres), or None when it could not be done (then nothing is changed)."""
+    W, H = plane_wh
+    bx = _scaled_box(box, s, plane_wh, al)
+    if bx is None:
+        return None
+    (xs0, ys0, xs1, ys1), (x0, y0, x1, y1) = bx
+    Ws, Hs = int(W * s), int(H * s)
+    fs = float(s)
+    with _tm("apply.scaled"):
+        rfs = roi_frame(rf, j, (xs0, ys0, xs1, ys1), (Ws, Hs), y_per_src * fs)
+        full_, small_ = [], []
+        for pl in planes_out[:3]:
+            kx, ky = W // pl.shape[1], H // pl.shape[0]
+            f_ = pl[y0 // ky:y1 // ky, x0 // kx:x1 // kx]
+            full_.append(f_)
+            small_.append(cv2.resize(f_.astype(np.float32), ((xs1 - xs0) // kx, (ys1 - ys0) // ky), interpolation=cv2.INTER_AREA))
+        old_px = getattr(_PLANE, "px", None)
+        _PLANE.px = 1.0 / fs
+        try:
+            res = one([np.array(a_, copy=True) for a_ in small_], rfs, y_per_src * fs)
+        finally:
+            _PLANE.px = old_px
+        for pl, f_, a_, r_ in zip(planes_out[:3], full_, small_, res[:3]):
+            kx, ky = W // pl.shape[1], H // pl.shape[0]
+            d_ = np.asarray(r_, np.float32) - a_
+            if not np.any(d_):
+                continue
+            up_ = cv2.resize(d_, (f_.shape[1], f_.shape[0]), interpolation=cv2.INTER_LINEAR)
+            v_ = f_.astype(np.float32) + up_
+            if np.issubdtype(pl.dtype, np.integer):
+                hi_ = float(maxv) if maxv is not None else float(np.iinfo(pl.dtype).max)
+                v_ = np.clip(np.rint(v_), 0, hi_)
+            pl[y0 // ky:y1 // ky, x0 // kx:x1 // kx] = v_.astype(pl.dtype)
+    return rfs.jobs[0]
+
+
+def _plane_al(planes) -> Optional[int]:
+    """The chroma's grid (luma px) of YUV planes, or None when they cannot be cut alike."""
+    if len(planes) < 3:
+        return None
+    H, W = planes[0].shape[:2]
+    al = 2
+    for pl in planes[1:3]:
+        if W % pl.shape[1] or H % pl.shape[0]:
+            return None
+        al = max(al, W // pl.shape[1], H // pl.shape[0])
+    return al
+
+
+def scale_whole_boxes(planes, rf: "RetouchFrame", y_per_src: float) -> Optional[list]:
+    """(APPLY_SCALE_WF) when the people's pieces are not used (they cover most of the picture: a face filling a close-up) and every job would be
+    worked at a smaller size, the whole picture as each one's piece; None otherwise."""
+    if not APPLY_SCALE_WF or float(APPLY_ROI or 0) <= 0 or rf is None or not rf.jobs:
+        return None
+    al = _plane_al(planes)
+    if al is None:
+        return None
+    H, W = planes[0].shape[:2]
+    for j in rf.jobs:
+        if roi_job_ok(j) is not True or _apply_scale(j, y_per_src, (W, H), al) is None:
+            return None
+    return [(0, 0, W, H)] * len(rf.jobs)
+
+
+def apply_on_pieces(planes, rf: "RetouchFrame", y_per_src: float, boxes: list, one, scaled=None, maxv=None) -> List[np.ndarray]:
     """Each person on their own piece, one after the other (a later person's piece is read from the planes the earlier ones left).
-    one(sub_planes, rf_of_the_piece) -> the piece's planes retouched."""
+    one(sub_planes, rf_of_the_piece) -> the piece's planes retouched. scaled(sub_planes, rf_of_the_piece, y_per_src): the same at another size,
+    for the jobs APPLY_SCALE_WF works smaller (None: every job at its own size); maxv: the planes' top code value there."""
     H, W = planes[0].shape[:2]
     out = [np.array(p, copy=True) for p in planes[:3]]
+    al_ = _plane_al(planes) if (APPLY_SCALE_WF and scaled is not None) else None
     for j, (x0, y0, x1, y1) in zip(rf.jobs, boxes):
+        s_ = _apply_scale(j, y_per_src, (W, H), al_) if al_ is not None else None
+        if s_ is not None:
+            try:
+                js_ = _scaled_piece(out, rf, j, (x0, y0, x1, y1), (W, H), y_per_src, al_, s_, scaled, maxv)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                js_ = None
+            if js_ is not None:
+                j.naso_pres = js_.naso_pres
+                continue
         rfj = roi_frame(rf, j, (x0, y0, x1, y1), (W, H), y_per_src)
         sub = []
         for pl in out:
@@ -14785,9 +14924,18 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
                 import traceback
                 traceback.print_exc()
                 boxes_ = None
+            if boxes_ is None and APPLY_SCALE_WF:
+                try:
+                    boxes_ = scale_whole_boxes(planes, rf, y_per_src)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    boxes_ = None
             if boxes_ is not None:
                 return apply_on_pieces(planes, rf, y_per_src, boxes_,
-                                       lambda sub, rfj: apply_planes(sub, subsample, max_value, pix_fmt, rfj, y_per_src, None, rng, _roi=False))
+                                       lambda sub, rfj: apply_planes(sub, subsample, max_value, pix_fmt, rfj, y_per_src, None, rng, _roi=False),
+                                       (lambda sub, rfj, yps: apply_planes(sub, subsample, max_value, pix_fmt, rfj, yps, None, rng, _roi=False))
+                                       if APPLY_SCALE_WF else None, max_value)
         # the file's own range (limited: Y 64..940 in 10 bits): read as if full range, every retouch that depends on
         # the brightness worked on other values than in the preview (grey 51 + skin brightness 50 %: 86 / 95)
         y0, ys, c0, cs_ = yuv_scale(max_value, rng)
