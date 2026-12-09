@@ -14535,6 +14535,7 @@ APPLY_SCALE_WF = None    # (12/09 ZB1_KJW_LIVE: a 4K close-up, the face 1,589 to
                          # whole at it), and only the change made there is brought up to the full size and added to the original piece. The stages go by
                          # face widths, so they do at the small size what they did at the full one; what is finer than a px of the small size (the grain,
                          # the finest texture) stays as the original has it. None: every face at its own size, as before
+APPLY_SCALE_UP = "cubic"    # how the change made at the small size is brought up: "cubic" (12/09 j3028n: ZB1 023 cheek texture taken 82 to 89 % of the full size's, linear 69 to 79 %) or "linear"
 APPLY_SCALE_KMAX = 24    # k tried from the first one that fits the face, this many on (the whole picture must come out in whole px at 2 / k)
 
 
@@ -14647,7 +14648,7 @@ def _scaled_piece(planes_out, rf, j, box, plane_wh, y_per_src: float, al: int, s
             d_ = np.asarray(r_, np.float32) - a_
             if not np.any(d_):
                 continue
-            up_ = cv2.resize(d_, (f_.shape[1], f_.shape[0]), interpolation=cv2.INTER_LINEAR)
+            up_ = cv2.resize(d_, (f_.shape[1], f_.shape[0]), interpolation=cv2.INTER_CUBIC if str(APPLY_SCALE_UP) == "cubic" else cv2.INTER_LINEAR)
             v_ = f_.astype(np.float32) + up_
             if np.issubdtype(pl.dtype, np.integer):
                 hi_ = float(maxv) if maxv is not None else float(np.iinfo(pl.dtype).max)
