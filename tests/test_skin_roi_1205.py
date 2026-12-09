@@ -45,6 +45,7 @@ def test_skin_mask_roi_same():
             assert SK._skin_roi(job, rgb, sx, sy, alpha, None, parse, b_, cover, prob) is not None
             b = SK.skin_mask(job, rgb, sx, sy, alpha, None, parse, b_, cover, prob0=prob)
             assert float(a.max()) > 0.1
-            assert float(np.abs(a.astype(np.float64) - b).max()) == 0.0
+            # (1.38.1: the blurs and the morphology over the box round what is not 0 only, gpuops: the same numbers to float rounding)
+            assert float(np.abs(a.astype(np.float64) - b).max()) < 1e-6
     finally:
         SK.MASK_ROI = old
