@@ -9688,6 +9688,107 @@ def _mouth_spots(Y: np.ndarray, zone: np.ndarray, wf: float, k: float) -> np.nda
     return out
 
 
+# (12/10, ZB1_KJW_LIVE 016 / 023, the user: "코 아래 오돌토돌한 것도 안 지워져 있는 것 같은데") the skin between the nose and the upper lip (the
+# philtrum and the upper lip's skin) is held by nearly every stage: the part layer's hold round the nose (0.13 of the face width) and the lips (0.10)
+# against the spot fill, the feature exclusion's lips and nose wings against the texture levelling, the feathered narrow band and a shaved upper
+# lip's other colour against the smoothing (016 f45: smoothing mask 0.10, levelling mask 0.29 on that skin); its small raised bumps and pits stayed.
+# UNDER_NOSE: that zone (from the nose's base, landmarks 31-35, down to the lip's top 48-54, out to the mouth's corners, grown by "grow" of the face
+# width) without the nose above the base and the lip's red (grown by "nose" and "lip") and inside the skin as a whole (the part layer's, else the
+# skin mask), feathered by "feather"; there the relief narrower than "D" of the face width is levelled as the texture levelling does it (the middle
+# of the grey closing and opening; "whole": the knobs taken down by the opening and the pits filled by the closing, both whole, not halved), the grain
+# finer than "fine" px kept, the change at most "cap" of white, by the 요철 slider times "k".
+# A cut's switch: None = off.
+UNDER_NOSE = None
+UNDER_NOSE_ON = dict(whole=True, D=0.02, fine=0.8, cap=0.05, k=1.0, grow=0.02, nose=0.012, lip=0.006, feather=0.015, smooth=0.004)
+
+
+def _under_nose_cfg() -> dict:
+    c = dict(UNDER_NOSE_ON)
+    if isinstance(UNDER_NOSE, dict):
+        c.update(UNDER_NOSE)
+    return c
+
+
+def under_nose_zone(L: np.ndarray, shape, wf: float, c: Optional[dict] = None) -> Optional[np.ndarray]:
+    """0..1 (UNDER_NOSE): the skin between the nose's base and the upper lip's top (L: the 68 landmarks in the plane's px)."""
+    c = c or _under_nose_cfg()
+    L = np.asarray(L, np.float32)[:, :2]
+    idx = [27, 28, 29, 30, 31, 32, 33, 34, 35, 48, 49, 50, 51, 52, 53, 54, 60, 61, 62, 63, 64]
+    if not np.isfinite(L[idx]).all() or wf <= 4:
+        return None
+    h, w = shape
+    pad = int((float(c["grow"]) + 3.0 * float(c["feather"]) + 0.05) * wf) + 4
+    pts = L[idx]
+    x0, y0 = np.floor(pts.min(0)).astype(int) - pad
+    x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    o = np.array([x0, y0], np.float32)
+    P = lambda ii: np.round(L[ii] - o).astype(np.int32)
+    zone = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillPoly(zone, [P([31, 32, 33, 34, 35, 54, 53, 52, 51, 50, 49, 48])], 255)
+    zone = _grow(zone, float(c["grow"]) * wf)
+    nose = np.zeros_like(zone)
+    cv2.fillConvexPoly(nose, cv2.convexHull(P([27, 28, 29, 30, 31, 32, 33, 34, 35])), 255)
+    # (the base's line itself is the nostrils' lower rim: the nose is taken down to it)
+    nose = _grow(nose, float(c["nose"]) * wf)
+    lip = np.zeros_like(zone)
+    cv2.fillPoly(lip, [P([48, 49, 50, 51, 52, 53, 54, 64, 63, 62, 61, 60])], 255)
+    lip = _grow(lip, float(c["lip"]) * wf)
+    # below the mouth's line nothing (the lower lip, the chin: other stages)
+    a, b = L[48], L[54]
+    if np.hypot(*(b - a)) > 1:
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+        n_ = np.array([-(b - a)[1], (b - a)[0]], np.float32)
+        n_ = n_ / max(1e-6, float(np.hypot(*n_)))
+        if float(np.dot(L[33] - a, n_)) < 0:
+            n_ = -n_
+        above = ((xx - a[0]) * n_[0] + (yy - a[1]) * n_[1]) > -0.01 * wf
+        zone = zone * above.astype(np.uint8)
+    z = (zone > 0) & (nose == 0) & (lip == 0)
+    zf = cv2.GaussianBlur(z.astype(np.float32), (0, 0), max(1.0, float(c["feather"]) * wf))
+    zf = np.minimum(zf, cv2.GaussianBlur((nose == 0).astype(np.float32) * (lip == 0), (0, 0), max(1.0, 0.5 * float(c["feather"]) * wf)))
+    out = np.zeros(shape, np.float32)
+    out[y0:y1, x0:x1] = np.clip(zf * 1.15, 0, 1)
+    return out
+
+
+def _under_nose(Y: np.ndarray, job, shape, y_per_src: float, wf: float, k: float, M) -> np.ndarray:
+    """UNDER_NOSE on Y (see under_nose_zone)."""
+    c = _under_nose_cfg()
+    L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+    z = under_nose_zone(L, shape, wf, c)
+    if z is None:
+        return Y
+    sk = None
+    if job.masks.get("p_out") is not None:
+        sk = np.clip(M(job.masks["p_out"], shape).astype(np.float32), 0, 1)
+        sk = _feather_in(sk, float(c["feather"]) * wf)
+    elif job.masks.get("skin") is not None:
+        sk = np.clip(M(job.masks["skin"], shape).astype(np.float32), 0, 1)
+    if sk is not None:
+        z = z * sk
+    kk = float(k) * float(c["k"])
+    if float(z.max()) < 0.02 or kk <= 1e-4:
+        return Y
+    D = max(3, int(round(float(c["D"]) * wf)) | 1)
+    r = _roi(z, D + int(3 * float(c["smooth"]) * wf) + 8)
+    if r is None:
+        return Y
+    y0, y1, x0, x1 = r
+    yc = Y[y0:y1, x0:x1].astype(np.float32)
+    B = _bump_base(yc, D, float(c["smooth"]) * wf)
+    fpx = min(TEXTURE_FINE * wf, float(c["fine"]) / _pxs())
+    # (the middle of the closing and the opening takes half of a knob or a pit: the knobs taken by the opening and the pits by the closing, "whole")
+    d = cv2.GaussianBlur((2.0 if c.get("whole", True) else 1.0) * (B - yc), (0, 0), max(0.6 / _pxs(), fpx))
+    d = float(c["cap"]) * np.tanh(d / float(c["cap"]))
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = yc + min(kk, 1.0) * np.clip(z[y0:y1, x0:x1], 0, 1) * d
+    job._un_zone = z            # (PART_MASKS' takeback keeps what was done here: the layer's skin leaves the band by the lips and the nose out)
+    return out
+
+
 def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine: float, cap: float) -> np.ndarray:
     """Y with its bumps between fine and wide (of the face width) inside the mask m taken out at k (v2 review: by the grey closing and opening, not a
     blur: a blur levelled the face's own shading too and left the skin flat, c087)"""
@@ -11893,6 +11994,9 @@ def _part_takeback(Y, Cb, Cr, Y0, Cb0, Cr0, rf, M, src=None, dY0=None):
             reg = r_ if reg is None else np.maximum(reg, r_)
             o_ = np.clip(cv2.GaussianBlur(ok, (0, 0), max(0.8, 0.006 * wf)), 0, 1)
             own = o_ if own is None else np.maximum(own, o_)
+        un_ = getattr(j, "_un_zone", None)
+        if un_ is not None and un_.shape == (hY, wY):
+            own = un_ if own is None else np.maximum(own, un_)          # (UNDER_NOSE's zone)
         if own is not None:
             keep = own if keep is None else np.maximum(keep, own)
     if reg is None or k <= 0:
@@ -14030,6 +14134,14 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 if hd_ is not None:
                     mt_ = mt_ * (1.0 - np.maximum(hd_, he_))
                 Y = _level(Y, mt_, wf, float(np.clip(v["texture_level"], 0, 1)), TEXTURE_WIDE, TEXTURE_FINE, TEXTURE_CAP)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        # 2a5. (UNDER_NOSE) the bumps on the skin between the nose and the upper lip levelled
+        if UNDER_NOSE is not None and job.face is not None and v.get("bumps", 0) > 1e-4:
+            try:
+                with _tm("apply.under_nose"):
+                    Y = _under_nose(Y, job, (hY, wY), y_per_src, wf, float(np.clip(v["bumps"], 0, 1)), M)
             except Exception:
                 import traceback
                 traceback.print_exc()
