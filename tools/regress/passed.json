@@ -240,5 +240,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "bigface-scale-1209 (fold-valley-1208 b095f8a + APPLY_SCALE_WF / _pxs / APPLY_SCALE_UP, 새 스위치 기본 꺼짐) R41 64케이스 전부 동일 (12/09)"
+ },
+ {
+  "tree": "67bba90858a6",
+  "code": "65d1eb2a5677",
+  "run": "R42_undernose",
+  "at": "2026-12-10 03:35:34",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "undernose-1210 (1.38.2 + UNDER_NOSE, 기본 꺼짐) R42 64케이스 전부 동일 (12/10)"
  }
 ]
