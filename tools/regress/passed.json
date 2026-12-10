@@ -251,5 +251,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "undernose-1210 (1.38.2 + UNDER_NOSE, 기본 꺼짐) R42 64케이스 전부 동일 (12/10)"
+ },
+ {
+  "tree": "9529047ad95c",
+  "code": "55844f754f89",
+  "run": "R43b_jawshade",
+  "at": "2026-12-10 17:49:45",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "jawshade-1210 (1.38.3 + JAW_SHADE_KEEP, 기본 꺼짐) R43b 64케이스 전부 동일 (12/10)"
  }
 ]
