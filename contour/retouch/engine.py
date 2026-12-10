@@ -13244,9 +13244,82 @@ def process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame,
     _PLANE.h = (int(round(fh * Y.shape[0] / max(1.0, float(getattr(rf, "piece_h", Y.shape[0]) or Y.shape[0])))) if fh else None)
     _PLANE.w = (int(round(fw * Y.shape[1] / max(1.0, float(getattr(rf, "piece_w", Y.shape[1]) or Y.shape[1])))) if (fh and fw) else None)
     try:
-        return _process_ycc(Y, Cb, Cr, rf, y_per_src, linear_light, src)
+        Y0 = np.array(Y, np.float32, copy=True) if JAW_SHADE_KEEP is not None else None
+        out = _process_ycc(Y, Cb, Cr, rf, y_per_src, linear_light, src)
+        if Y0 is not None:
+            try:
+                with _tm("apply.jaw_shade_keep"):
+                    out = (_jaw_shade_keep(out[0], Y0, rf, y_per_src),) + tuple(out[1:])
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        return out
     finally:
         _PLANE.h, _PLANE.w = old, oldw
+
+
+# (12/10, ZB1_KJW_LIVE 013 f63 / 006 f73, the user: "턱선 음영은 살려") on the shaded side of a turned face the cheek, the jaw line and the shadow under
+# it came out flatter: the skin smoothing, the texture levelling and the neck lines' lift each took a little of the broad shading (at most 5 to 6 of
+# 255, on a dark picture the jaw line's whole depth). JAW_SHADE_KEEP: along the jaw's line (landmarks 2 to 14) from "up" of the face width above it
+# to "down" below it (onto the neck), feathered by "feather", what all the stages changed broader than "sigma" of the face width is given back ("k"):
+# the bumps, the texture and the narrow lines stay retouched, the jaw's shading stays the picture's. A cut's switch: None = off.
+JAW_SHADE_KEEP = None
+JAW_SHADE_KEEP_ON = dict(sigma=0.03, up=0.06, down=0.18, feather=0.04, k=1.0)
+
+
+def jaw_band(L: np.ndarray, shape, wf: float, c: Optional[dict] = None) -> Optional[np.ndarray]:
+    """0..1 (JAW_SHADE_KEEP): the band along the jaw's line (L: 68 landmarks in the plane's px)."""
+    c = dict(JAW_SHADE_KEEP_ON, **(c or {}))
+    L = np.asarray(L, np.float32)[:, :2]
+    J_ = L[2:15]
+    if not np.isfinite(J_).all() or wf <= 4:
+        return None
+    h, w = shape
+    up, down, fe = float(c["up"]) * wf, float(c["down"]) * wf, float(c["feather"]) * wf
+    pad = int(up + down + 3 * fe) + 4
+    x0, y0 = np.floor(J_.min(0)).astype(int) - pad
+    x1, y1 = np.ceil(J_.max(0)).astype(int) + pad
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    o = np.array([x0, y0], np.float32)
+    band = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    # the band: the jaw's line drawn thick (up + down) with its middle moved down by (down - up) / 2 (down: away from the face's middle, the nose)
+    mid = L[27:31].mean(0)
+    P_ = []
+    for q in J_:
+        v = q - mid
+        n_ = v / max(1e-6, float(np.hypot(*v)))
+        P_.append(q + n_ * 0.5 * (down - up) - o)
+    cv2.polylines(band, [np.round(np.array(P_)).astype(np.int32)], False, 255, thickness=max(1, int(round(up + down))))
+    bf = cv2.GaussianBlur(band.astype(np.float32) / 255.0, (0, 0), max(1.0, fe))
+    out = np.zeros(shape, np.float32)
+    out[y0:y1, x0:x1] = np.clip(bf * 1.2, 0, 1)
+    return out
+
+
+def _jaw_shade_keep(Y: np.ndarray, Y0: np.ndarray, rf, y_per_src: float) -> np.ndarray:
+    """JAW_SHADE_KEEP on Y (Y0: the plane before the stages)."""
+    c = dict(JAW_SHADE_KEEP_ON, **(JAW_SHADE_KEEP if isinstance(JAW_SHADE_KEEP, dict) else {}))
+    out = None
+    for j in rf.jobs:
+        if j.face is None or not (float(j.wf_src) > 0):
+            continue
+        wf = float(j.wf_src) * float(y_per_src)
+        L = np.asarray(j.face, np.float32)[:, :2] * y_per_src
+        b = jaw_band(L, Y.shape[:2], wf, c)
+        if b is None or float(b.max()) < 0.02:
+            continue
+        r = _roi(b, int(3 * float(c["sigma"]) * wf) + 8)
+        if r is None:
+            continue
+        y0, y1, x0, x1 = r
+        if out is None:
+            out = np.array(Y, np.float32, copy=True)
+        d = out[y0:y1, x0:x1] - Y0[y0:y1, x0:x1]
+        broad = cv2.GaussianBlur(d, (0, 0), max(1.0, float(c["sigma"]) * wf))
+        out[y0:y1, x0:x1] -= float(c["k"]) * b[y0:y1, x0:x1] * broad
+    return Y if out is None else out.astype(Y.dtype, copy=False)
 
 
 def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame, y_per_src: float,
