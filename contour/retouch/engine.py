@@ -652,7 +652,7 @@ def _paint_off_fold(pm: np.ndarray, band: np.ndarray, Wf: float) -> Optional[np.
     jxy = cv2.GaussianBlur(gx * gy, (0, 0), sw)
     keep = np.zeros(n, bool)
     for i in range(1, n):
-        ys, xs = np.nonzero(lab == i)
+        ys, xs = _comp_yx(lab, stt, i)
         if len(xs) < 3:
             continue
         ln = float(np.hypot(stt[i, 2], stt[i, 3]))
@@ -3805,7 +3805,8 @@ def _with_holes(a: np.ndarray) -> np.ndarray:
         x, y, w, h, ar = st_[i]
         if x == 0 or y == 0 or x + w >= ww or y + h >= hh or ar > AREA_HOLE * n_:
             continue
-        fill[lab == i] = 1.0
+        box_, sel_ = _comp(lab, st_, i)
+        fill[box_][sel_] = 1.0
     if not fill.any():
         return a
     out = a.copy()
@@ -4253,7 +4254,7 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
             for i_ in np.nonzero(keep)[0]:
                 if i_ == 0:
                     continue
-                ys_, xs_ = np.nonzero(lab == i_)
+                ys_, xs_ = _comp_yx(lab, stt, i_)
                 if len(xs_) < 5:
                     continue
                 (_, _), (w2, h2), _ = cv2.minAreaRect(np.column_stack([xs_, ys_]).astype(np.float32))
@@ -4341,11 +4342,13 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
             for i2 in range(1, n2):
                 if st2[i2, cv2.CC_STAT_AREA] < 4:
                     continue
-                ys2, xs2 = np.nonzero(lab2 == i2)
+                box2, sel2 = _comp(lab2, st2, i2)
+                ys2, xs2 = np.nonzero(sel2)
+                ys2, xs2 = ys2 + box2[0].start, xs2 + box2[1].start
                 (_, _), (w2, h2), _ = cv2.minAreaRect(np.column_stack([xs2, ys2]).astype(np.float32))
                 lng, wid = max(w2, h2), max(1.0, min(w2, h2))
                 if lng > FACE_MARK_CREASE * r_px and lng > 2.5 * wid:
-                    crease[lab2 == i2] = 1.0
+                    crease[box2][sel2] = 1.0
             if crease.any():
                 crease = np.clip(cv2.GaussianBlur(cv2.dilate(crease, np.ones((3, 3), np.uint8)), (0, 0), max(1.0, 0.3 * r_px)) * 1.5, 0, 1)
                 dY = dY * (1.0 - crease)
@@ -6343,6 +6346,23 @@ def _roi(m: np.ndarray, pad: int):
     xs = np.flatnonzero(sel.any(0))
     h, w = m.shape
     return (max(0, int(ys[0]) - pad), min(h, int(ys[-1]) + pad + 1), max(0, int(xs[0]) - pad), min(w, int(xs[-1]) + pad + 1))
+
+
+def _comp(lab: np.ndarray, st: np.ndarray, i: int):
+    """(1.38.5, the user's test001, a face 2,420 px wide: _final_moles and _final_bumps compared the face's 7 million pixels with every one of
+    thousands of candidates' numbers, half of a frame's retouch) component i of cv2.connectedComponentsWithStats' labels as (box, sel): the
+    slices of its bounding box (st's) and its pixels inside the box. a[box][sel] is what a[lab == i] picks, the same values in the same
+    order; only the box is compared."""
+    x, y, w, h = int(st[i, 0]), int(st[i, 1]), int(st[i, 2]), int(st[i, 3])
+    box = (slice(y, y + h), slice(x, x + w))
+    return box, lab[box] == i
+
+
+def _comp_yx(lab: np.ndarray, st: np.ndarray, i: int):
+    """(ys, xs) of component i's pixels in the labels' own coordinates: np.nonzero(lab == i), from its box alone (_comp)."""
+    box, sel = _comp(lab, st, i)
+    ys, xs = np.nonzero(sel)
+    return ys + box[0].start, xs + box[1].start
 
 
 def _lift(I: np.ndarray, m: np.ndarray, k: float, sig: float, keep: float = 0.35) -> np.ndarray:
@@ -9012,7 +9032,8 @@ def _forehead_whites(Y, Cb, Cr, m, wf: float, k: float, cs: float):
             if int((dn_ < near_).sum()) > 1:
                 continue
         cx_, cy_ = int(round(cen_[i][0])), int(round(cen_[i][1]))
-        if float(din_[lab_ == i].min()) < 0.03 * wf:
+        box_, sel_ = _comp(lab_, st_, i)
+        if float(din_[box_][sel_].min()) < 0.03 * wf:
             continue
         q0, q1, p0, p1 = max(0, cy_ - 2 * rr), min(yc.shape[0], cy_ + 2 * rr + 1), max(0, cx_ - 2 * rr), min(yc.shape[1], cx_ + 2 * rr + 1)
         win = yc[q0:q1, p0:p1]
@@ -9024,8 +9045,8 @@ def _forehead_whites(Y, Cb, Cr, m, wf: float, k: float, cs: float):
         # on skin: the skin round it as light as the forehead's (a light speck in the hair at the mask's edge is no whitehead)
         if float(np.median(win[ring_])) < 0.7 * lvl:
             continue
-        top_ = float(yc[lab_ == i].max())
-        keep[i] = float(f[lab_ == i].max()) * float(_ss(0.7 * rise, rise, top_ - float(np.median(win[ring_]))))
+        top_ = float(yc[box_][sel_].max())
+        keep[i] = float(f[box_][sel_].max()) * float(_ss(0.7 * rise, rise, top_ - float(np.median(win[ring_]))))
     if not (keep > 1e-3).any():
         return Y, Cb, Cr
     # the dot with its soft rim (the core alone left a light ring)
@@ -9149,21 +9170,21 @@ def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
         bx, by, bw, bh, ar = (int(x_) for x_ in st_[i])
         if max(bw, bh) > 1.2 * kd or ar < 6:
             continue
-        m_ = lab_ == i
-        yy, xx = np.nonzero(m_[by:by + bh, bx:bx + bw])
+        box_, mb_ = _comp(lab_, st_, i)                      # (its pixels inside its box: by, bx, bh, bw)
+        yy, xx = np.nonzero(mb_)
         yy, xx = yy + by, xx + bx
         cov = np.cov(np.vstack([xx, yy]).astype(np.float64)) if len(xx) > 2 else np.eye(2)
         ev = np.sort(np.linalg.eigvalsh(cov))
         el = float(np.sqrt(ev[1] / max(ev[0], 1e-6)))
-        pk = float(yc[m_].max()) / level
+        pk = float(yc[box_][mb_].max()) / level
         above = (float(brow[1]) - (y0 + float(yy.mean()))) / wf
         g = (1.0 - _ss(el_max, el_max * 1.25, el)) * _ss(a_min * 0.6, a_min, ar / wf ** 2) * (1.0 - _ss(pk_max, pk_max * 1.12, pk)) \
             * _ss(above_min * 0.7, above_min, above)
         if g <= 1e-3:
             continue
         p_ = rr + 4
-        ry0, ry1, rx0, rx1 = max(0, by - p_), min(m_.shape[0], by + bh + p_), max(0, bx - p_), min(m_.shape[1], bx + bw + p_)
-        cm_ = m_[ry0:ry1, rx0:rx1].astype(np.uint8)
+        ry0, ry1, rx0, rx1 = max(0, by - p_), min(lab_.shape[0], by + bh + p_), max(0, bx - p_), min(lab_.shape[1], bx + bw + p_)
+        cm_ = (lab_[ry0:ry1, rx0:rx1] == i).astype(np.uint8)
         ring = cv2.dilate(cm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rr + 1, 2 * rr + 1))) - cv2.dilate(cm_, np.ones((5, 5), np.uint8))
         rd = float((darkmap[ry0:ry1, rx0:rx1] * ring).sum()) / max(1.0, float(ring.sum()))
         g *= _ss(ring_min - 0.04, ring_min, rd)
@@ -9172,7 +9193,7 @@ def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
         # its colour: no bluer than the face's skin by blue_max
         c0_, c1_ = int((y0 + by) * cs), int(np.ceil((y0 + by + bh) * cs))
         d0_, d1_ = int((x0 + bx) * cs), int(np.ceil((x0 + bx + bw) * cs))
-        mc_ = cv2.resize(m_[by:by + bh, bx:bx + bw].astype(np.uint8), (max(1, d1_ - d0_), max(1, c1_ - c0_)), interpolation=cv2.INTER_NEAREST) > 0
+        mc_ = cv2.resize(mb_.astype(np.uint8), (max(1, d1_ - d0_), max(1, c1_ - c0_)), interpolation=cv2.INTER_NEAREST) > 0
         pcb = Cb[c0_:c1_, d0_:d1_]
         if pcb.shape != mc_.shape or not mc_.any():
             continue
@@ -9189,9 +9210,9 @@ def _hair_scalp(Y, Cb, Cr, lm, wf: float, cs: float, skin):
         if g <= 1e-3:
             continue
         # (c084 f17: the forehead's skin between two strands of the bangs, the gap's top) a patch whose light runs on to the face's skin is skin
-        lt_ = (ys > 0.6 * float(yc[m_].mean())).astype(np.uint8)
+        lt_ = (ys > 0.6 * float(yc[box_][mb_].mean())).astype(np.uint8)
         nl_, ll_ = cv2.connectedComponents(lt_, connectivity=8)
-        ids_ = np.unique(ll_[m_ & (lt_ > 0)])
+        ids_ = np.unique(ll_[box_][mb_ & (lt_[box_] > 0)])
         ids_ = ids_[ids_ > 0]
         if ids_.size and bool((np.isin(ll_, ids_) & (sk[y0:y1, x0:x1] > 0.5)).any()):
             continue
@@ -10832,8 +10853,8 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
         w_, h_, a_ = st[i, 2], st[i, 3], st[i, 4]
         if max(w_, h_) > FINAL_MOLE_SIZE * wf or a_ < 3 or max(w_, h_) > 2.5 * max(1, min(w_, h_)):
             continue
-        sel = lab == i
-        if float(bh[sel].max()) < FINAL_MOLE_DEPTH[1] or float(np.median(crd[sel])) > FINAL_MOLE_RED:
+        box, sel = _comp(lab, st, i)
+        if float(bh[box][sel].max()) < FINAL_MOLE_DEPTH[1] or float(np.median(crd[box][sel])) > FINAL_MOLE_RED:
             continue
         ok.append(i)
     keep = _alone(cen, ok, wf, FINAL_MOLE_ALONE)
@@ -10882,8 +10903,8 @@ def _final_bumps(Y0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.
         w_, h_, a_ = st[i, 2], st[i, 3], st[i, 4]
         if max(w_, h_) > FINAL_BUMP_TOP * wf or a_ < 3:
             continue
-        sel = lab == i
-        tmax = float(th[sel].max())
+        box, sel = _comp(lab, st, i)
+        tmax = float(th[box][sel].max())
         if tmax < FINAL_BUMP_LIGHT[1] or tmax > FINAL_BUMP_MAXLIGHT:
             continue
         cx, cy = cen[i]
@@ -12537,7 +12558,7 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
             if mx_[i] < hi_t or st[i, cv2.CC_STAT_AREA] < max(4.0, amin):
                 continue
             if st[i, cv2.CC_STAT_AREA] >= 12:
-                ys_, xs_ = np.nonzero(lab == i)
+                ys_, xs_ = _comp_yx(lab, st, i)
                 (_, _), (w2, h2), _ = cv2.minAreaRect(np.column_stack([xs_, ys_]).astype(np.float32))
                 if max(w2, h2) > float(lg[0]) * s_:
                     continue                                            # (a red area, a long run: no spot)
