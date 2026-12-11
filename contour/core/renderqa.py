@@ -65,13 +65,25 @@ def one_frame_changes(src: List[np.ndarray], out: List[np.ndarray]) -> List[dict
     found = []
     n = min(len(src), len(out))
     D = [out[i] - src[i] for i in range(n)]
+    # (1.38.5) frame t asks for the flows t <-> t+1, frame t+1 for the same two again (as its t <-> t-1): each is made once and kept until
+    # the frame after has used it. The same flows of the same pictures, so the findings are the same; half the flow runs of a checked cut.
+    kept = {}
+
+    def flow(i: int, j: int) -> np.ndarray:
+        f = kept.get((i, j))
+        if f is None:
+            f = kept[(i, j)] = _flow(src[i], src[j])
+        return f
+
     for t in range(1, n - 1):
+        for key in [k_ for k_ in kept if min(k_) < t - 1]:
+            del kept[key]
         if max(np.abs(D[t]).max(), np.abs(D[t - 1]).max(), np.abs(D[t + 1]).max()) < FLICK_LEVEL:
             continue
         ds = []
         for k in (t - 1, t + 1):
-            fw = _flow(src[t], src[k])
-            bw = _flow(src[k], src[t])
+            fw = flow(t, k)
+            bw = flow(k, t)
             tr = TM._trust(fw, bw, TM.STEADY_FB)
             ds.append(tr * TM._pull(D[k], fw) + (1.0 - tr) * D[t])
         a, b, c = ds[0], D[t], ds[1]
