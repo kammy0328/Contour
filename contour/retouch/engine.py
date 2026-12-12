@@ -3407,7 +3407,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
         for s in _steady_asks(st, j, t, N):
             if s not in raws:
                 raws[s] = _raw_cached(cut, tracker, s, cache)
-    if DET_FAR > STEADY_R:
+    if DET_FAR >= 1:
         _det_far_put(tracker, rf, t, k)
         for s_, r_ in raws.items():
             _det_far_put(tracker, r_, s_, k)
@@ -7382,7 +7382,8 @@ def _det_fuse(own: dict, others: list) -> dict:
 # (12/13, the user: "프레임간 잡티 추적 계속 되어야하고 보정 풀리는 거 없어야해") _det_fuse looks STEADY_R (2) frames each way: a spot the detector loses
 # for longer (c038, the raised pimple on the profile's cheek: found on f40..41 and f49..62, lost on the 7 frames between, where the turn changes its
 # shading) came back for those frames (보정 풀림). A spot is on the skin for as long as the skin is in view: what the frame's own detections of the
-# DET_FAR frames before the near window found at a place on at least DET_FAR_MIN of them is held here too (the frames' raw detections, carried by
+# DET_FAR frames before this one (the near ones too: K9, the pimple was found on f39 and f40 only, and with the two nearest left out of the
+# count f41 had one frame that knew it) found at a place on at least DET_FAR_MIN of them is held here too (the frames' raw detections, carried by
 # the face's own motion, with the same "is it the same skin" check as the near ones). Only raises, never takes down; "protect" is held the same way
 # (a mole left on those frames stays left). The frames before are a render's own (made once, kept: _det_far_list), so a frame's result depends on
 # the same frames wherever the render starts. 0 = off
@@ -7444,10 +7445,10 @@ def _det_hold(own: dict, far: list, Lt) -> dict:
 
 
 def _det_far_list(cut, tracker, st, faces, t: int, N: int, k, cache) -> dict:
-    """{pid: [(det, landmarks x k)]} of the frames t - STEADY_R - 1 .. t - DET_FAR of the same shot, for _det_hold. The raw detections are kept as
+    """{pid: [(det, landmarks x k)]} of the frames t - 1 .. t - DET_FAR of the same shot, for _det_hold. The raw detections are kept as
     the render passes them (_det_far_put); one not kept (the render starts here) is made now, in a render (cache None): its raw frame through
     _raw_cached. In the session's preview (a cache given) only what is kept is used: nothing is made for it."""
-    if DET_FAR <= STEADY_R or not faces:
+    if DET_FAR < 1 or not faces:
         return {}
     from collections import OrderedDict
     sig = _sig(cut, tracker)
@@ -7460,7 +7461,7 @@ def _det_far_list(cut, tracker, st, faces, t: int, N: int, k, cache) -> dict:
         if j.det is None:
             continue
         lst = []
-        for d in range(STEADY_R + 1, int(DET_FAR) + 1):
+        for d in range(1, int(DET_FAR) + 1):
             s = t - d
             if not _steady_usable(st, j, s, t, N):
                 break
