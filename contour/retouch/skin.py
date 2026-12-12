@@ -1342,6 +1342,10 @@ FS_EDGE_BAND = 2
 # held too. On the nose (the nose hold's area, _TLS.shape) only the bands from FS_EDGE_NOSE on are held at an edge: the shading itself stays,
 # the bumps go. Off the nose nothing changes (the hard shadow edges and the face's outline keep all their bands from FS_EDGE_BAND). None = off
 FS_EDGE_NOSE = 5
+# (12/12, beep_c087_crease f34: a hand's hard shadow across the nose) released fully, those bands were smoothed across a cast shadow's edge on
+# the nose too (a line along it). So on the nose they are still held at an edge, but only at a hard one: this threshold in place of
+# FS_EDGE_GRAD there. The nostril's and the wing's own soft shading falls below it, a cast shadow's edge above. None = fully released
+FS_EDGE_NOSE_GRAD = (0.08, 0.18)
 FS_REF = 0.70                                              # skin slider of the reference
 # keep the picture's own grain (user 2026-11-14 22:51): in every band the part of each pixel's value up to FS_GRAIN times
 # that band's grain level is left as it is; only what stands out above the grain (pores, pits, bumps) is scaled.
@@ -1368,7 +1372,7 @@ import threading as _threading
 _TLS = _threading.local()         # .shape: 0 on shape .. 1 elsewhere, set by the engine for the next luma smoothing of this thread
 
 
-def edge_keep(roi: np.ndarray, wf: float) -> Optional[np.ndarray]:
+def edge_keep(roi: np.ndarray, wf: float, grad=None) -> Optional[np.ndarray]:
     """0..1 (FS_EDGE_GRAD): where the light changes steeply over FS_EDGE_SIG of the face width (an edge of the face's light and shade: the
     jaw's and the cheek's outline, the shade under the chin), relative to the local level; None when off. Also used by the chin's stages."""
     if FS_EDGE_GRAD is None:
@@ -1378,7 +1382,8 @@ def edge_keep(roi: np.ndarray, wf: float) -> Optional[np.ndarray]:
     gx_ = cv2.Sobel(ge_, cv2.CV_32F, 1, 0, ksize=3) / 8.0
     gy_ = cv2.Sobel(ge_, cv2.CV_32F, 0, 1, ksize=3) / 8.0
     gn_ = np.sqrt(gx_ * gx_ + gy_ * gy_) * (2.0 * se_) / (cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.03 * wf)) + 0.02)
-    u_ = np.clip((gn_ - FS_EDGE_GRAD[0]) / max(1e-6, FS_EDGE_GRAD[1] - FS_EDGE_GRAD[0]), 0.0, 1.0)
+    g0_, g1_ = FS_EDGE_GRAD if grad is None else grad
+    u_ = np.clip((gn_ - g0_) / max(1e-6, g1_ - g0_), 0.0, 1.0)
     return cv2.GaussianBlur((u_ * u_ * (3.0 - 2.0 * u_)).astype(np.float32), (0, 0), se_)
 
 
@@ -1507,6 +1512,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         acc_w = None if ekeep_ is None else np.zeros_like(roi)
         en_ = FS_EDGE_NOSE if (FS_EDGE_NOSE is not None and shp is not None and ekeep_ is not None and FS_EDGE_NOSE > FS_EDGE_BAND) else None
         acc_n = None if en_ is None else np.zeros_like(roi)
+        ekn_ = edge_keep(roi, wf_, FS_EDGE_NOSE_GRAD) if (en_ is not None and FS_EDGE_NOSE_GRAD is not None) else None
         for i_, (fs_, g_) in enumerate(zip(FS_S, FS_G)):
             s_ = fs_ * wf_
             if s_ < ps + 0.15 / pxs_:
@@ -1551,7 +1557,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         if acc_w is not None:
             acc = acc + acc_w * (1.0 - ekeep_)        # (FS_EDGE_GRAD) the wider bands not on the face's edges of light and shade
             if acc_n is not None:
-                acc = acc + acc_n * (1.0 - ekeep_ * shp)  # (FS_EDGE_NOSE) on the nose (shp 0) these bands are not held at an edge
+                acc = acc + acc_n * (1.0 - (ekeep_ * shp if ekn_ is None else ekeep_ * shp + ekn_ * (1.0 - shp)))  # (FS_EDGE_NOSE) on the nose (shp 0) these bands are not held at an edge
         out = I.astype(np.float32, copy=True)
         out[y0:y1, x0:x1] = roi + m * acc
         return out
