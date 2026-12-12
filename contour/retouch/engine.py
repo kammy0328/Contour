@@ -289,7 +289,7 @@ DARK_CHROMA = 0.3           # how far the under-eye's colour is taken to the che
 NASO_SHADE_GUARD = (0.55, 0.72, 0.05)   # (11/28) the nasolabial band is left where it lies in a broad shadow: luma at this share of the face width's blur below [0] (to [1]) of the face's lit skin (None = off)
 NASO_NOSTRIL_HOLD = 0.03     # of the face width: the nostrils and the nose's base grown by this are out of the nasolabial band (0 = off)
 GPU_MASKS = None            # (11/24) 1: the Gaussian blurs of the mask making and the apply on the GPU (gpuops; same result as OpenCV); 0: OpenCV; None: env IWALY_GPU_MASKS
-SKIN_FS_G = (1.35, 0.7, 0.3, 0.2, 0.2, 0.45)            # (2611 IWALY INT, 11/24: the pebbled skin of INT_c001 / c006 / c007 / c010 stayed) the gains of the skin stage's texture bands (skin.FS_G, finest
+SKIN_FS_G = (0.95, 0.45, 0.18, 0.12, 0.14, 0.4)            # (2611 IWALY INT, 11/24: the pebbled skin of INT_c001 / c006 / c007 / c010 stayed) the gains of the skin stage's texture bands (skin.FS_G, finest
                             # to widest), set from here so a batch's settings can carry them; None = skin.FS_G as it is. INT_c006 f90 / INT_c001 f119: (1.35, 0.70, 0.30, 0.20, 0.20, 0.45)
 SKIN_FS_NORM = None          # the skin stage's bands from blurs of the skin alone (skin.FS_NORM, set from here like SKIN_FS_G; None = skin.FS_NORM as it is)
 SKIN_FOREHEAD_HOLD = 0.0    # 0..1: the forehead above the brows kept out of the skin stage (bangs over it: the strands flickered, INT_c005 11/24). 0 = as before
@@ -3424,7 +3424,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
 
 
 STEADY_BOX = True      # the steadying of a mask worked on the part of the frame its frames can be other than 0 in (False: on the whole frame, as it was)
-STEADY_BOX_CHECK = 6   # the first frames steadied in a process are worked both ways and compared (the whole frame's result is used for them); a
+STEADY_BOX_CHECK = 0   # the first frames steadied in a process are worked both ways and compared (the whole frame's result is used for them); a
                        # difference is printed and switches the box off for the rest of the process
 _STEADY_CHECKED = [0]
 
@@ -6810,7 +6810,7 @@ FACE_HAIR_HOLD = 1.0       # > 0: hair / cover over the face (face parsing + the
 FOLD_EDGE_FADE = 1.0       # > 0: the nasolabial / mouth line bands fade in from their own edge (no rim)
 FINAL_NASO_IN_BAND = 1.0   # > 0: the last pass's nasolabial lift only inside the nasolabial band's mask
 FOLD_LEVEL_LIFT_ONLY = True   # True: the fold levelling only lifts (a fold is darker than the skin round it; nothing in its band is darkened)
-SKIN_EDGE_KEEP = 0.04      # > 0: the skin smoothing fades in from the skin area's own edge over this many face widths (the jaw's contour
+SKIN_EDGE_KEEP = 0.01      # > 0: the skin smoothing fades in from the skin area's own edge over this many face widths (the jaw's contour
                           # against the neck's shade was smoothed away: a bright band inside the jaw line and a dark one under it, c016 f38)
 FACE_NOSE_ADD = 0.8       # > 0: the nose (bridge, tip, wings from the landmarks) is added to the skin area at this weight where the skin
                           # model left it out (a shiny nose tip is not 'skin coloured': the nose was not retouched at all, c016)
@@ -8088,7 +8088,7 @@ HOLD_DEEP = (0.30, 0.45)    # depth (relative to the skin) of a compact dark thi
 HOLD_DEEP_K = 0.035         # of the face width: widest dark part held (0.08 took the eye sockets, the side of the nose
                             # and the upper lip of a face in hard light for "deep": the middle of the face was left out)
 HOLD_EDGE = (0.35, 0.60)    # light/shade step across a twentieth of the face that is the light's edge
-HOLD_OFF = (0.07, 0.11)
+HOLD_OFF = (0.1, 0.16)
 HOLD_MOLE = (0.15, 0.25)    # depth of a small dark spot that is a mole, kept
 HOLD_MOLE_ALONE = 0.10      # of the face width: spots with two or more others this near are rough skin, not moles (0 = off)
 PAINT_HUE = (40.0, 65.0)    # degrees of hue away from the skin at which colour is paint, not skin     # colour (per unit of brightness) away from the face's own skin: clothes, hair, props
@@ -8254,8 +8254,8 @@ def _fs_forehead(lm: np.ndarray, shape, scale: float, wf: float) -> Optional[np.
 # inner corner's dark crease and the lids' lines for skin flaws (the corner by 6 %). Inside a zone round each eye, every compact dark
 # thing (clearly darker than the skin round it) is now held, whatever its contrast against the whole face.
 EYE_HOLD = 1.0
-EYE_ZONE = (1.2, 0.80, 0.45)      # of the eye's width: along the eye from its middle (past the corners), above it, below it (j2817i: was (0.80, 0.50, 0.24), see the note below)
-EYE_DEPTH = (0.05, 0.12)          # depth against the skin level round it: from where it is held .. in full (j2817i: was (0.07, 0.16))
+EYE_ZONE = (1.1, 0.7, 0.26)      # of the eye's width: along the eye from its middle (past the corners), above it, below it (j2817i: was (0.80, 0.50, 0.24), see the note below)
+EYE_DEPTH = (0.08, 0.16)          # depth against the skin level round it: from where it is held .. in full (j2817i: was (0.07, 0.16))
 EYE_KERNEL = 0.34                 # of the eye's width: the widest dark part (a lash fan, a lid line, a corner) that is held
 # 2611 IWALY c001 (2026-11-22, user, 00:00:31:14, again): on a profile the eye's two corner landmarks come together (11 px apart on a face 253 px wide,
 # the eye itself 60 px wide): the zone above, and the kernel that picks the dark parts, were sized by that and covered a fifth of the eye, so the
@@ -10521,10 +10521,10 @@ def _grain(shape, size_px: float, seed: int) -> np.ndarray:
 # After every stage: what the user does not want changed is given back from the picture as it came in, whatever stage changed it.
 FINAL_NOSE = 1.0           # 0..1: the nose (its bridge, side walls, wings and nostrils) keeps its shape: the change of every stage there wider than the skin's
                            # texture (FINAL_NOSE_SIG of the face width) is taken back; the texture's thinning stays
-FINAL_NOSE_WING = 0.38     # the wings' outer points pushed out by this share of the nose base's width
-FINAL_NOSE_PAD = 0.025     # the nose's area grown by this share of the face width (soft over the same)
-FINAL_NOSE_SIG = 0.008
-FINAL_NOSE_HF = 0.006      # of the change finer than FINAL_NOSE_SIG, the part beyond this (display luma) is taken back too: an edge of the
+FINAL_NOSE_WING = 0.34     # the wings' outer points pushed out by this share of the nose base's width
+FINAL_NOSE_PAD = 0.018     # the nose's area grown by this share of the face width (soft over the same)
+FINAL_NOSE_SIG = 0.022
+FINAL_NOSE_HF = 0.024      # of the change finer than FINAL_NOSE_SIG, the part beyond this (display luma) is taken back too: an edge of the
                            # nose (a wing's crease) the retouch smoothed comes back whole, so no light seam is left beside it (c029 f4)
 FINAL_MOLE = 1.0           # 0..1: small dark round spots that are not redder than the skin round them (moles), found on the picture as it came in, are given back
 FINAL_MOLE_DEPTH = (0.09, 0.14)   # a candidate from the first, kept when its darkest point is past the second (relative to the skin round it)
@@ -10539,11 +10539,11 @@ FINAL_MOLE_CAP = None      # (11/29, LNGSHOT 1100AM: the user took c038 f9's mol
                            # the cap took back. None = given back whole (as before)
 FINAL_BUMP = 0.0           # 0..1: a raised spot (a small bright top with a dark side) on the face's skin is filled from the skin round it
 FINAL_BUMP_SIZE = 0.035    # of the face width: the largest bump
-FINAL_BUMP_LIGHT = (0.06, 0.08)    # relative brightness of its top over the skin round it (candidate, kept)
-FINAL_BUMP_TOP = 0.025     # of the face width: the largest bright top
+FINAL_BUMP_LIGHT = (0.045, 0.065)    # relative brightness of its top over the skin round it (candidate, kept)
+FINAL_BUMP_TOP = 0.028     # of the face width: the largest bright top
 FINAL_BUMP_SHADE = 0.03    # its darker side: at least this much darker than the skin round it (relative), within the top's size
-FINAL_BUMP_ALONE = 0.05
-FINAL_BUMP_BUSY = 0.12      # share of a ring round it that may hold other light or dark marks
+FINAL_BUMP_ALONE = 0.025
+FINAL_BUMP_BUSY = 0.38      # share of a ring round it that may hold other light or dark marks
 FINAL_BUMP_MAXLIGHT = 0.30         # brighter than this: a glint, left
 FINAL_LONG = 0.0           # 0..1: long straight thin dark lines (an arm's outline, hair strands, a strap's shadow) inside an armpit zone or on the body's skin are given back in full
 FINAL_LONG_SPAN = 0.30
@@ -14736,7 +14736,7 @@ APPLY_ROI_BODY = True    # (12/07) a person with 몸 피부 매끈하게 / 몸 �
                          # such a person on the whole frame, as before
 APPLY_ROI_BODY_VALUES = ("body_skin", "body_blemish")
 APPLY_ROI_PLAIN = True   # (1.26.3) display-referred footage on the people's pieces too (before: only log footage, retouch.logwrap)
-APPLY_SCALE_WF = None    # (12/09 ZB1_KJW_LIVE: a 4K close-up, the face 1,589 to 2,970 px wide, 40 to 60 s a frame of apply alone) a face wider than this
+APPLY_SCALE_WF = 1200.0    # (12/09 ZB1_KJW_LIVE: a 4K close-up, the face 1,589 to 2,970 px wide, 40 to 60 s a frame of apply alone) a face wider than this
                          # (plane px) has its piece worked at a smaller size, s = 2 / k (the first k with the face at most this wide and the picture's size
                          # whole at it), and only the change made there is brought up to the full size and added to the original piece. The stages go by
                          # face widths, so they do at the small size what they did at the full one; what is finer than a px of the small size (the grain,

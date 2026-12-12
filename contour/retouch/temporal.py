@@ -20,7 +20,7 @@ import numpy as np
 
 STEADY = True
 STEADY_FLOW_W = 960          # the flow is made on the source's luma at most this wide (the retouched region's box)
-STEADY_FB = 1.0              # px of that flow picture: forward and backward flow disagreeing by more, the neighbour is not used there
+STEADY_FB = 1.8              # px of that flow picture: forward and backward flow disagreeing by more, the neighbour is not used there
 STEADY_EPS = 0.25 / 1023.0   # of the plane's range: a change smaller is no change (where the engine changed nothing)
 STEADY_PAD = 24              # px of the source round the changed region
 STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01:06:43:01: "컬러 깨지는 오류", dark olive patches with hard edges in the
@@ -32,7 +32,7 @@ STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01
                              # median took; the trust is laid on softly, and this frame's retouch goes to the median only where it stands off it
                              # by more than STEADY_MIN (a few levels between frames is no blink, and a patchwork of them showed). A blink (c087 f32:
                              # +14 / -12 levels, a change the neighbours have neither there nor where the flow says) still goes. False: as before.
-STEADY_MIN = (3.0, 7.0)      # (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
+STEADY_MIN = (1.0, 3.5)      # (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
 
 
 def _luma(planes, maxv: float) -> np.ndarray:

@@ -118,12 +118,12 @@ BROW_TH = 0.04        # brow band left out (0.075 left a visible unretouched ban
 # chin and the skin right up to the eyes and the lips): where the face parser is trusted its skin IS the skin,
 # and the features are only left out as far as they really reach
 EYE_RX, EYE_RY = 0.70, 0.32   # eye ellipse, of the eye's width (was 0.78 x 0.50)
-FEAT_SOFT = 0.022      # of the face width: soft edge of the features in the mask (was 0.05, times 1.6)
+FEAT_SOFT = 0.012      # of the face width: soft edge of the features in the mask (was 0.05, times 1.6)
 FEAT_GAIN = 1.25
-PF_FEAT = 0.02         # parser fill: how far the features are widened (was 0.06)
-PF_FEAT_SOFT = 0.012   # (was 0.02)
-PF_MOUTH = 0.035       # parser fill: the lips' hull widened by this (was 0.12: chin and upper lip fell out)
-PF_MOUTH_SOFT = 0.015  # (was 0.03)
+PF_FEAT = 0.01         # parser fill: how far the features are widened (was 0.06)
+PF_FEAT_SOFT = 0.008   # (was 0.02)
+PF_MOUTH = 0.015       # parser fill: the lips' hull widened by this (was 0.12: chin and upper lip fell out)
+PF_MOUTH_SOFT = 0.009  # (was 0.03)
 PF_EDGE = 0.025        # parser fill: kept this far inside the face outline (was 0.04)
 PARSE_STRICT = (0.36, 0.62)   # the parser's skin + neck share from which a pixel counts as skin (None: the old, wide gate)
 PARSE_OWN = False      # inside the face outline the parser's sure skin counts even where the person's matte misses it
@@ -162,8 +162,8 @@ def _linked(wmap: np.ndarray, seed: np.ndarray, soft: float = 1.0, thr: float = 
     return cv2.GaussianBlur(keep.astype(np.float32), (0, 0), max(0.5, float(soft)))
 
 
-MATTE_HOLES = 0.5         # (v2 review) of the face's height: the matte's holes this near the face are filled (None = off)
-SIDE_REACH = (0.45, 0.85) # (v2 review) (how far round the outline, of the face width; below this share of the sure skin inside the outline) the colour model's skin counts
+MATTE_HOLES = 0.18         # (v2 review) of the face's height: the matte's holes this near the face are filled (None = off)
+SIDE_REACH = (0.22, 0.85) # (v2 review) (how far round the outline, of the face width; below this share of the sure skin inside the outline) the colour model's skin counts
 PARSE_FAR = 0.5        # (1.27.1) the parser's sure skin past the reach this much of what is inside it: the landmarks missed the face (None = off)
 SKIN_LINKED = True         # (11/28) the side's reach and the matte's open holes take the colour's skin only where it runs on from the face (False: anywhere near)
 SKIN_LINK_THR = 0.25       # how sure the skin it runs on through is (the colour model's 0.3 .. 0.6, or the parser's skin 0.4 .. 0.7 where trusted, as 0 .. 1)
@@ -180,9 +180,9 @@ PARSE_FILL_FEAT = 0.03     # of the face width: that fill keeps this far from th
 # over it), and over every cut the wider rule moved a few frames of most cuts. None = off.
 PARSE_FILL_INSIDE = (0.80, 0.95, 0.15, 0.05)
 PARSE_FILL_COVER = 0.08
-PARSE_REACH = 0.25     # of the face width: how far past the landmark outline the parser's sure skin still counts
+PARSE_REACH = 0.16     # of the face width: how far past the landmark outline the parser's sure skin still counts
 PARSE_SOFT = 0.008     # of the face width: smoothing of the parser's map before that (was 0.012)
-NOSTRIL_RX, NOSTRIL_RY = 0.60, 0.26   # nostril ellipse, of the nostrils' span (was 0.66 x 0.36)
+NOSTRIL_RX, NOSTRIL_RY = 0.52, 0.16   # nostril ellipse, of the nostrils' span (was 0.66 x 0.36)
 
 
 def parse_trust_inside(skin: np.ndarray, lm: np.ndarray, shape, rule=None) -> float:
@@ -1323,8 +1323,8 @@ TEX_SHAPE = (1.0, 0.35, 0.0)      # share of each pass left where the engine mar
 # switch a pit in or out from one frame to the next; the band widths follow the face width without steps
 TEX_FS = True
 FS_S = (0.0006, 0.0012, 0.0024, 0.0048, 0.0096, 0.0192)   # band upper edges (Gaussian sigma), of the face width
-FS_G = (1.35, 0.70, 0.36, 0.33, 0.45, 0.80)               # gain of each band at the reference strength
-FS_SHAPE = (1.0, 1.0, 1.0, 0.7, 0.42, 0.6)                # share of each band's change left where the engine marks shape (nose)
+FS_G = (0.95, 0.45, 0.18, 0.12, 0.14, 0.4)               # gain of each band at the reference strength
+FS_SHAPE = (1.0, 1.0, 1.0, 0.9, 0.65, 0.7)                # share of each band's change left where the engine marks shape (nose)
 FS_NORM = 0.0     # > 0: the bands are taken with blurs of the skin alone (normalised by the skin area's own weight, full from this value of the
                   # mask up): the background, hair or a lip beside the skin is not averaged in, so the skin along the face's outline is not darkened
                   # (or lightened) by the step to what lies beyond it (2611 IWALY 11/24: a dark band along the cheek's contour, ENDING f26, INT_c006 f90).
@@ -1335,7 +1335,7 @@ FS_NORM = 0.0     # > 0: the bands are taken with blurs of the skin alone (norma
 # width (the slope over that width, of the local level: an edge of the face's light and shade; texture has next to none at that scale),
 # the bands from FS_EDGE_BAND on are not scaled: fully from FS_EDGE_GRAD[1], not at all below FS_EDGE_GRAD[0] (soft, no step). None = off
 # (as before 1.26.2).
-FS_EDGE_GRAD = (0.03, 0.08)
+FS_EDGE_GRAD = (0.08, 0.18)
 FS_EDGE_SIG = 0.008
 FS_EDGE_BAND = 2
 FS_REF = 0.70                                              # skin slider of the reference
@@ -1344,7 +1344,7 @@ FS_REF = 0.70                                              # skin slider of the 
 # Grain level of a band = its typical small value on the skin of this frame (25th percentile of |band| / 0.3186, which is
 # sigma for Gaussian grain). Clean footage: grain is low and nearly everything is scaled as before; noisy or dark
 # footage: the grain stays and only the skin structure above it is taken down.
-FS_GRAIN = 2.0
+FS_GRAIN = 0.85
 FS_GRAIN_PX = 2.0          # only bands up to this Gaussian width in pixels carry grain (pores and pits are wider on a big face)
 # small face (user 2026-11-15): on a face only a few hundred pixels wide the pores are as fine as the grain, so the wide
 # grain range kept the pores too and the retouch came out weaker than v3. The range narrows with the face width, without
