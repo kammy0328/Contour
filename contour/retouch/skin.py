@@ -1335,9 +1335,13 @@ FS_NORM = 0.0     # > 0: the bands are taken with blurs of the skin alone (norma
 # width (the slope over that width, of the local level: an edge of the face's light and shade; texture has next to none at that scale),
 # the bands from FS_EDGE_BAND on are not scaled: fully from FS_EDGE_GRAD[1], not at all below FS_EDGE_GRAD[0] (soft, no step). None = off
 # (as before 1.26.2).
-FS_EDGE_GRAD = (0.08, 0.18)
+FS_EDGE_GRAD = (0.03, 0.08)   # (12/12) the local copy's (0.08, 0.18) let hard shadow edges through: lines along a hand's shadow and the jaw (beep_c087_crease f34)
 FS_EDGE_SIG = 0.008
 FS_EDGE_BAND = 2
+# (12/12, test001: the lit inner rim of the nostril and the skin beside the nose kept their bumps) at a light edge the bump-sized bands were
+# held too. On the nose (the nose hold's area, _TLS.shape) only the bands from FS_EDGE_NOSE on are held at an edge: the shading itself stays,
+# the bumps go. Off the nose nothing changes (the hard shadow edges and the face's outline keep all their bands from FS_EDGE_BAND). None = off
+FS_EDGE_NOSE = 5
 FS_REF = 0.70                                              # skin slider of the reference
 # keep the picture's own grain (user 2026-11-14 22:51): in every band the part of each pixel's value up to FS_GRAIN times
 # that band's grain level is left as it is; only what stands out above the grain (pores, pits, bumps) is scaled.
@@ -1501,6 +1505,8 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         wsup = np.clip(m / FS_NORM, 0.0, 1.0).astype(np.float32) if FS_NORM > 0 else None
         ekeep_ = edge_keep(roi, wf_)
         acc_w = None if ekeep_ is None else np.zeros_like(roi)
+        en_ = FS_EDGE_NOSE if (FS_EDGE_NOSE is not None and shp is not None and ekeep_ is not None and FS_EDGE_NOSE > FS_EDGE_BAND) else None
+        acc_n = None if en_ is None else np.zeros_like(roi)
         for i_, (fs_, g_) in enumerate(zip(FS_S, FS_G)):
             s_ = fs_ * wf_
             if s_ < ps + 0.15 / pxs_:
@@ -1536,12 +1542,16 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
             if lh_ is not None and i_ >= FS_LINE_BAND:
                 b_ = b_ * (1.0 - FS_LINE_KEEP * lh_)
             tgt_ = acc_w if (acc_w is not None and i_ >= FS_EDGE_BAND) else acc
+            if acc_n is not None and FS_EDGE_BAND <= i_ < en_:
+                tgt_ = acc_n
             if shp is not None and FS_SHAPE[i_] < 1.0:
                 tgt_ += f_ * (FS_SHAPE[i_] + (1.0 - FS_SHAPE[i_]) * shp) * b_
             else:
                 tgt_ += f_ * b_
         if acc_w is not None:
             acc = acc + acc_w * (1.0 - ekeep_)        # (FS_EDGE_GRAD) the wider bands not on the face's edges of light and shade
+            if acc_n is not None:
+                acc = acc + acc_n * (1.0 - ekeep_ * shp)  # (FS_EDGE_NOSE) on the nose (shp 0) these bands are not held at an edge
         out = I.astype(np.float32, copy=True)
         out[y0:y1, x0:x1] = roi + m * acc
         return out
