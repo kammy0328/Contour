@@ -7387,7 +7387,12 @@ def _det_fuse(own: dict, others: list) -> dict:
 # the face's own motion, with the same "is it the same skin" check as the near ones). Only raises, never takes down; "protect" is held the same way
 # (a mole left on those frames stays left). The frames before are a render's own (made once, kept: _det_far_list), so a frame's result depends on
 # the same frames wherever the render starts. 0 = off
-DET_FAR = 8
+# (12/13, K9/K10 and the taps of j3113f on c038) OFF for now: it does not clear the lapse it was made for. The pimple's own score is about a half
+# on most of its frames (raw 134, 146, 79 of 255 on f40..f42, 255 on f43 only), so the frames before never have two that are surer than the frame
+# itself, and the spot is lifted by half (the lapse the measure counts on f41, f43, f44); found on one frame (DET_FAR_MIN 1) clears it but lets a
+# single frame's grain stand for 8. And on f45..f48 the stored landmarks are missing, where nothing is carried at all. What it needs is decided
+# with the user: the strength of a spot from its track's surest frames, both ways in time.
+DET_FAR = 0
 DET_FAR_MIN = 2
 DET_FAR_ALIGN = 0.012      # of the face width: the slack of a far frame's place (DET_ALIGN for the near ones)
 DET_FAR_KEEP = 96          # frames of raw detections kept a person
