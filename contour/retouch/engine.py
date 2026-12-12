@@ -3394,11 +3394,23 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
         return rf
     # the neighbouring frames the faces ask for, fetched here (one after the other: a frame not made yet is made once), then every person's masks
     # are steadied on their own
+    px = tracker.proxy
+    k = np.array([px.sx, px.sy])
+    far = {}
+    try:
+        far = _det_far_list(cut, tracker, st, faces, t, N, k, cache)     # (before the near ones are fetched: those stay the last used of the raw table)
+    except Exception:
+        import traceback
+        traceback.print_exc()
     raws: Dict[int, object] = {}
     for j in faces:
         for s in _steady_asks(st, j, t, N):
             if s not in raws:
                 raws[s] = _raw_cached(cut, tracker, s, cache)
+    if DET_FAR > STEADY_R:
+        _det_far_put(tracker, rf, t, k)
+        for s_, r_ in raws.items():
+            _det_far_put(tracker, r_, s_, k)
     n_thr = max(1, min(int(STEADY_THREADS or _prep_n()), len(faces)))
     # the names of one person's masks side by side too: as many threads as the computer has to spare for the people steadied at once
     try:
@@ -3407,8 +3419,6 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
         k_names = 1
     if int(STEADY_THREADS or _prep_n()) <= 1 and not STEADY_NAME_THREADS:
         k_names = 1                             # (PREP_THREADS 1: everything one after the other, as it was)
-    px = tracker.proxy
-    k = np.array([px.sx, px.sy])
     chk = bool(STEADY_BOX) and _STEADY_CHECKED[0] < int(STEADY_BOX_CHECK)
     if chk:
         _STEADY_CHECKED[0] += 1
@@ -3416,10 +3426,10 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
         if n_thr > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=n_thr, thread_name_prefix="steady") as ex:
-                list(ex.map(lambda j_: _steady_face(k, st, j_, t, N, raws, k_names, chk), faces))
+                list(ex.map(lambda j_: _steady_face(k, st, j_, t, N, raws, k_names, chk, far.get(j_.pid)), faces))
         else:
             for j in faces:
-                _steady_face(k, st, j, t, N, raws, k_names, chk)
+                _steady_face(k, st, j, t, N, raws, k_names, chk, far.get(j.pid))
     return rf
 
 
@@ -3524,7 +3534,7 @@ def _on_grid(m, shp):
     return a
 
 
-def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, check: bool = False) -> None:
+def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, check: bool = False, far=None) -> None:
     """One person's face masks (and score maps) of frame t held steady with that person's masks of the frames round it (raws: those frames). The
     masks are worked through one name at a time (a neighbour's mask is carried here, used and let go), not all the names of all the frames at once:
     the same numbers with a few dozen MB in hand instead of more than a GB a person. k: the analysis picture's scale (sx, sy)."""
@@ -3700,6 +3710,12 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
     if j.det is not None and dets:
         try:
             j.det = _det_fuse(j.det, dets)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    if j.det is not None and far:
+        try:
+            j.det = _det_hold(j.det, far, Lt)
         except Exception:
             import traceback
             traceback.print_exc()
@@ -7361,6 +7377,119 @@ def _det_fuse(own: dict, others: list) -> dict:
             f = conf * both * _ss(DET_CONFIRM[0], DET_CONFIRM[1], p) + (1.0 - conf) * o
         out[k] = (np.clip(f, 0, 1) * 255 + 0.5).astype(np.uint8)
     return dict(own, maps=out)
+
+
+# (12/13, the user: "프레임간 잡티 추적 계속 되어야하고 보정 풀리는 거 없어야해") _det_fuse looks STEADY_R (2) frames each way: a spot the detector loses
+# for longer (c038, the raised pimple on the profile's cheek: found on f40..41 and f49..62, lost on the 7 frames between, where the turn changes its
+# shading) came back for those frames (보정 풀림). A spot is on the skin for as long as the skin is in view: what the frame's own detections of the
+# DET_FAR frames before the near window found at a place on at least DET_FAR_MIN of them is held here too (the frames' raw detections, carried by
+# the face's own motion, with the same "is it the same skin" check as the near ones). Only raises, never takes down; "protect" is held the same way
+# (a mole left on those frames stays left). The frames before are a render's own (made once, kept: _det_far_list), so a frame's result depends on
+# the same frames wherever the render starts. 0 = off
+DET_FAR = 8
+DET_FAR_MIN = 2
+DET_FAR_ALIGN = 0.012      # of the face width: the slack of a far frame's place (DET_ALIGN for the near ones)
+DET_FAR_KEEP = 96          # frames of raw detections kept a person
+
+
+def _det_hold(own: dict, far: list, Lt) -> dict:
+    """own: the frame's score maps (after _det_fuse); far: [(det of an earlier frame, its landmarks on the analysis picture)]; Lt: this frame's."""
+    if not far or not own or not own.get("maps") or DET_FAR_MIN < 1:
+        return own
+    hd, wd = next(iter(own["maps"].values())).shape
+    x0, y0, x1, y1 = own["box"]
+    fx, fy = wd / max(x1 - x0, 1e-6), hd / max(y1 - y0, 1e-6)
+    Tt = np.array([[fx, 0, -x0 * fx], [0, fy, -y0 * fy], [0, 0, 1]], np.float64)
+    th_t = own["thumb"].astype(np.float32) / 255.0
+    rad = max(1, int(round(DET_FAR_ALIGN * own.get("wf", 300.0))))
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1))
+    n_ = int(DET_FAR_MIN)
+    top = {k: [np.zeros((hd, wd), np.float32) for _ in range(n_)] for k in own["maps"]}     # the n largest carried scores at each point, descending
+    used = 0
+    q = np.diag([0.25, 0.25, 1.0])
+    qi = np.diag([4.0, 4.0, 1.0])
+    for ds, Ls in far:
+        if ds is None or not ds.get("maps"):
+            continue
+        A, _ = cv2.estimateAffinePartial2D(np.asarray(Ls, np.float32), np.asarray(Lt, np.float32), method=cv2.LMEDS)
+        if A is None:
+            continue
+        hs, ws = next(iter(ds["maps"].values())).shape
+        sx0, sy0, sx1, sy1 = ds["box"]
+        gx, gy = ws / max(sx1 - sx0, 1e-6), hs / max(sy1 - sy0, 1e-6)
+        Ts_inv = np.array([[1 / gx, 0, sx0], [0, 1 / gy, sy0], [0, 0, 1]], np.float64)
+        Mm = (Tt @ np.vstack([np.asarray(A, np.float64), [0, 0, 1]]) @ Ts_inv)[:2].astype(np.float32)
+        Mt = (q @ np.vstack([Mm, [0, 0, 1]]) @ qi)[:2].astype(np.float32)
+        ths = cv2.warpAffine(ds["thumb"].astype(np.float32) / 255.0, Mt, (th_t.shape[1], th_t.shape[0]), flags=cv2.INTER_LINEAR, borderValue=-1.0)
+        dif = cv2.GaussianBlur(np.abs(ths - th_t), (0, 0), 1.5)
+        g = np.exp(-np.square(dif / DET_SAME)) * (ths >= 0)
+        g = cv2.resize(g.astype(np.float32), (wd, hd), interpolation=cv2.INTER_LINEAR)
+        used += 1
+        for k in top:
+            ms = ds["maps"].get(k)
+            if ms is None:
+                continue
+            c = g * cv2.dilate(cv2.warpAffine(ms, Mm, (wd, hd), flags=cv2.INTER_LINEAR, borderValue=0), se).astype(np.float32) / 255.0
+            for i in range(n_):                                 # insert into the descending list
+                hi = np.maximum(top[k][i], c)
+                c = np.minimum(top[k][i], c)
+                top[k][i] = hi
+    if used < n_:
+        return own
+    out = {}
+    for k, m in own["maps"].items():
+        o = m.astype(np.float32) / 255.0
+        out[k] = (np.clip(np.maximum(o, top[k][n_ - 1]), 0, 1) * 255 + 0.5).astype(np.uint8)
+    return dict(own, maps=out)
+
+
+def _det_far_list(cut, tracker, st, faces, t: int, N: int, k, cache) -> dict:
+    """{pid: [(det, landmarks x k)]} of the frames t - STEADY_R - 1 .. t - DET_FAR of the same shot, for _det_hold. The raw detections are kept as
+    the render passes them (_det_far_put); one not kept (the render starts here) is made now, in a render (cache None): its raw frame through
+    _raw_cached. In the session's preview (a cache given) only what is kept is used: nothing is made for it."""
+    if DET_FAR <= STEADY_R or not faces:
+        return {}
+    from collections import OrderedDict
+    sig = _sig(cut, tracker)
+    store = tracker.__dict__.get("_det_far")
+    if store is None or tracker.__dict__.get("_det_far_sig") != sig or (cache is not None and len(cache) == 0):
+        store = tracker.__dict__["_det_far"] = OrderedDict()
+        tracker.__dict__["_det_far_sig"] = sig
+    out = {}
+    for j in faces:
+        if j.det is None:
+            continue
+        lst = []
+        for d in range(STEADY_R + 1, int(DET_FAR) + 1):
+            s = t - d
+            if not _steady_usable(st, j, s, t, N):
+                break
+            e = store.get((j.pid, s))
+            if e is None and cache is None:
+                try:
+                    _det_far_put(tracker, _raw_cached(cut, tracker, s, cache), s, k)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                e = store.get((j.pid, s))
+            if e is not None and e[0] is not None:
+                lst.append(e)
+        if lst:
+            out[j.pid] = lst
+    return out
+
+
+def _det_far_put(tracker, raw, s: int, k) -> None:
+    """A raw frame's detections (before any fusing) into the far table."""
+    store = tracker.__dict__.get("_det_far")
+    if store is None or raw is None:
+        return
+    for x in getattr(raw, "jobs", ()):
+        if getattr(x, "det", None) is not None and x.face is not None and (x.pid, s) not in store:
+            store[(x.pid, s)] = (x.det, np.asarray(x.face[:, :2] * k, np.float32))
+    cap = int(DET_FAR_KEEP) * 8
+    while len(store) > cap:
+        store.popitem(last=False)
 
 
 def _det_now(job, Y, Cb, Cr, wf: float, y_per_src: float, M) -> dict:
