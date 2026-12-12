@@ -21,6 +21,7 @@ def _run(I, m, shape):
     SK._TLS.wf = 900.0
     SK._TLS.sq = 1.0
     SK._TLS.shape = shape
+    SK._TLS.rim = 1.0 - shape              # (engine.NOSE_RIM) here the whole nose is the rim
     return SK.smooth_channel(I.copy(), m, 0.65, 0.3, 20, relative=True)
 
 
@@ -47,15 +48,32 @@ def test_on_the_nose_the_bumps_at_a_soft_edge_go(monkeypatch):
     assert _tex(a) < 0.8 * _tex(b)
 
 
-def test_on_the_nose_a_hard_shadow_edge_is_still_held(monkeypatch):
-    """(beep_c087_crease f34) a hand's cast shadow across the nose: its edge keeps its bands as off the nose."""
+def test_on_the_nose_off_the_rim_the_edge_is_held(monkeypatch):
+    """(beep_c087_crease f34) a cast shadow across the bridge: on the nose but off the nostrils' rim, its edge keeps its bands."""
+    I, m = _scene(60)
+    SK._TLS.wf, SK._TLS.sq, SK._TLS.shape, SK._TLS.rim = 900.0, 1.0, np.zeros_like(I), np.zeros_like(I)
+    a = SK.smooth_channel(I.copy(), m, 0.65, 0.3, 20, relative=True)
+    monkeypatch.setattr(SK, "FS_EDGE_NOSE", None)
+    b = _run(I, m, np.zeros_like(I))
+    assert float(np.abs(a - b).max()) < 1e-6
+
+
+def test_the_hard_edge_threshold_on_the_rim(monkeypatch):
     I, m = _scene(60)
     on = np.zeros_like(I)
+    monkeypatch.setattr(SK, "FS_EDGE_NOSE_GRAD", (0.08, 0.18))
     a = _run(I, m, on)
     monkeypatch.setattr(SK, "FS_EDGE_NOSE", None)
     b = _run(I, m, on)
     assert abs(_tex(a) - _tex(b)) < 0.05 * _tex(b)
-    monkeypatch.setattr(SK, "FS_EDGE_NOSE", 5)
-    monkeypatch.setattr(SK, "FS_EDGE_NOSE_GRAD", None)
-    c = _run(I, m, on)
-    assert _tex(c) < 0.8 * _tex(b)              # fully released (the first form): the edge's bands went
+
+
+def test_the_rim_covers_the_nostrils_and_not_the_bridge():
+    from contour.retouch import engine as E
+    lm = np.full((68, 2), np.nan, np.float64)
+    lm[27:31] = [(200, 100 + 30 * i) for i in range(4)]            # the bridge down to the tip (y 100..190)
+    lm[31:36] = [(170 + 15 * i, 215) for i in range(5)]            # the nostrils' line (span 60)
+    r = E._nose_rim(lm, (400, 400), 1.0, 300.0)
+    assert r is not None and r[215, 200] > 0.95 and r[235, 200] > 0.9      # the nostrils and the strip under them
+    assert r[215, 245] > 0.5                                              # the wing's base
+    assert r[130, 200] < 0.02 and r[160, 200] < 0.05                      # the bridge

@@ -10458,6 +10458,7 @@ def _body_smooth_on(Y, Cb, Cr, mY, job, k: float, ref: float, cs: float, src: Op
         SK._TLS.wf = float(ref)
         SK._TLS.sq = 1.0
         SK._TLS.shape = None
+        SK._TLS.rim = None
         SK._TLS.pitm = None
     sig_f = max(1.0, BODY_FINE * ref)
     keep = float(np.clip(getattr(job, "body_keep", 0.6), 0, 1))
@@ -10584,6 +10585,36 @@ def _nose_points_ok(L: np.ndarray, wf: float) -> np.ndarray:
 # is left out (a nostril's dark red inside is the nose's, and stays). Dark spots on the nose stay as they were (a nostril, a shade and a mole look alike
 # there). 0 = as before 1.27.
 NOSE_PIMPLE = 1.0
+
+
+# (12/12, test001 against beep_c087_crease f34) the skin smoothing's light-edge keeping is released (skin.FS_EDGE_NOSE) only round the nostrils:
+# the lit rim under the openings, the base of the wings and the strip below them, an ellipse of these radii (of the nostrils' span) about the
+# nostrils' centre, soft. The bridge and the tip are not in it: a cast shadow crossing them keeps its edge as anywhere on the face. The edges
+# in this area are the nose's own (known from the landmarks), which no strength of the edge can tell from a cast shadow's. None = the whole
+# nose hold, as the first form
+NOSE_RIM = (0.85, 0.50)
+
+
+def _nose_rim(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optional[np.ndarray]:
+    """0..1: the area round the nostrils where the skin smoothing may take the bump-sized bands at a light edge. lm: (68, 2+) of the source."""
+    try:
+        if NOSE_RIM is None or lm is None or not np.isfinite(lm[27:36, :2]).all():
+            return None
+        L = np.asarray(lm[:, :2], np.float64) * float(scale)
+        ns = L[31:36]
+        nw = float(np.hypot(*(ns[-1] - ns[0])))
+        if nw < 2:
+            return None
+        up = L[27] - L[33]
+        up = up / max(float(np.hypot(*up)), 1e-6)
+        c = ns.mean(0) - up * 0.05 * nw
+        ang = float(np.degrees(np.arctan2(ns[-1][1] - ns[0][1], ns[-1][0] - ns[0][0])))
+        m = np.zeros(shape, np.uint8)
+        cv2.ellipse(m, (int(round(c[0])), int(round(c[1]))), (max(1, int(round(nw * NOSE_RIM[0]))), max(1, int(round(nw * NOSE_RIM[1])))),
+                    ang, 0, 360, 255, -1)
+        return cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), max(0.8, 0.012 * wf))
+    except Exception:
+        return None
 
 
 def _nostril_zone(L: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
@@ -13768,6 +13799,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         mC = mC * M(f_, (hC, wC))
                     if hasattr(SK, "_TLS"):
                         SK._TLS.shape = nhs_          # the wide passes of the texture smoothing spare the nose
+                        SK._TLS.rim = _nose_rim(job.face, (hY, wY), y_per_src, wf) if NOSE_RIM is not None else (1.0 - nhs_)
             except Exception:
                 pass
             if dkz_ is not None:

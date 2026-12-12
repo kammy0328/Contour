@@ -1345,7 +1345,7 @@ FS_EDGE_NOSE = 5
 # (12/12, beep_c087_crease f34: a hand's hard shadow across the nose) released fully, those bands were smoothed across a cast shadow's edge on
 # the nose too (a line along it). So on the nose they are still held at an edge, but only at a hard one: this threshold in place of
 # FS_EDGE_GRAD there. The nostril's and the wing's own soft shading falls below it, a cast shadow's edge above. None = fully released
-FS_EDGE_NOSE_GRAD = (0.08, 0.18)
+FS_EDGE_NOSE_GRAD = None    # (round the nostrils only now, engine.NOSE_RIM: the strength could not tell the two apart; was (0.08, 0.18))
 FS_REF = 0.70                                              # skin slider of the reference
 # keep the picture's own grain (user 2026-11-14 22:51): in every band the part of each pixel's value up to FS_GRAIN times
 # that band's grain level is left as it is; only what stands out above the grain (pores, pits, bumps) is scaled.
@@ -1487,10 +1487,14 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         _TLS.wf = None
         wf_ = float(wfc) if wfc else float(r) / 0.022
         shp = getattr(_TLS, "shape", None)
+        rim = getattr(_TLS, "rim", None)
         _TLS.shape = None
+        _TLS.rim = None
         _TLS.pitm = None
         if shp is not None:
             shp = shp[y0:y1, x0:x1] if shp.shape == I.shape else None
+        if rim is not None:
+            rim = rim[y0:y1, x0:x1] if getattr(rim, "shape", None) == I.shape else None
         k_ = float(strength) / FS_REF
         sq_ = getattr(_TLS, "sq", None)
         _TLS.sq = None
@@ -1510,7 +1514,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         wsup = np.clip(m / FS_NORM, 0.0, 1.0).astype(np.float32) if FS_NORM > 0 else None
         ekeep_ = edge_keep(roi, wf_)
         acc_w = None if ekeep_ is None else np.zeros_like(roi)
-        en_ = FS_EDGE_NOSE if (FS_EDGE_NOSE is not None and shp is not None and ekeep_ is not None and FS_EDGE_NOSE > FS_EDGE_BAND) else None
+        en_ = FS_EDGE_NOSE if (FS_EDGE_NOSE is not None and rim is not None and ekeep_ is not None and FS_EDGE_NOSE > FS_EDGE_BAND) else None
         acc_n = None if en_ is None else np.zeros_like(roi)
         ekn_ = edge_keep(roi, wf_, FS_EDGE_NOSE_GRAD) if (en_ is not None and FS_EDGE_NOSE_GRAD is not None) else None
         for i_, (fs_, g_) in enumerate(zip(FS_S, FS_G)):
@@ -1557,7 +1561,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         if acc_w is not None:
             acc = acc + acc_w * (1.0 - ekeep_)        # (FS_EDGE_GRAD) the wider bands not on the face's edges of light and shade
             if acc_n is not None:
-                acc = acc + acc_n * (1.0 - (ekeep_ * shp if ekn_ is None else ekeep_ * shp + ekn_ * (1.0 - shp)))  # (FS_EDGE_NOSE) on the nose (shp 0) these bands are not held at an edge
+                acc = acc + acc_n * (1.0 - (ekeep_ * (1.0 - rim) if ekn_ is None else ekeep_ * (1.0 - rim) + ekn_ * rim))  # (FS_EDGE_NOSE) on the nose (shp 0) these bands are not held at an edge
         out = I.astype(np.float32, copy=True)
         out[y0:y1, x0:x1] = roi + m * acc
         return out
@@ -1572,6 +1576,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         wf_ = float(r) / 0.022
         shp = getattr(_TLS, "shape", None)
         _TLS.shape = None
+        _TLS.rim = None
         if shp is not None:
             shp = shp[y0:y1, x0:x1] if shp.shape == I.shape else None
         pitm = getattr(_TLS, "pitm", None)
