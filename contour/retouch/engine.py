@@ -10525,7 +10525,7 @@ FINAL_NOSE = 1.0           # 0..1: the nose (its bridge, side walls, wings and n
 FINAL_NOSE_WING = 0.34     # the wings' outer points pushed out by this share of the nose base's width
 FINAL_NOSE_PAD = 0.018     # the nose's area grown by this share of the face width (soft over the same)
 FINAL_NOSE_SIG = 0.022
-FINAL_NOSE_HF = 0.024      # of the change finer than FINAL_NOSE_SIG, the part beyond this (display luma) is taken back too: an edge of the
+FINAL_NOSE_HF = 0.05      # of the change finer than FINAL_NOSE_SIG, the part beyond this (display luma) is taken back too: an edge of the
                            # nose (a wing's crease) the retouch smoothed comes back whole, so no light seam is left beside it (c029 f4)
 FINAL_MOLE = 1.0           # 0..1: small dark round spots that are not redder than the skin round them (moles), found on the picture as it came in, are given back
 FINAL_MOLE_DEPTH = (0.09, 0.14)   # a candidate from the first, kept when its darkest point is past the second (relative to the skin round it)
