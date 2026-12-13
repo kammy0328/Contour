@@ -3141,6 +3141,13 @@ FACE_RAW_FILL = (6, 5.0, 0.6, 0.12, 0.5, 1.5)
 # retouch keeps to the face: no neck stage, every mask held inside the face's polygon (jaw and forehead arc) grown by FACE_RAW_FILL_HOLD of the face
 # width. None = as before.
 FACE_RAW_FILL_HOLD = 0.03
+# (12/14, the user on LNGSHOT BEEP c038: "f45 보정 풀리는 것 같은데", and a retouch that showed as a round patch: on the filled frames f45..f48 the face
+# models' points make a far smaller polygon than the face (a profile: 212..234 px wide where the tracked frames beside have 245..323), and the
+# retouch, held inside it, was a disk on the cheek with the rest of the face left raw for four frames) where a tracked frame of this face lies near
+# (the steadying's own neighbours, and the nearest tracked frame each side of the gap) and its picture, carried here, lands on this frame's
+# (STEADY_PICTURE), the filled frame's masks are held by what that frame's masks cover instead (grown by FACE_RAW_FILL_HOLD): the pendant and
+# the face behind, which the tracked frames' masks never had, stay out, and the face keeps its whole retouch. False = the polygon alone, as before.
+FACE_RAW_FILL_NEAR = True
 
 
 def _face_raw_fill(st, p: int, t: int):
@@ -3581,6 +3588,25 @@ def _steady_asks(st, j, t: int, N: int) -> List[int]:
         if not (_steady_usable(st, j, t - d, t, N) and _steady_usable(st, j, t + d, t, N)):
             break
         out += [t - d, t + d]
+    for s in _fill_near(st, j, t, N):
+        if s not in out:
+            out.append(s)
+    return out
+
+
+def _fill_near(st, j, t: int, N: int) -> List[int]:
+    """(FACE_RAW_FILL_NEAR) for a job whose face is filled: the nearest frame each side that has the tracker's own landmarks of this face."""
+    if not FACE_RAW_FILL_NEAR or not getattr(j, "unheld", None) or FACE_RAW_FILL is None:
+        return []
+    out = []
+    for step in (-1, 1):
+        for d in range(1, int(FACE_RAW_FILL[0]) + 2):
+            s = t + step * d
+            if not (0 <= s < N) or not bool(st.present[j.p, s]) or not st.connected(min(s, t), max(s, t)):
+                break
+            if bool(np.isfinite(st.face[j.p, s, :, :2]).all()):
+                out.append(s)
+                break
     return out
 
 
@@ -3673,6 +3699,48 @@ def _motion_by_picture(gt, gs, A, Lt, shp):
     return A, own
 
 
+def _fill_hold_near(k, st, j, t: int, N: int, raws: dict, pic, Lt, shp) -> None:
+    """(FACE_RAW_FILL_NEAR) A filled frame's masks, held inside the face models' small polygon when they were made, held instead by what the masks
+    of the tracked frames near cover (each carried here by the landmarks' motion set right by the picture, and counted only where its picture
+    lands on this frame's). Nothing is changed when no such frame is found."""
+    near = []
+    for s, rs in raws.items():
+        if rs is None or s == t or not bool(np.isfinite(st.face[j.p, s, :, :2]).all()):
+            continue
+        js = next((x for x in rs.jobs if x.pid == j.pid), None)
+        if js is None or js.face is None or not js.masks or getattr(js, "unheld", None):
+            continue
+        A, _ = cv2.estimateAffinePartial2D((js.face[:, :2] * k).astype(np.float32), Lt.astype(np.float32), method=cv2.LMEDS)
+        if A is None:
+            continue
+        A, m_ = _motion_by_picture(pic(t), pic(s), A, Lt, shp)
+        if m_ is None or m_ < float(STEADY_PICTURE[1]):
+            continue
+        near.append((js, A))
+    if not near:
+        return
+    size = float(max(np.ptp(Lt[:, 0]), np.ptp(Lt[:, 1])))
+    g_ = max(1, int(round(float(FACE_RAW_FILL_HOLD or 0.03) * size)))
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1))
+    out = dict(j.masks)
+    for n_, un_ in j.unheld.items():
+        if n_ not in out or tuple(np.asarray(un_).shape) != tuple(shp):
+            continue
+        cover = None
+        for js, A in near:
+            ms = js.masks.get(n_)
+            if ms is None:
+                continue
+            c_ = cv2.warpAffine(_on_grid(ms, shp).astype(np.float32), A, (shp[1], shp[0]), flags=cv2.INTER_LINEAR, borderValue=0)
+            cover = c_ if cover is None else np.maximum(cover, c_)
+        if cover is None:
+            continue
+        cover = cv2.GaussianBlur(cv2.dilate(cover, ker), (0, 0), max(1.0, 0.5 * g_))
+        own = _on_grid(out[n_], shp).astype(np.float32)
+        out[n_] = np.maximum(own, np.minimum(np.asarray(un_, np.float32), np.clip(cover, 0.0, 1.0))).astype(np.float32)
+    j.masks = out
+
+
 def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, check: bool = False, far=None, pic=None) -> None:
     """One person's face masks (and score maps) of frame t held steady with that person's masks of the frames round it (raws: those frames). The
     masks are worked through one name at a time (a neighbour's mask is carried here, used and let go), not all the names of all the frames at once:
@@ -3688,6 +3756,13 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
         if sh_ != shp and len(shp) == 2:
             _grid_warn(n_, sh_, shp)
             j.masks[n_] = cv2.resize(_mask_unpack(j.masks[n_]), (shp[1], shp[0]), interpolation=cv2.INTER_LINEAR)
+    if getattr(j, "unheld", None) and FACE_RAW_FILL_NEAR and pic is not None and STEADY_PICTURE is not None and len(shp) == 2:
+        try:
+            _fill_hold_near(k, st, j, t, N, raws, pic, Lt, shp)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    j.__dict__.pop("unheld", None)             # (this frame's copy goes on without them; the raw frame keeps its own)
     veto = getattr(j, "veto", None)
     vetos = [veto.astype(np.float32)] if veto is not None else []
     dets = []                                   # (weight, a neighbour's score maps, its motion onto this frame)
@@ -6452,10 +6527,15 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     cv2.fillPoly(hold_, [np.round(poly_).astype(np.int32)], 255)
                     hold_ = cv2.dilate(hold_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
                     hold_ = cv2.GaussianBlur(hold_.astype(np.float32) / 255.0, (0, 0), max(1.0, 0.5 * g_))
+                    unheld_ = {}
                     for k_ in list(job.masks):
                         if k_ in ("excl", "face_hold") or job.masks[k_] is None or np.asarray(job.masks[k_]).shape != hold_.shape:
                             continue
+                        if FACE_RAW_FILL_NEAR:
+                            unheld_[k_] = np.asarray(job.masks[k_], np.float16)
                         job.masks[k_] = (np.asarray(job.masks[k_], np.float32) * hold_).astype(np.float32)
+                    if unheld_:
+                        job.__dict__["unheld"] = unheld_          # (FACE_RAW_FILL_NEAR: _steady_face holds them by the tracked frames beside)
             except Exception:
                 import traceback
                 traceback.print_exc()

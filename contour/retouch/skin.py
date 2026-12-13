@@ -1367,11 +1367,8 @@ FS_GRAIN_WF = (350.0, 480.0)
 FS_SQ = True
 FS_SQ_PX = 0.7
 FS_SQ_DEAD = 0.05          # a change in sharpness below this is not followed (the measure's own noise)
-# (12/14, the user on LNGSHOT BEEP c038: "f42, f45 보정 풀리는 것 같은데? f52, f53, f54도 고개 돌릴 때": a head that turns is blurred by its motion on
-# some frames and sharp on the ones between; the sharp ones (1.22, 1.28, 1.38 times the sharpness round them on f43..f45, 1.10 on f52) were thinned
-# no more than the others (the upper end was 1.0: "never thin more on sharp frames", 11/15) and came out with more skin structure than their
-# neighbours: the retouch seemed to let go on them) a sharper frame is followed as well, up to FS_SQ_CLIP[1].
-FS_SQ_CLIP = (0.4, 1.5)
+# (12/14: an upper end of 1.5, tried for LNGSHOT BEEP c038 f43..f45 (sharp frames between blurred ones), changed nothing there and was taken back.)
+FS_SQ_CLIP = (0.4, 1.0)
 import threading as _threading
 _TLS = _threading.local()         # .shape: 0 on shape .. 1 elsewhere, set by the engine for the next luma smoothing of this thread
 
