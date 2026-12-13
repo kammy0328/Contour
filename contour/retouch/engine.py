@@ -2587,6 +2587,12 @@ VIS_PARSE = True      # the face parser's view of the frame can lift the face we
 VIS_PARSE_SHARE = (0.40, 0.65)   # share of the face outline the parser calls skin: from .. to full weight
 FOCUS_ZONE = True     # frames with a doubtful face: skin far from any sharp structure of the face is a defocused cover, not the face
 FOCUS_ZONE_THR, FOCUS_ZONE_DIL = 0.40, 0.12
+# (12/13, LNGSHOT BEEP c038 f25..f60, a face turning to the profile: its visibility goes 0.93, 0.93, 1.00, 0.97 from frame to frame, and on every frame
+# under 1 the zone took the middle of the large smooth cheek (far from the eye, the nose's edge and the hairline) out of the person's matte and of the
+# skin's probability, whole, and on the frames at 1 not at all: the frame's own view of the skin, which the steadying and the spots go by, had a hole in
+# the cheek on some frames and none on others, and the retouch let go and came back) the zone takes away by how doubtful the face is: all of it up to
+# a visibility of FOCUS_ZONE_DOUBT[0], nothing from [1] on. None = whole under 1, as before.
+FOCUS_ZONE_DOUBT = (0.6, 0.9)
 MATTE_PARSE = True    # the parser's sure skin inside the face outline belongs to the person even where the matte misses it
 
 
@@ -5599,8 +5605,11 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                             state["alpha"] = np.maximum(state["alpha"], oz * sure).astype(np.float32)
                     except Exception:
                         pass
-                if FOCUS_ZONE and fw_doubt and lm is not None and fw > 0.3:
+                fzd_ = 1.0 if FOCUS_ZONE_DOUBT is None else float(np.clip((float(FOCUS_ZONE_DOUBT[1]) - fw) / max(1e-6, float(FOCUS_ZONE_DOUBT[1]) - float(FOCUS_ZONE_DOUBT[0])), 0.0, 1.0))
+                if FOCUS_ZONE and fw_doubt and lm is not None and fw > 0.3 and fzd_ > 0.0:
                     fz = _focus_zone(state["rgb"], lm)
+                    if fz is not None and fzd_ < 1.0:
+                        fz = (1.0 - (1.0 - fz) * fzd_).astype(np.float32)
                     if fz is not None:
                         state["prob"] = (state["prob"] * fz).astype(np.float32)
                         if state["alpha"] is not None:
