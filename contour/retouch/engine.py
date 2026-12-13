@@ -7429,7 +7429,8 @@ def _det_hold(own: dict, far: list, Lt, raw: Optional[dict] = None) -> dict:
     rad = max(1, int(round(DET_FAR_ALIGN * own.get("wf", 300.0))))
     se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1))
     n_ = int(DET_FAR_MIN)
-    top = {k: [np.zeros((hd, wd), np.float32) for _ in range(max(n_, 1))] for k in own["maps"]}     # the n largest carried scores at each point, descending
+    keys_ = [k for k in own["maps"] if DET_FAR_KEYS is None or k in DET_FAR_KEYS]     # only the maps that are held are carried (speed)
+    top = {k: [np.zeros((hd, wd), np.float32) for _ in range(max(n_, 1))] for k in keys_}     # the n largest carried scores at each point, descending
     used = 0
     if raw is not None and raw.get("maps") and next(iter(raw["maps"].values())).shape == (hd, wd):
         used += 1
@@ -7459,7 +7460,13 @@ def _det_hold(own: dict, far: list, Lt, raw: Optional[dict] = None) -> dict:
             ms = ds["maps"].get(k)
             if ms is None:
                 continue
-            c = g * cv2.dilate(cv2.warpAffine(ms, Mm, (wd, hd), flags=cv2.INTER_LINEAR, borderValue=0), se).astype(np.float32) / 255.0
+            if not ms.any():
+                continue
+            dl = ds.setdefault("_far_dil", {})                  # the map widened once per frame, not once per frame that asks for it (speed)
+            md = dl.get((k, rad))
+            if md is None:
+                md = dl[(k, rad)] = cv2.dilate(ms, se)
+            c = g * cv2.warpAffine(md, Mm, (wd, hd), flags=cv2.INTER_LINEAR, borderValue=0).astype(np.float32) / 255.0
             for i in range(n_):                                 # insert into the descending list
                 hi = np.maximum(top[k][i], c)
                 c = np.minimum(top[k][i], c)
