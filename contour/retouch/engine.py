@@ -3067,6 +3067,31 @@ def _face_bridge(st, p: int, t: int, n: int):
 # FACE_SIZE_OUTLIER[1] times (or less than its inverse) takes its landmarks from those frames: the line between the nearest before and after, or the
 # nearest one on the side there is. None = off.
 FACE_SIZE_OUTLIER = None
+
+# (12/14, the user on LNGSHOT BEEP c038: "f42, f45 보정 풀리는 것 같은데? f52, f53, f54도 고개 돌릴 때". The face's width by its landmarks, which every
+# stage of the retouch takes its sizes from (the smoothing's radius and bands, a spot's size), went 303, 230, 260, 323, 212 on f41..f45 of a head turning
+# to the profile, and 255 -> 287 from f51 to f52: the smoothing was a quarter narrower on one frame than on the next) the size the stages go by is the
+# middle one of the widths the face has on the frames round it (FACE_SIZE_STEADY each side, the same shot, this frame's own among them). A face that
+# really grows or shrinks (a zoom, a walk up) does so over many frames and keeps its own size. The landmarks themselves are not touched. 0 = this
+# frame's own width, as before.
+FACE_SIZE_STEADY = 3
+
+
+def _face_size_steady(st, p: int, t: int, own: float, n: int) -> float:
+    """The face's width for the retouch's sizes on frame t: the median of its widths on the frames t-n..t+n that have its landmarks (own: this frame's)."""
+    T = st.present.shape[1]
+    ws = [float(own)]
+    for u in range(max(0, t - n), min(T, t + n + 1)):
+        if u == t or not bool(st.present[p, u]):
+            continue
+        if hasattr(st, "connected") and not st.connected(min(u, t), max(u, t)):
+            continue
+        f = st.face[p, u]
+        if np.isfinite(f[[0, 16], :2]).all():
+            w = float(np.hypot(*(f[16, :2] - f[0, :2])))
+            if w > 1.0:
+                ws.append(w)
+    return float(np.median(ws)) if len(ws) >= 3 else float(own)
 FACE_SIZE_OUTLIER_ON = (3, 1.6)
 
 
@@ -5662,6 +5687,12 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
         fth = pp.feather_factor() if hasattr(pp, "feather_factor") else 1.5
         if face is not None:
             job.wf_src = float(np.hypot(*(face[16, :2] - face[0, :2])))
+            if FACE_SIZE_STEADY > 0:
+                try:
+                    job.wf_src = _face_size_steady(st, p, t, job.wf_src, int(FACE_SIZE_STEADY))
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
             if SHARP_ADAPT and getattr(SK, "TEX_FS", False) and v.get("skin", 0.0) > 1e-4:
                 job.sharp_q = _sharp_q(tracker, st, p, t, px)
         shape = (px.h, px.w)
