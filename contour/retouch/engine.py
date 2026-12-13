@@ -7404,6 +7404,13 @@ def _det_fuse(own: dict, others: list) -> dict:
 # them (a spot seen more than once; one frame's grain is not), the score is the LARGEST of them.
 DET_FAR = 8
 DET_FAR_SUPPORT = (0.10, 0.20)   # the DET_FAR_MIN-th largest score at the place: from here the hold comes in, wholly from the second
+# (12/13, M10_1213: sunrise_c017_nose f143 got a dark mark on the cheek under the eye, max change 2 -> 30; beep_c020_forehead_a a patch at the
+# hairline) held wherever two other frames had a score, a carried score landed where this frame has nothing of the kind (the carry is a few
+# pixels off on a turning head; the fill then takes a wrong patch). So only where this frame's OWN detection has something there too (its raw
+# score, with the carry's slack): from the first value the hold comes in, wholly from the second. c038's pimple has 0.08 on its weakest frame.
+# And only the spot scores (and protect): lines and folds are not spots that come and go with a turn.
+DET_FAR_OWN = (0.03, 0.10)
+DET_FAR_KEYS = ("dark", "red", "bump", "protect")
 DET_FAR_MIN = 2
 DET_FAR_ALIGN = 0.012      # of the face width: the slack of a far frame's place (DET_ALIGN for the near ones)
 DET_FAR_KEEP = 96          # frames of raw detections kept a person
@@ -7460,9 +7467,17 @@ def _det_hold(own: dict, far: list, Lt, raw: Optional[dict] = None) -> dict:
     if used < n_:
         return own
     out = {}
+    src_ = raw if (raw is not None and raw.get("maps")) else own
     for k, m in own["maps"].items():
+        if DET_FAR_KEYS is not None and k not in DET_FAR_KEYS:
+            out[k] = m
+            continue
         o = m.astype(np.float32) / 255.0
         w_ = _ss(DET_FAR_SUPPORT[0], DET_FAR_SUPPORT[1], top[k][n_ - 1]) if DET_FAR_SUPPORT is not None else (top[k][n_ - 1] > 0).astype(np.float32)
+        if DET_FAR_OWN is not None and k != "protect":
+            e_ = src_["maps"].get(k)
+            e_ = np.maximum(o, cv2.dilate(e_, se).astype(np.float32) / 255.0) if (e_ is not None and e_.shape == m.shape) else o
+            w_ = w_ * _ss(DET_FAR_OWN[0], DET_FAR_OWN[1], e_)
         out[k] = (np.clip(np.maximum(o, top[k][0] * w_), 0, 1) * 255 + 0.5).astype(np.uint8)
     return dict(own, maps=out)
 
