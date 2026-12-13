@@ -28,7 +28,8 @@ def _setup():
     return shp, st, own, raws, face, pendant, small, L
 
 
-def test_the_face_keeps_its_whole_mask_and_what_the_tracked_frame_never_had_stays_out():
+def test_the_face_keeps_its_whole_mask_and_what_the_tracked_frame_never_had_stays_out(monkeypatch):
+    monkeypatch.setattr(E, "FACE_RAW_FILL_NEAR", True)
     shp, st, own, raws, face, pendant, small, L = _setup()
     g = _scene()
     E._fill_hold_near(np.array([1.0, 1.0]), st, own, 1, 2, raws, lambda s: g, L[:, :2], shp)
@@ -39,7 +40,8 @@ def test_the_face_keeps_its_whole_mask_and_what_the_tracked_frame_never_had_stay
     assert float(m[small > 0].min()) > 0.99
 
 
-def test_no_tracked_frame_whose_picture_lands_here_leaves_the_polygon_hold():
+def test_no_tracked_frame_whose_picture_lands_here_leaves_the_polygon_hold(monkeypatch):
+    monkeypatch.setattr(E, "FACE_RAW_FILL_NEAR", True)
     shp, st, own, raws, face, pendant, small, L = _setup()
     a, b = _scene(), cv2.flip(_scene(), 1)
     before = own.masks["skin"].copy()
@@ -47,7 +49,8 @@ def test_no_tracked_frame_whose_picture_lands_here_leaves_the_polygon_hold():
     assert np.array_equal(own.masks["skin"], before)
 
 
-def test_the_nearest_tracked_frames_are_asked_for_a_filled_job_only():
+def test_the_nearest_tracked_frames_are_asked_for_a_filled_job_only(monkeypatch):
+    monkeypatch.setattr(E, "FACE_RAW_FILL_NEAR", True)
     T = 12
     face = np.zeros((1, T, 68, 3), np.float32)
     face[0, 4:8] = np.nan

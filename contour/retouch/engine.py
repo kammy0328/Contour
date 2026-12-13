@@ -3147,7 +3147,9 @@ FACE_RAW_FILL_HOLD = 0.03
 # (the steadying's own neighbours, and the nearest tracked frame each side of the gap) and its picture, carried here, lands on this frame's
 # (STEADY_PICTURE), the filled frame's masks are held by what that frame's masks cover instead (grown by FACE_RAW_FILL_HOLD): the pendant and
 # the face behind, which the tracked frames' masks never had, stay out, and the face keeps its whole retouch. False = the polygon alone, as before.
-FACE_RAW_FILL_NEAR = True
+# (12/14, later: the reading was wrong. Seen wider, the retouch on f45, f46 covers the cheek as on f41, and on a plain patch of cheek it takes the same
+# share of the skin's structure on f41, f43, f45, f46. Off by default; the render with it on differed by 0.09 levels.)
+FACE_RAW_FILL_NEAR = False
 
 
 def _face_raw_fill(st, p: int, t: int):
