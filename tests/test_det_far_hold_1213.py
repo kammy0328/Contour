@@ -124,3 +124,16 @@ def test_by_default_three_sightings_are_asked(monkeypatch):
     assert E._det_hold(own, two, _lm())["maps"]["dark"][60, 80] == own["maps"]["dark"][60, 80]
     three = two[:2] + [(_det([(80, 60, 0.7)]), _lm())]
     assert E._det_hold(own, three, _lm())["maps"]["dark"][60, 80] >= int(0.88 * 255)
+
+
+def test_what_is_protected_is_not_raised_by_the_hold():
+    """(12/13 sunrise_c004 f77) a score on what the protect map keeps (the hair's edge beside the cheek) stays the frame's own."""
+    own = _det([(80, 60, 0.12)])
+    far = [(_det([(80, 60, 0.9)]), _lm()), (_det([(80, 60, 0.8)]), _lm())]
+    free = E._det_hold(own, far, _lm())["maps"]["dark"][60, 80]
+    assert free >= int(0.85 * 255)
+    own["maps"]["protect"] = np.full_like(own["maps"]["dark"], 255)
+    for d, _ in far:
+        d["maps"]["protect"] = np.full_like(d["maps"]["dark"], 255)
+    held = E._det_hold(own, far, _lm())["maps"]["dark"][60, 80]
+    assert held == own["maps"]["dark"][60, 80]

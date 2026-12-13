@@ -7411,6 +7411,7 @@ DET_FAR_SUPPORT = (0.10, 0.20)   # the DET_FAR_MIN-th largest score at the place
 # And only the spot scores (and protect): lines and folds are not spots that come and go with a turn.
 DET_FAR_OWN = (0.03, 0.10)
 DET_FAR_KEYS = ("dark", "red", "bump", "protect")
+DET_FAR_PROTECT = 1.0      # 0..1: how far the held protect map stops the hold from raising a spot score (0 = not at all)
 DET_FAR_MIN = 3
 DET_FAR_ALIGN = 0.012      # of the face width: the slack of a far frame's place (DET_ALIGN for the near ones)
 DET_FAR_KEEP = 96          # frames of raw detections kept a person
@@ -7485,7 +7486,18 @@ def _det_hold(own: dict, far: list, Lt, raw: Optional[dict] = None) -> dict:
             e_ = src_["maps"].get(k)
             e_ = np.maximum(o, cv2.dilate(e_, se).astype(np.float32) / 255.0) if (e_ is not None and e_.shape == m.shape) else o
             w_ = w_ * _ss(DET_FAR_OWN[0], DET_FAR_OWN[1], e_)
-        out[k] = (np.clip(np.maximum(o, top[k][0] * w_), 0, 1) * 255 + 0.5).astype(np.uint8)
+        out[k] = np.clip(np.maximum(o, top[k][0] * w_), 0, 1)
+    if DET_FAR_PROTECT and "protect" in out and out["protect"].dtype != np.uint8:
+        # what is kept (hair's edge, a brow, a mole: the protect map, itself held) is not raised by the hold: the frame's own score stays there
+        # (12/13 sunrise_c004 f77: a red score on the hair's edge beside the cheek, which the near fuse had taken down, came back as a red streak)
+        keep_ = np.clip(out["protect"] * float(DET_FAR_PROTECT), 0, 1)
+        for k in out:
+            if k != "protect" and out[k].dtype != np.uint8:
+                o = own["maps"][k].astype(np.float32) / 255.0
+                out[k] = o + (out[k] - o) * (1.0 - keep_)
+    for k in out:
+        if out[k].dtype != np.uint8:
+            out[k] = (out[k] * 255 + 0.5).astype(np.uint8)
     return dict(own, maps=out)
 
 
