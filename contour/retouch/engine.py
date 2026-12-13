@@ -3428,14 +3428,27 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
     chk = bool(STEADY_BOX) and _STEADY_CHECKED[0] < int(STEADY_BOX_CHECK)
     if chk:
         _STEADY_CHECKED[0] += 1
+    pic_ = None
+    if STEADY_PICTURE is not None:
+        pics_: dict = {}
+        plock_ = threading.Lock()
+
+        def pic_(s_):
+            with plock_:
+                if s_ not in pics_:
+                    try:
+                        pics_[s_] = np.asarray(tracker.proxy.gray(int(s_)))
+                    except Exception:
+                        pics_[s_] = None
+                return pics_[s_]
     with _tm("steady.faces"):
         if n_thr > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=n_thr, thread_name_prefix="steady") as ex:
-                list(ex.map(lambda j_: _steady_face(k, st, j_, t, N, raws, k_names, chk, far.get(j_.pid)), faces))
+                list(ex.map(lambda j_: _steady_face(k, st, j_, t, N, raws, k_names, chk, far.get(j_.pid), pic_), faces))
         else:
             for j in faces:
-                _steady_face(k, st, j, t, N, raws, k_names, chk, far.get(j.pid))
+                _steady_face(k, st, j, t, N, raws, k_names, chk, far.get(j.pid), pic_)
     return rf
 
 
@@ -3563,7 +3576,79 @@ def _on_grid(m, shp):
     return a
 
 
-def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, check: bool = False, far=None) -> None:
+# (12/13, LNGSHOT BEEP c038 f40..f46, a face turning to the profile: the landmarks of f42 and f44 sit about a seventh of the face off the other frames'
+# (the neighbours' pictures carried onto f44 by the landmarks' motion matched it 0.0; moved 30 px they matched 0.34..0.75), so the neighbours' masks
+# and spot maps were laid a seventh of a face beside the skin they belong to: the steadied mask thinned out over the cheek and the same spot was
+# held on one frame and not on the next) the landmarks' motion is set right by the picture: the neighbour's picture, carried by it, is looked for
+# on this frame's (band-passed, the face's box, within STEADY_PICTURE[0] of the face's size), and where it lands clearly better there ([1]: the least
+# match that counts; [2]: the least gain over the landmarks' own) the motion is moved by that. A filled frame (STEADY_FILLED) is a neighbour only where
+# its carried picture reaches [1]. None = the landmarks' motion as it is, and no filled frame is a neighbour.
+STEADY_PICTURE = (0.35, 0.30, 0.15)
+
+
+def _motion_by_picture(gt, gs, A, Lt, shp):
+    """(the motion A of a neighbour's frame onto this one, moved by the shift at which its picture gs, carried by A, matches this frame's gt best;
+    that match, -1..1) or (A, None) where it cannot be measured. gt, gs: the frames' grey pictures; Lt: this frame's landmarks on the grid shp."""
+    if STEADY_PICTURE is None or gt is None or gs is None:
+        return A, None
+    reach, lo, gain = (float(x) for x in STEADY_PICTURE)
+    H, W = int(shp[0]), int(shp[1])
+    gt, gs = np.asarray(gt), np.asarray(gs)
+    if gt.ndim == 3:
+        gt = cv2.cvtColor(gt, cv2.COLOR_RGB2GRAY)
+    if gs.ndim == 3:
+        gs = cv2.cvtColor(gs, cv2.COLOR_RGB2GRAY)
+    if gt.shape[:2] != (H, W):
+        gt = cv2.resize(gt, (W, H), interpolation=cv2.INTER_AREA)
+    if gs.shape[:2] != (H, W):
+        gs = cv2.resize(gs, (W, H), interpolation=cv2.INTER_AREA)
+    L = np.asarray(Lt, np.float64)
+    if not np.isfinite(L).all():
+        return A, None
+    c = L.mean(0)
+    size = float(max(np.ptp(L[:, 0]), np.ptp(L[:, 1])))
+    if size < 24.0:
+        return A, None
+    r = 0.575 * size
+    S = max(2, int(round(reach * size)))
+    pad = int(round(0.25 * size)) + 2                      # (the band-pass's own reach: the crops are cut wider and trimmed after it)
+    x0, y0, x1, y1 = int(max(0, c[0] - r)), int(max(0, c[1] - r)), int(min(W, c[0] + r)), int(min(H, c[1] + r))
+    if x1 - x0 < 16 or y1 - y0 < 16:
+        return A, None
+    wx0, wy0, wx1, wy1 = max(0, x0 - S - pad), max(0, y0 - S - pad), min(W, x1 + S + pad), min(H, y1 + S + pad)
+    Aw = np.asarray(A, np.float32).copy()
+    Aw[0, 2] -= wx0
+    Aw[1, 2] -= wy0
+    ws = cv2.warpAffine(gs.astype(np.float32), Aw, (wx1 - wx0, wy1 - wy0), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    wt = gt[wy0:wy1, wx0:wx1].astype(np.float32)
+    a_, b_ = max(0.6, 0.012 * size), max(2.0, 0.08 * size)
+
+    def bp(y):
+        return cv2.GaussianBlur(y, (0, 0), a_) - cv2.GaussianBlur(y, (0, 0), b_)
+    bt, bs = bp(wt), bp(ws)
+    T = bt[y0 - wy0:y1 - wy0, x0 - wx0:x1 - wx0]
+    sx0, sy0 = max(0, x0 - S - wx0), max(0, y0 - S - wy0)
+    R = bs[sy0:min(bs.shape[0], y1 + S - wy0), sx0:min(bs.shape[1], x1 + S - wx0)]
+    if R.shape[0] < T.shape[0] or R.shape[1] < T.shape[1] or float(T.std()) < 1e-6:
+        return A, None
+    res = cv2.matchTemplate(R, T, cv2.TM_CCOEFF_NORMED)
+    zx, zy = (x0 - wx0) - sx0, (y0 - wy0) - sy0            # the place of no shift in res
+    if not (0 <= zy < res.shape[0] and 0 <= zx < res.shape[1]):
+        return A, None
+    own = float(res[zy, zx])
+    _, mx, _, loc = cv2.minMaxLoc(res)
+    if not np.isfinite(mx):
+        return A, None
+    dx, dy = int(loc[0]) - zx, int(loc[1]) - zy
+    if (dx or dy) and mx >= lo and mx - own >= gain:
+        A2 = np.asarray(A).copy()
+        A2[0, 2] -= dx
+        A2[1, 2] -= dy
+        return A2, float(mx)
+    return A, own
+
+
+def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, check: bool = False, far=None, pic=None) -> None:
     """One person's face masks (and score maps) of frame t held steady with that person's masks of the frames round it (raws: those frames). The
     masks are worked through one name at a time (a neighbour's mask is carried here, used and let go), not all the names of all the frames at once:
     the same numbers with a few dozen MB in hand instead of more than a GB a person. k: the analysis picture's scale (sx, sy)."""
@@ -3595,6 +3680,8 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
         w = float(np.exp(-0.5 * (d / STEADY_SIGMA) ** 2))
         if not (_steady_usable(st, j, t - d, t, N) and _steady_usable(st, j, t + d, t, N)):
             break
+        pair_ = []
+        drop_ = False
         for s in (t - d, t + d):
             rs = raws[s]
             js = next((x for x in rs.jobs if x.pid == j.pid), None) if rs is not None else None
@@ -3604,6 +3691,21 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
             A, _ = cv2.estimateAffinePartial2D(Ls.astype(np.float32), Lt.astype(np.float32), method=cv2.LMEDS)
             if A is None:
                 continue
+            filled_ = not bool(np.isfinite(st.face[j.p, s, :, :2]).all())
+            m_ = None
+            if pic is not None and STEADY_PICTURE is not None:
+                try:
+                    A, m_ = _motion_by_picture(pic(t), pic(s), A, Lt, shp)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+            if filled_ and (m_ is None or m_ < float(STEADY_PICTURE[1] if STEADY_PICTURE is not None else 2.0)):
+                drop_ = True                    # a filled frame whose picture, carried here, does not land on this frame's: not a neighbour
+                break
+            pair_.append((s, js, A))
+        if drop_:
+            break                               # (both sides or neither)
+        for s, js, A in pair_:
             nbrs.append((w, js, A))
             if j.det is not None:
                 dets.append((w, js.det, A))
