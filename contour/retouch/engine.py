@@ -4141,7 +4141,7 @@ FACE_MARK_AT_GRAIN = 0.004   # of the face width (at least 1 px): the blur under
 def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     """(12/13, LNGSHOT BEEP c038 f42..f44: with the mark on the spot, the spot (raised there: a light top and a shaded side, neither dark nor red
     enough for _face_marks_fill's gates) stayed.) A mark that is followed on the picture is the operator's own choice of that very spot, found
-    frame by frame: its disk is healed whole, lighter and darker alike, from the skin round it (inpainted under FACE_MARK_AT_GRAIN's blur, the
+    frame by frame: its disk is healed whole, lighter and darker alike, from the skin round it (a membrane over its rim under FACE_MARK_AT_GRAIN's blur, the
     grain above it kept), softly edged, on the skin only. Returns (Y, Cb, Cr, disks or None)."""
     ms_ = [m for m in (job.fmarks or []) if m.get("at") is not None]
     if not ms_ or FACE_MARK_AT_FILL <= 0:
@@ -4166,7 +4166,6 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     y0, y1, x0, x1 = r_
     k = float(np.clip(FACE_MARK_AT_FILL, 0, 1)) * float(np.clip(FACE_MARKS, 0, 1))
     sg = max(1.0, float(FACE_MARK_AT_GRAIN) * wf)
-    rad = max(3.0, 0.6 * rmax)
 
     def heal(P, dd):
         p = np.ascontiguousarray(P, np.float32)
@@ -4174,10 +4173,32 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         if not hole.any() or hole.all():
             return P
         pb = cv2.GaussianBlur(p, (0, 0), sg)
-        lo, hi = float(pb.min()), float(pb.max())
-        sc = max(hi - lo, 1e-6)
-        q = np.ascontiguousarray(np.clip((pb - lo) / sc * 65535.0 + 0.5, 0, 65535).astype(np.uint16))     # (float planes inpaint to noise in OpenCV 5)
-        fill = cv2.inpaint(q, hole, rad, cv2.INPAINT_TELEA).astype(np.float32) / 65535.0 * sc + lo
+        # the light's own run across the disk is taken from the skin round it: a curved surface (second order) fitted to the ring of skin about
+        # the disk and carried through it, so that a slope and a bend of the cheek's shade run on; what the ring has apart from that surface
+        # is stretched over the disk as a membrane (Laplace's equation inside, the rim held). (Filling the brightness itself, by OpenCV's
+        # Telea or by a membrane alone, left a lighter patch on every frame of BEEP c038 where the shade runs steeply and bent: 15..35 levels.)
+        hb = hole > 0
+        ring2 = (~hb) & (cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rmax) + 1, 2 * int(rmax) + 1))) > 0)
+        yy, xx = np.mgrid[0:p.shape[0], 0:p.shape[1]].astype(np.float32)
+        cy_, cx_ = float(yy[hb].mean()), float(xx[hb].mean())
+        u_, v_ = (xx - cx_) / max(rmax, 1.0), (yy - cy_) / max(rmax, 1.0)
+        low = None
+        if int(ring2.sum()) >= 24:
+            Aq = np.stack([np.ones_like(u_), u_, v_, u_ * u_, u_ * v_, v_ * v_], -1)
+            try:
+                coef, *_ = np.linalg.lstsq(Aq[ring2].astype(np.float64), pb[ring2].astype(np.float64), rcond=None)
+                low = (Aq @ coef.astype(np.float32)).astype(np.float32)
+            except Exception:
+                low = None
+        if low is None:
+            low = cv2.GaussianBlur(pb, (0, 0), max(2.0, rmax))
+        det_ = pb - low
+        valid = (~hb).astype(np.float32)
+        sgm = max(1.5, 0.7 * rmax)
+        fd = np.where(hb, cv2.GaussianBlur(det_ * valid, (0, 0), sgm) / np.maximum(cv2.GaussianBlur(valid, (0, 0), sgm), 1e-4), det_)
+        for _ in range(int(max(40, 4 * rmax))):
+            fd = np.where(hb, cv2.blur(fd, (3, 3), borderType=cv2.BORDER_REPLICATE), det_)
+        fill = low + fd
         w_ = cv2.GaussianBlur(dd, (0, 0), max(0.8, 0.15 * rmax))
         w_ = k * np.clip(np.maximum(w_, dd), 0, 1)
         gr = p - pb                                       # the grain kept: no stronger in the disk than the skin round it has it
