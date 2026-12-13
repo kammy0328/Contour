@@ -3499,9 +3499,32 @@ def _box_carried(b, A, shp):
     return (ry0, ry1, rx0, rx1)
 
 
+# (12/13, LNGSHOT BEEP c038 f42..f44, p0 turning to the profile: the tracker has no landmarks on f45..f48 and the render fills them (FACE_RAW_FILL), but
+# the steadying asked the tracker's own landmarks: f44, next to the gap, had no usable frame after it, so ("both sides or neither") it was not steadied
+# at all, and its own skin mask, with the upper cheek left out by the parser on that one frame (0.29 round a cheek spot, 0.95 on f41), went into the
+# picture as it was: the retouch let go on the frames beside the gap) a frame whose landmarks the render fills (the bridge, the raw fill) has a face
+# for the steadying as well: its job carries those landmarks. False = the tracker's own landmarks alone, as before.
+STEADY_FILLED = True
+
+
+def _face_known(st, p: int, s: int) -> bool:
+    """The render has landmarks for person p on frame s: the tracker's, or filled as _prepare_raw fills them (FACE_GAP_BRIDGE, FACE_RAW_FILL)."""
+    try:
+        if bool(np.isfinite(st.face[p, s, :, :2]).all()):
+            return True
+        if not STEADY_FILLED:
+            return False
+        if FACE_GAP_BRIDGE > 0:
+            b_ = _face_bridge(st, p, s, FACE_GAP_BRIDGE)
+            if b_ is not None and b_[1] > 0.0:
+                return True
+        return FACE_RAW_FILL is not None and _face_raw_fill(st, p, s) is not None
+    except Exception:
+        return False
+
+
 def _steady_usable(st, j, s: int, t: int, N: int) -> bool:
-    return 0 <= s < N and bool(st.present[j.p, s]) and st.connected(s, t) \
-        and bool(np.isfinite(st.face[j.p, s, :, :2]).all())
+    return 0 <= s < N and bool(st.present[j.p, s]) and st.connected(s, t) and _face_known(st, j.p, s)
 
 
 def _steady_asks(st, j, t: int, N: int) -> List[int]:
