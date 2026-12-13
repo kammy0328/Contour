@@ -3553,6 +3553,15 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
     vetos = [veto.astype(np.float32)] if veto is not None else []
     dets = []                                   # (weight, a neighbour's score maps, its motion onto this frame)
     nbrs = []                                   # (weight, the person's job on a neighbouring frame, its motion onto this frame)
+    raw0_ = j.det                               # (_det_hold) the frame's own score maps before the fuse
+    fwd_ = []                                   # (_det_hold) the near frames after this one that were fetched: (score maps, landmarks x k)
+    if DET_FAR >= 1 and j.det is not None:
+        for d in range(1, STEADY_R + 1):
+            rs = raws.get(t + d)
+            js = next((x for x in rs.jobs if x.pid == j.pid), None) if rs is not None else None
+            if js is None or js.face is None or getattr(js, "det", None) is None or not _steady_usable(st, j, t + d, t, N):
+                break
+            fwd_.append((js.det, np.asarray(js.face[:, :2] * k, np.float32)))
     for d in range(1, STEADY_R + 1):
         w = float(np.exp(-0.5 * (d / STEADY_SIGMA) ** 2))
         if not (_steady_usable(st, j, t - d, t, N) and _steady_usable(st, j, t + d, t, N)):
@@ -3713,9 +3722,9 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
         except Exception:
             import traceback
             traceback.print_exc()
-    if j.det is not None and far:
+    if j.det is not None and (far or fwd_) and DET_FAR >= 1:
         try:
-            j.det = _det_hold(j.det, far, Lt)
+            j.det = _det_hold(j.det, list(far or []) + fwd_, Lt, raw0_)
         except Exception:
             import traceback
             traceback.print_exc()
@@ -7387,19 +7396,22 @@ def _det_fuse(own: dict, others: list) -> dict:
 # the face's own motion, with the same "is it the same skin" check as the near ones). Only raises, never takes down; "protect" is held the same way
 # (a mole left on those frames stays left). The frames before are a render's own (made once, kept: _det_far_list), so a frame's result depends on
 # the same frames wherever the render starts. 0 = off
-# (12/13, K9/K10 and the taps of j3113f on c038) OFF for now: it does not clear the lapse it was made for. The pimple's own score is about a half
-# on most of its frames (raw 134, 146, 79 of 255 on f40..f42, 255 on f43 only), so the frames before never have two that are surer than the frame
-# itself, and the spot is lifted by half (the lapse the measure counts on f41, f43, f44); found on one frame (DET_FAR_MIN 1) clears it but lets a
-# single frame's grain stand for 8. And on f45..f48 the stored landmarks are missing, where nothing is carried at all. What it needs is decided
-# with the user: the strength of a spot from its track's surest frames, both ways in time.
-DET_FAR = 0
+# (12/13, K9/K10 and the taps of j3113f on c038) as first made ("at least 2 of the frames before, each surer than this one") it did not clear the
+# lapse it was made for: the pimple's own score is about a half on most of its frames (raw 134, 146, 79 of 255 on f40..f42, 255 on f43 only) and
+# the near fuse takes the sure frame down (255 -> 165), so the spot was lifted by half (the lapse the measure counts on f41, f43, f44). The user:
+# "1번 ... 시작해": a spot's STRENGTH from its track's surest frame. Over the frames before (DET_FAR), the frame's own raw detection and the near
+# frames after it (those the fuse has anyway: nothing more is prepared), where the place has a score of DET_FAR_SUPPORT on at least DET_FAR_MIN of
+# them (a spot seen more than once; one frame's grain is not), the score is the LARGEST of them.
+DET_FAR = 8
+DET_FAR_SUPPORT = (0.10, 0.20)   # the DET_FAR_MIN-th largest score at the place: from here the hold comes in, wholly from the second
 DET_FAR_MIN = 2
 DET_FAR_ALIGN = 0.012      # of the face width: the slack of a far frame's place (DET_ALIGN for the near ones)
 DET_FAR_KEEP = 96          # frames of raw detections kept a person
 
 
-def _det_hold(own: dict, far: list, Lt) -> dict:
-    """own: the frame's score maps (after _det_fuse); far: [(det of an earlier frame, its landmarks on the analysis picture)]; Lt: this frame's."""
+def _det_hold(own: dict, far: list, Lt, raw: Optional[dict] = None) -> dict:
+    """own: the frame's score maps (after _det_fuse); far: [(det of another frame, its landmarks on the analysis picture)]; Lt: this frame's;
+    raw: the frame's own maps before the fuse (one more of the frames that are asked)."""
     if not far or not own or not own.get("maps") or DET_FAR_MIN < 1:
         return own
     hd, wd = next(iter(own["maps"].values())).shape
@@ -7410,8 +7422,13 @@ def _det_hold(own: dict, far: list, Lt) -> dict:
     rad = max(1, int(round(DET_FAR_ALIGN * own.get("wf", 300.0))))
     se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1))
     n_ = int(DET_FAR_MIN)
-    top = {k: [np.zeros((hd, wd), np.float32) for _ in range(n_)] for k in own["maps"]}     # the n largest carried scores at each point, descending
+    top = {k: [np.zeros((hd, wd), np.float32) for _ in range(max(n_, 1))] for k in own["maps"]}     # the n largest carried scores at each point, descending
     used = 0
+    if raw is not None and raw.get("maps") and next(iter(raw["maps"].values())).shape == (hd, wd):
+        used += 1
+        for k in top:
+            if raw["maps"].get(k) is not None:
+                top[k][0] = raw["maps"][k].astype(np.float32) / 255.0
     q = np.diag([0.25, 0.25, 1.0])
     qi = np.diag([4.0, 4.0, 1.0])
     for ds, Ls in far:
@@ -7445,7 +7462,8 @@ def _det_hold(own: dict, far: list, Lt) -> dict:
     out = {}
     for k, m in own["maps"].items():
         o = m.astype(np.float32) / 255.0
-        out[k] = (np.clip(np.maximum(o, top[k][n_ - 1]), 0, 1) * 255 + 0.5).astype(np.uint8)
+        w_ = _ss(DET_FAR_SUPPORT[0], DET_FAR_SUPPORT[1], top[k][n_ - 1]) if DET_FAR_SUPPORT is not None else (top[k][n_ - 1] > 0).astype(np.float32)
+        out[k] = (np.clip(np.maximum(o, top[k][0] * w_), 0, 1) * 255 + 0.5).astype(np.uint8)
     return dict(own, maps=out)
 
 

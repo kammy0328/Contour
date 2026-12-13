@@ -24,7 +24,7 @@ def test_a_spot_found_on_two_frames_before_is_held():
     own = _det([])
     far = [(_det([(80, 60, 0.9)]), _lm()), (_det([(80, 60, 0.8)]), _lm()), (_det([]), _lm())]
     out = E._det_hold(own, far, _lm())
-    assert out["maps"]["spot"][60, 80] >= int(0.78 * 255)          # the second largest of them
+    assert out["maps"]["spot"][60, 80] >= int(0.88 * 255)          # the surest of them (seen on two)
     assert out["maps"]["spot"][20, 20] == 0
 
 
@@ -60,6 +60,30 @@ def test_protect_is_held_too():
     f["maps"]["protect"][58:63, 78:83] = 255
     out = E._det_hold(own, [(f, _lm()), (f, _lm())], _lm())
     assert out["maps"]["protect"][60, 80] > 200
+
+
+def test_the_strength_is_the_tracks_surest_frame():
+    """(c038 f41: this frame's own 146 fused down to 117, the frame after next 255) half a score here, sure on another frame: held at the sure one."""
+    own = _det([(80, 60, 0.46)])
+    raw = _det([(80, 60, 0.57)])
+    far = [(_det([(80, 60, 0.53)]), _lm()), (_det([(80, 60, 1.0)]), _lm())]
+    out = E._det_hold(own, far, _lm(), raw)
+    assert out["maps"]["spot"][60, 80] >= 250
+
+
+def test_the_frames_own_sure_detection_is_not_taken_down_when_another_frame_has_it():
+    own = _det([(80, 60, 0.65)])                  # (the near fuse took 1.0 down)
+    raw = _det([(80, 60, 1.0)])
+    far = [(_det([(80, 60, 0.5)]), _lm())]
+    assert E._det_hold(own, far, _lm(), raw)["maps"]["spot"][60, 80] >= 250
+    # ... but alone (grain on this frame only) it stays as the fuse left it
+    assert E._det_hold(own, [(_det([]), _lm()), (_det([]), _lm())], _lm(), raw)["maps"]["spot"][60, 80] == own["maps"]["spot"][60, 80]
+
+
+def test_a_weak_second_sighting_does_not_confirm():
+    own = _det([])
+    far = [(_det([(80, 60, 0.9)]), _lm()), (_det([(80, 60, 0.06)]), _lm())]
+    assert E._det_hold(own, far, _lm())["maps"]["spot"].max() < 10
 
 
 def test_off(monkeypatch):

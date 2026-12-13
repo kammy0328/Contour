@@ -37,7 +37,8 @@ import numpy as np
 ROOT = Path(os.environ.get("RG_ROOT", r"C:\DIAP_Test\regress"))
 SNAP = ROOT / "snap"
 CODE_DIR = ROOT / "code"
-RUNS = ROOT / "runs"
+# (12/13, C: ran full) the runs' renders can go elsewhere (the user: the NAS test folder): RG_RUNS. Snapshots, baseline and code stay under ROOT
+RUNS = Path(os.environ["RG_RUNS"]) if os.environ.get("RG_RUNS") else ROOT / "runs"
 BASE = ROOT / "baseline"
 PASSED = ROOT / "passed"
 APP = os.environ.get("DIAP_APP", "") or r"C:\Program Files\Diap\app"
