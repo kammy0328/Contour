@@ -13,6 +13,7 @@ import numpy as np
 TEMPLATE = 0.11        # of the face width: half the patch that is matched
 SEARCH = 0.75          # of the face width: how far from where the landmarks say the spot is looked for
 MIN_SCORE = 0.6        # the match's normalised correlation under this: lost
+PRIOR = 0.3            # how much a place a whole search radius from where the landmarks say the spot is loses of its score
 MAX_SECOND = 0.92      # the second best place this near the best (ratio): not told apart, lost
 
 
@@ -48,11 +49,18 @@ def step(Ya, Yb, La, Lb, p, wf: float) -> Tuple[np.ndarray, float, float]:
     if y1 - y0 <= A.shape[0] or x1 - x0 <= A.shape[1]:
         return g, 0.0, 1.0
     r = cv2.matchTemplate(_band(Yb, x0, y0, x1, y1, wf), A, cv2.TM_CCOEFF_NORMED)
-    _, best, _, loc = cv2.minMaxLoc(r)
-    r2 = r.copy()
+    if M is not None and PRIOR > 0:
+        # where the landmarks say the spot is counts a little: of two places that match alike (a blurred frame: BEEP c038 f39, 0.63 at 160 px
+        # from there against 0.62 at 16 px) the nearer one is it; a clear match far from there still wins (the same cut's profile: 0.97 at 110 px)
+        yy, xx = np.mgrid[0:r.shape[0], 0:r.shape[1]].astype(np.float32)
+        rp = r - float(PRIOR) * ((xx + x0 + T - g[0]) ** 2 + (yy + y0 + T - g[1]) ** 2) / float(S * S)
+    else:
+        rp = r
+    _, best, _, loc = cv2.minMaxLoc(rp)
+    r2 = rp.copy()
     cv2.circle(r2, loc, T, -1.0, -1)
     second = float(r2.max())
-    return np.array([x0 + loc[0] + T, y0 + loc[1] + T], np.float64), float(best), second / max(float(best), 1e-6)
+    return np.array([x0 + loc[0] + T, y0 + loc[1] + T], np.float64), float(r[loc[1], loc[0]]), second / max(float(best), 1e-6)
 
 
 def follow(frame_y: Callable[[int], Optional[np.ndarray]], landmarks: Callable[[int], Optional[np.ndarray]], t0: int, p0, a: int, b: int,
