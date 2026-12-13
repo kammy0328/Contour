@@ -98,7 +98,7 @@ def norm_face_marks(v) -> list:
                 if m.get(k) is not None:
                     d[k] = float(m[k])
             if m.get("path"):                      # (12/13) followed on the picture: {frame: [x, y]} in source px (retouch.marktrack)
-                d["path"] = {str(int(k)): [float(v[0]), float(v[1])] for k, v in dict(m["path"]).items()}
+                d["path"] = {str(int(k)): [float(x) for x in list(v)[:3]] for k, v in dict(m["path"]).items()}    # [x, y] or [x, y, how much of a spot is there 0..1]
             out.append(d)
         except Exception:
             continue

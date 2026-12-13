@@ -4036,7 +4036,7 @@ def _face_marks_on(pp, t: int, kind: str = "remove") -> Optional[list]:
             at = path.get(str(int(t)))
             if at is None:
                 continue
-            m = dict(m, at=[float(at[0]), float(at[1])])
+            m = dict(m, at=[float(at[0]), float(at[1])], there=(float(at[2]) if len(at) > 2 else 1.0))
         out.append(m)
     return out or None
 
@@ -4270,6 +4270,11 @@ FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised sp
 # was flat between that and the membrane: a third less fine texture than the skin round it, a smooth round patch on textured skin) the disk takes the
 # texture of the skin beside it: read FACE_MARK_AT_TEX radii of the disk aside. 0 = the grain alone, as before.
 FACE_MARK_AT_TEX = 2.4
+# (12/14, the user on BEEP c038 f25..f36 with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": there the marked place lies in the narrow shade between the
+# lit cheek and the face's edge and has next to no spot; the disk, filled from the skin round it, came out 11..25 levels lighter than that shade: a
+# round light patch) the heal takes away what is smaller than the disk and leaves the disk's own shade: of its change, the part that is smooth over
+# FACE_MARK_AT_TONE of the disk's radius stays out. 0 = the disk filled whole, as before.
+FACE_MARK_AT_TONE = 0.5
 FACE_MARK_AT_DONE = True     # the spot stages find nothing in a followed mark's healed disk (False: they go on by the detection, as before)
 FACE_MARK_AT_GRAIN = 0.004   # of the face width (at least 1 px): the blur under which the skin's own grain is kept in the healed disk
 
@@ -4279,7 +4284,8 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     enough for _face_marks_fill's gates) stayed.) A mark that is followed on the picture is the operator's own choice of that very spot, found
     frame by frame: its disk is healed whole, lighter and darker alike, from the skin round it (a membrane over its rim under FACE_MARK_AT_GRAIN's blur, the
     grain above it kept), softly edged, on the skin only. Returns (Y, Cb, Cr, disks or None)."""
-    ms_ = [m for m in (job.fmarks or []) if m.get("at") is not None]
+    # (a followed mark's path says how much of a spot is at its place on this frame, marktrack.presence: where there is none, nothing is healed)
+    ms_ = [m for m in (job.fmarks or []) if m.get("at") is not None and float(m.get("there", 1.0)) > 0.02]
     if not ms_ or FACE_MARK_AT_FILL <= 0:
         return Y, Cb, Cr, None
     hY, wY = Y.shape
@@ -4300,7 +4306,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     if r_ is None:
         return Y, Cb, Cr, None
     y0, y1, x0, x1 = r_
-    k = float(np.clip(FACE_MARK_AT_FILL, 0, 1)) * float(np.clip(FACE_MARKS, 0, 1))
+    k = float(np.clip(FACE_MARK_AT_FILL, 0, 1)) * float(np.clip(FACE_MARKS, 0, 1)) * float(np.clip(min(float(m.get("there", 1.0)) for m in ms_), 0, 1))
     sg = max(1.0, float(FACE_MARK_AT_GRAIN) * wf)
 
     def texture(p, hole, sk):
@@ -4383,7 +4389,14 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             traceback.print_exc()
         if tx is not None:
             gr = np.where(hb, tx, gr)
-        return (p + w_ * ((fill + gr) - p)).astype(P.dtype, copy=False)
+        dl = (fill + gr) - p
+        if FACE_MARK_AT_TONE > 0:
+            # (FACE_MARK_AT_TONE) what the heal would change over the disk as a whole is not a spot: the disk keeps its own shade, and what is
+            # smaller than the disk (the spot, its light top and shaded side) goes
+            hf = hb.astype(np.float32)
+            st_ = max(1.5, float(FACE_MARK_AT_TONE) * float(np.sqrt(max(1.0, float(hf.sum())) / np.pi)))
+            dl = dl - hf * (cv2.GaussianBlur(dl * hf, (0, 0), st_) / np.maximum(cv2.GaussianBlur(hf, (0, 0), st_), 1e-4))
+        return (p + w_ * dl).astype(P.dtype, copy=False)
     Y = Y.astype(np.float32, copy=True)
     Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1])
     hC, wC = Cb.shape

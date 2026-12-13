@@ -103,3 +103,32 @@ def test_the_healed_disk_has_the_texture_of_the_skin_beside_it(monkeypatch):
     assert tex > 0.75 * ring2 and tex < 1.4 * ring2
     assert abs(float(Y2[r < 4].mean()) - float(Y2[(r > 12) & (r < 20)].mean())) < 0.02     # and the spot is gone
     assert np.array_equal(Y2[r > 60], Y[r > 60])
+
+
+def test_the_path_says_how_much_of_a_spot_is_there_and_nothing_is_healed_where_there_is_none(monkeypatch):
+    """(12/14, BEEP c038 f25..f36: the followed place had no spot yet and its disk came out as a round light patch)"""
+    rng = np.random.default_rng(2)
+    base = (0.5 + cv2.GaussianBlur(rng.normal(0, 0.03, (300, 300)).astype(np.float32), (0, 0), 1.5)).astype(np.float32)
+    yy, xx = np.mgrid[0:300, 0:300]
+    spot = base.copy()
+    spot[np.hypot(xx - 150, yy - 150) < 4] -= 0.12
+    assert MT.presence(base * 255, (150, 150), 9.0) < MT.PRESENT[0]
+    assert MT.presence(spot * 255, (150, 150), 9.0) > MT.PRESENT[1]
+    frames = {0: base, 1: base, 2: base, 3: spot, 4: spot, 5: spot}             # the spot shows from frame 3 on
+    path = MT.follow(lambda t: frames.get(t), lambda t: None, 4, (150.0, 150.0), 0, 5, size=9.0)
+    assert {"3", "4", "5"} <= set(path) and all(len(v) == 3 for v in path.values())
+    assert path["4"][2] == 1.0 and path["5"][2] > 0.9
+    th = MT._there({0: 2.0, 1: 2.4, 2: 2.1, 3: 6.0, 4: 7.0, 5: 2.0, 6: 6.5, 7: 7.0})
+    assert th[0] == 0.0 and th[1] == 0.0 and th[4] == 1.0 and th[5] == 1.0      # (frame 5: one blurred frame among frames that show it)
+    L, c, m = _mark()
+    m = dict(m, path={"7": [float(c[0]), float(c[1]), 0.0], "8": [float(c[0]), float(c[1]), 1.0]})
+    m = norm_face_marks([m])[0]
+    assert m["path"]["7"] == [float(c[0]), float(c[1]), 0.0]
+    pp = types.SimpleNamespace(face_marks=[m])
+    Y = np.full((400, 400), 0.55, np.float32)
+    Y[np.hypot(np.mgrid[0:400, 0:400][1] - c[0], np.mgrid[0:400, 0:400][0] - c[1]) < 4] -= 0.08
+    z = np.zeros((400, 400), np.float32)
+    for t, healed in ((7, False), (8, True)):
+        job = types.SimpleNamespace(face=L, fmarks=E._face_marks_on(pp, t), masks={"skin": np.ones((400, 400), np.float32)})
+        Y2, _, _, d = E._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)
+        assert (d is not None) == healed and (not np.array_equal(Y2, Y)) == healed
