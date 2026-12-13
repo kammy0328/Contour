@@ -7511,7 +7511,8 @@ def _det_far_list(cut, tracker, st, faces, t: int, N: int, k, cache) -> dict:
             if not _steady_usable(st, j, s, t, N):
                 break
             e = store.get((j.pid, s))
-            if e is None and cache is None:
+            if e is None and cache is None and ("seen", s) not in store:       # (made once: a frame whose face has no detection is not made again
+                store[("seen", s)] = None                                        # for every later frame that asks, 12/13: +39% a frame)
                 try:
                     _det_far_put(tracker, _raw_cached(cut, tracker, s, cache), s, k)
                 except Exception:
@@ -7530,6 +7531,7 @@ def _det_far_put(tracker, raw, s: int, k) -> None:
     store = tracker.__dict__.get("_det_far")
     if store is None or raw is None:
         return
+    store[("seen", s)] = None
     for x in getattr(raw, "jobs", ()):
         if getattr(x, "det", None) is not None and x.face is not None and (x.pid, s) not in store:
             store[(x.pid, s)] = (x.det, np.asarray(x.face[:, :2] * k, np.float32))
