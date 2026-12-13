@@ -4266,6 +4266,11 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
 
 FACE_MARK_AT_FILL = 1.0      # 0..1: a mark followed on the picture (it carries "at") has its own disk healed whole from the skin round it
 FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
+# (12/14, the user on BEEP c038's crops with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": the healed disk kept the grain alone (under a pixel or two) and
+# was flat between that and the membrane: a third less fine texture than the skin round it, a smooth round patch on textured skin) the disk takes the
+# texture of the skin beside it: read FACE_MARK_AT_TEX radii of the disk aside. 0 = the grain alone, as before.
+FACE_MARK_AT_TEX = 2.4
+FACE_MARK_AT_DONE = True     # the spot stages find nothing in a followed mark's healed disk (False: they go on by the detection, as before)
 FACE_MARK_AT_GRAIN = 0.004   # of the face width (at least 1 px): the blur under which the skin's own grain is kept in the healed disk
 
 
@@ -4291,14 +4296,47 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         if float(d.max()) < 0.05:
             return Y, Cb, Cr, None
     rmax = max(float(m["r"]) for m in ms_) * wf * float(FACE_MARK_AT_GROW)
-    r_ = _roi(d, int(3 * rmax) + 6)
+    r_ = _roi(d, int((3.0 + 2.0 * max(0.0, float(FACE_MARK_AT_TEX))) * rmax) + 6)
     if r_ is None:
         return Y, Cb, Cr, None
     y0, y1, x0, x1 = r_
     k = float(np.clip(FACE_MARK_AT_FILL, 0, 1)) * float(np.clip(FACE_MARKS, 0, 1))
     sg = max(1.0, float(FACE_MARK_AT_GRAIN) * wf)
 
-    def heal(P, dd):
+    def texture(p, hole, sk):
+        """The skin's own texture for the disk, taken from the skin beside it: p's detail under a blur of a third of the disk, read at the disk
+        moved FACE_MARK_AT_TEX of its radii aside, in the direction (of 12) whose patch lies on plain skin and whose detail is the most ordinary of them
+        (the middle one by its strength: not a patch with another spot in it, not a blurred one). None: no such patch."""
+        if FACE_MARK_AT_TEX <= 0:
+            return None
+        hb = hole > 0
+        ys, xs = np.nonzero(hb)
+        rh = float(np.sqrt(len(ys) / np.pi))               # the disk's own radius as it is healed (its soft edge counts)
+        hp = p - cv2.GaussianBlur(p, (0, 0), max(1.5, 0.35 * rmax))
+        H_, W_ = p.shape
+        grown = cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+        cands = []
+        for i in range(12):
+            a = 2.0 * np.pi * i / 12.0
+            ox, oy = int(round(np.cos(a) * FACE_MARK_AT_TEX * rh)), int(round(np.sin(a) * FACE_MARK_AT_TEX * rh))
+            yy_, xx_ = ys + oy, xs + ox
+            if yy_.min() < 0 or xx_.min() < 0 or yy_.max() >= H_ or xx_.max() >= W_:
+                continue
+            if grown[yy_, xx_].any():
+                continue
+            if sk is not None and float(sk[yy_, xx_].min()) < 0.6:
+                continue
+            v = hp[yy_, xx_]
+            cands.append((float(v.std()), i, v))
+        if len(cands) < 3:
+            return None
+        cands.sort(key=lambda c: c[0])
+        v = cands[len(cands) // 2][2]
+        out = np.zeros_like(p)
+        out[ys, xs] = v - float(v.mean())
+        return out
+
+    def heal(P, dd, sk=None):
         p = np.ascontiguousarray(P, np.float32)
         hole = (dd > 0.2).astype(np.uint8)
         if not hole.any() or hole.all():
@@ -4337,9 +4375,17 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         if ring_.any():
             lim = 2.5 * float(np.std(gr[ring_])) + 1e-6
             gr = np.clip(gr, -lim, lim)
+        tx = None
+        try:
+            tx = texture(p, hole, sk)                      # (FACE_MARK_AT_TEX) the disk has the texture of the skin beside it, not the grain alone
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        if tx is not None:
+            gr = np.where(hb, tx, gr)
         return (p + w_ * ((fill + gr) - p)).astype(P.dtype, copy=False)
     Y = Y.astype(np.float32, copy=True)
-    Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1])
+    Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1])
     hC, wC = Cb.shape
     if (hC, wC) == (hY, wY):
         dc, (cy0, cy1, cx0, cx1) = d, (y0, y1, x0, x1)
@@ -14172,6 +14218,14 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 Y, Cb, Cr, fma_ = _followed_marks_fill(Y, Cb, Cr, job, y_per_src, wf, M)
                 if fma_ is not None:
                     marks_filled_[id(job)] = fma_ if id(job) not in marks_filled_ else np.maximum(marks_filled_[id(job)], fma_)
+                    if FACE_MARK_AT_DONE and det:
+                        # (12/14) the followed mark's disk is healed: the spot stages find nothing more there (they went on by the detection made on
+                        # the source, and what they filled over the healed disk was flat: no texture left in it, a smooth round patch)
+                        keep_ = (1.0 - np.clip(fma_, 0.0, 1.0)).astype(np.float32)
+                        det = dict(det)
+                        for kd_ in ("dark", "red", "bump", "line", "fold"):
+                            if kd_ in det and getattr(det[kd_], "shape", None) == keep_.shape:
+                                det[kd_] = det[kd_] * keep_
             except Exception:
                 import traceback
                 traceback.print_exc()

@@ -78,3 +78,28 @@ def test_a_mark_without_a_path_is_as_before():
     job = types.SimpleNamespace(face=L, fmarks=[m], masks={})
     Y = np.full((400, 400), 0.5, np.float32)
     assert E._followed_marks_fill(Y, Y, Y, job, 1.0, 220.0, lambda a, s: a)[3] is None
+
+
+def _textured(monkeypatch, tex):
+    monkeypatch.setattr(E, "FACE_MARK_AT_TEX", tex)
+    L, c, m = _mark()
+    rng = np.random.default_rng(5)
+    yy, xx = np.mgrid[0:400, 0:400]
+    Y = (0.55 + 0.0004 * (xx - 200) + cv2.GaussianBlur(rng.normal(0, 0.05, (400, 400)).astype(np.float32), (0, 0), 2.0)).astype(np.float32)   # pores
+    Y[np.hypot(xx - c[0], yy - c[1]) < 4] -= 0.08
+    z = np.zeros((400, 400), np.float32)
+    job = types.SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])])], masks={"skin": np.ones((400, 400), np.float32)})
+    Y2 = E._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
+    hp = Y2 - cv2.GaussianBlur(Y2, (0, 0), 3.0)
+    r = np.hypot(xx - c[0], yy - c[1])
+    return float(hp[r < 6].std()), float(hp[(r > 20) & (r < 40)].std()), Y, Y2, r
+
+
+def test_the_healed_disk_has_the_texture_of_the_skin_beside_it(monkeypatch):
+    """(12/14, the user: the mark's patch showed as a round one) with the grain alone the disk was flat on textured skin"""
+    flat, ring, *_ = _textured(monkeypatch, 0.0)
+    tex, ring2, Y, Y2, r = _textured(monkeypatch, 2.4)
+    assert flat < 0.6 * ring                                       # (as it was: a smooth patch)
+    assert tex > 0.75 * ring2 and tex < 1.4 * ring2
+    assert abs(float(Y2[r < 4].mean()) - float(Y2[(r > 12) & (r < 20)].mean())) < 0.02     # and the spot is gone
+    assert np.array_equal(Y2[r > 60], Y[r > 60])
