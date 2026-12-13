@@ -4090,6 +4090,29 @@ def _membrane_delta(P: np.ndarray, hole: np.ndarray, valid: np.ndarray, sig: flo
     return Hm - low
 
 
+FACE_MARK_NOT_MOLE = 1.5     # x the mark's radius: a spot under a "remove" mark is no mole (None: the mole steps do not look at marks). 12/13 LNGSHOT
+                             # BEEP c038 f41, the user's mark on the cheek: the dot is small, dark, round, alone and not red, so the spot step left
+                             # it (MOLE_KEEP) and the last step gave it back (FINAL_MOLE); the mark's own fill took none of it, and with a mark on
+                             # it the dot stayed 7.2 levels deep of 10.0. The operator's mark says what it is.
+
+
+def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndarray]:
+    """0..1 at shape: the job's "remove" marks as drawn (FACE_MARK_NOT_MOLE radii), where nothing is kept as a mole. None: no marks."""
+    if FACE_MARK_NOT_MOLE is None or not getattr(job, "fmarks", None) or not (FACE_MARKS > 0):
+        return None
+    c_ = job.__dict__.setdefault("_not_mole", {})
+    key = (tuple(shape), float(y_per_src))
+    if key not in c_:
+        try:
+            d_ = face_mark_disks(job, shape, y_per_src, wf, float(FACE_MARK_NOT_MOLE))
+            c_[key] = None if d_ is None or float(d_.max()) < 0.05 else np.clip(d_, 0.0, 1.0)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            c_[key] = None
+    return c_[key]
+
+
 def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
     """FACE_MARKS: the job's marked spots filled from the face's skin round them (_harmonic_fill: brightness and colour, the light's run across
     them kept, the finest grain kept). Returns (Y, Cb, Cr, disks or None)."""
@@ -13356,6 +13379,9 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                 fk_ = marks.get(id(job)) if marks else None
                 if mm is not None and fk_ is not None and fk_.shape == mm.shape:
                     mm = mm * (1.0 - np.clip(cv2.dilate(fk_, np.ones((3, 3), np.uint8)) * 1.5, 0.0, 1.0))
+                nm2_ = _marks_not_mole(job, (hY, wY), y_per_src, wf) if mm is not None else None
+                if nm2_ is not None and nm2_.shape == mm.shape:
+                    mm = mm * (1.0 - nm2_)
                 if mm is not None:
                     kft_ = float(np.clip(job.v.get("forehead_tone", 0.0), 0, 1))
                     if FOREHEAD_BLOT is not None and kft_ > 1e-4 and job.face is not None:
@@ -13864,6 +13890,9 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             if MOLE_KEEP > 0 and reg is not None:
                 try:
                     mk_ = _mole_like(Y, Cb, Cr, reg, wf)
+                    nm2_ = _marks_not_mole(job, (hY, wY), y_per_src, wf) if mk_ is not None else None
+                    if nm2_ is not None and nm2_.shape == mk_.shape:
+                        mk_ = mk_ * (1.0 - nm2_)
                     if mk_ is not None:
                         dk_ = dk_ * (1.0 - float(np.clip(MOLE_KEEP, 0, 1)) * mk_)
                         det = dict(det)
