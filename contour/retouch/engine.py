@@ -4036,7 +4036,10 @@ def _face_marks_on(pp, t: int, kind: str = "remove") -> Optional[list]:
             at = path.get(str(int(t)))
             if at is None:
                 continue
-            m = dict(m, at=[float(at[0]), float(at[1])], there=(float(at[2]) if len(at) > 2 else 1.0))
+            th_ = float(at[2]) if len(at) > 2 else 1.0
+            if th_ <= 0.02:
+                continue                        # (12/14) no spot at its place on this frame (marktrack.presence): the mark is off, nothing is touched
+            m = dict(m, at=[float(at[0]), float(at[1])], there=th_)
         out.append(m)
     return out or None
 

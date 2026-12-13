@@ -129,6 +129,8 @@ def test_the_path_says_how_much_of_a_spot_is_there_and_nothing_is_healed_where_t
     Y[np.hypot(np.mgrid[0:400, 0:400][1] - c[0], np.mgrid[0:400, 0:400][0] - c[1]) < 4] -= 0.08
     z = np.zeros((400, 400), np.float32)
     for t, healed in ((7, False), (8, True)):
-        job = types.SimpleNamespace(face=L, fmarks=E._face_marks_on(pp, t), masks={"skin": np.ones((400, 400), np.float32)})
+        on = E._face_marks_on(pp, t)
+        assert (on is not None) == healed                                      # (no spot there: the mark is off on that frame)
+        job = types.SimpleNamespace(face=L, fmarks=on or [], masks={"skin": np.ones((400, 400), np.float32)})
         Y2, _, _, d = E._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)
         assert (d is not None) == healed and (not np.array_equal(Y2, Y)) == healed
