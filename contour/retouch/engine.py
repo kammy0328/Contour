@@ -3894,8 +3894,19 @@ def _face_marks_on(pp, t: int, kind: str = "remove") -> Optional[list]:
     ms = getattr(pp, "face_marks", None)
     if not ms or FACE_MARKS <= 0:
         return None
-    out = [m for m in ms if str(m.get("kind", "remove")) == kind
-           and int(m.get("t0", 0)) <= int(t) and (int(m.get("t1", -1)) < 0 or int(t) <= int(m.get("t1", -1)))]
+    out = []
+    for m in ms:
+        if str(m.get("kind", "remove")) != kind or not (int(m.get("t0", 0)) <= int(t) and (int(m.get("t1", -1)) < 0 or int(t) <= int(m.get("t1", -1)))):
+            continue
+        path = m.get("path")
+        if path:
+            # (12/13) a mark followed on the picture (retouch.marktrack): its place on this frame is the one found; where it was not found the mark
+            # is off (no guess from the landmarks: on LNGSHOT BEEP c038's turning profile their guess slid tens of pixels off the dot)
+            at = path.get(str(int(t)))
+            if at is None:
+                continue
+            m = dict(m, at=[float(at[0]), float(at[1])])
+        out.append(m)
     return out or None
 
 
@@ -3945,6 +3956,8 @@ def face_mark_place(L, m: dict) -> Optional[Tuple[float, float, float]]:
     there."""
     try:
         L = np.asarray(L, np.float64)[:, :2]
+        if m.get("at") is not None and np.isfinite(L[[0, 16]]).all():
+            return float(m["at"][0]), float(m["at"][1]), float(m["r"]) * float(np.hypot(*(L[16] - L[0])))
         P = L[[int(i) for i in m["tri"]]]
         if not np.isfinite(P).all() or not np.isfinite(L[[0, 16]]).all():
             return None
@@ -3962,6 +3975,9 @@ def face_mark_centres(job, y_per_src: float, wf: float) -> list:
     L = np.asarray(job.face, np.float32)[:, :2] * y_per_src
     for m in job.fmarks:
         try:
+            if m.get("at") is not None:                 # followed on the picture: there, whole
+                out.append((float(m["at"][0]) * y_per_src, float(m["at"][1]) * y_per_src, max(1.0, float(m["r"]) * wf), 1.0))
+                continue
             P = L[[int(x) for x in m["tri"]]]
             if not np.isfinite(P).all():
                 continue
@@ -3997,13 +4013,17 @@ def face_mark_disks(job, shape, y_per_src: float, wf: float, grow: float = 1.0, 
     out = None
     for m in ms_:
         try:
-            tri = [int(x) for x in m["tri"]]
-            P = L[tri]
-            if not np.isfinite(P).all():
-                continue
-            c = (np.asarray(m["bary"], np.float32)[:, None] * P).sum(0)
+            if m.get("at") is not None:                 # followed on the picture: there, whole (no fade by the face's turn)
+                c = np.array([float(m["at"][0]) * y_per_src, float(m["at"][1]) * y_per_src], np.float32)
+                g = 1.0
+            else:
+                tri = [int(x) for x in m["tri"]]
+                P = L[tri]
+                if not np.isfinite(P).all():
+                    continue
+                c = (np.asarray(m["bary"], np.float32)[:, None] * P).sum(0)
+                g = _mark_fade(m, L, P, wf)
             r = max(1.0, float(m["r"]) * wf * float(grow))
-            g = _mark_fade(m, L, P, wf)
             if g < 0.02:
                 continue
             if not (-2 * r <= c[0] < wY + 2 * r and -2 * r <= c[1] < hY + 2 * r):
@@ -4101,7 +4121,7 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
     if FACE_MARK_NOT_MOLE is None or not getattr(job, "fmarks", None) or not (FACE_MARKS > 0):
         return None
     c_ = job.__dict__.setdefault("_not_mole", {})
-    key = (tuple(shape), float(y_per_src))
+    key = (tuple(shape), float(y_per_src), tuple((str(m.get("id")), tuple(m.get("at") or ())) for m in job.fmarks))
     if key not in c_:
         try:
             d_ = face_mark_disks(job, shape, y_per_src, wf, float(FACE_MARK_NOT_MOLE))
@@ -4111,6 +4131,75 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
             traceback.print_exc()
             c_[key] = None
     return c_[key]
+
+
+FACE_MARK_AT_FILL = 1.0      # 0..1: a mark followed on the picture (it carries "at") has its own disk healed whole from the skin round it
+FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
+FACE_MARK_AT_GRAIN = 0.004   # of the face width (at least 1 px): the blur under which the skin's own grain is kept in the healed disk
+
+
+def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
+    """(12/13, LNGSHOT BEEP c038 f42..f44: with the mark on the spot, the spot (raised there: a light top and a shaded side, neither dark nor red
+    enough for _face_marks_fill's gates) stayed.) A mark that is followed on the picture is the operator's own choice of that very spot, found
+    frame by frame: its disk is healed whole, lighter and darker alike, from the skin round it (inpainted under FACE_MARK_AT_GRAIN's blur, the
+    grain above it kept), softly edged, on the skin only. Returns (Y, Cb, Cr, disks or None)."""
+    ms_ = [m for m in (job.fmarks or []) if m.get("at") is not None]
+    if not ms_ or FACE_MARK_AT_FILL <= 0:
+        return Y, Cb, Cr, None
+    hY, wY = Y.shape
+    d = face_mark_disks(job, (hY, wY), y_per_src, wf, float(FACE_MARK_AT_GROW), ms_)
+    if d is None or float(d.max()) < 0.05:
+        return Y, Cb, Cr, None
+    skin_ = None
+    for nm_ in ("skinx", "skin", "neck"):
+        if nm_ in job.masks:
+            a_ = M(job.masks[nm_], (hY, wY))
+            skin_ = a_ if skin_ is None else np.maximum(skin_, a_)
+    if skin_ is not None:
+        d = d * np.clip(skin_ * 1.5, 0, 1)
+        if float(d.max()) < 0.05:
+            return Y, Cb, Cr, None
+    rmax = max(float(m["r"]) for m in ms_) * wf * float(FACE_MARK_AT_GROW)
+    r_ = _roi(d, int(3 * rmax) + 6)
+    if r_ is None:
+        return Y, Cb, Cr, None
+    y0, y1, x0, x1 = r_
+    k = float(np.clip(FACE_MARK_AT_FILL, 0, 1)) * float(np.clip(FACE_MARKS, 0, 1))
+    sg = max(1.0, float(FACE_MARK_AT_GRAIN) * wf)
+    rad = max(3.0, 0.6 * rmax)
+
+    def heal(P, dd):
+        p = np.ascontiguousarray(P, np.float32)
+        hole = (dd > 0.2).astype(np.uint8)
+        if not hole.any() or hole.all():
+            return P
+        pb = cv2.GaussianBlur(p, (0, 0), sg)
+        lo, hi = float(pb.min()), float(pb.max())
+        sc = max(hi - lo, 1e-6)
+        q = np.ascontiguousarray(np.clip((pb - lo) / sc * 65535.0 + 0.5, 0, 65535).astype(np.uint16))     # (float planes inpaint to noise in OpenCV 5)
+        fill = cv2.inpaint(q, hole, rad, cv2.INPAINT_TELEA).astype(np.float32) / 65535.0 * sc + lo
+        w_ = cv2.GaussianBlur(dd, (0, 0), max(0.8, 0.15 * rmax))
+        w_ = k * np.clip(np.maximum(w_, dd), 0, 1)
+        gr = p - pb                                       # the grain kept: no stronger in the disk than the skin round it has it
+        ring_ = (hole == 0) & (cv2.dilate(hole, np.ones((3, 3), np.uint8), iterations=int(max(2, rmax))) > 0)
+        if ring_.any():
+            lim = 2.5 * float(np.std(gr[ring_])) + 1e-6
+            gr = np.clip(gr, -lim, lim)
+        return (p + w_ * ((fill + gr) - p)).astype(P.dtype, copy=False)
+    Y = Y.astype(np.float32, copy=True)
+    Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1])
+    hC, wC = Cb.shape
+    if (hC, wC) == (hY, wY):
+        dc, (cy0, cy1, cx0, cx1) = d, (y0, y1, x0, x1)
+    else:
+        dc = cv2.resize(d, (wC, hC), interpolation=cv2.INTER_AREA)
+        fy, fx = hC / float(hY), wC / float(wY)
+        cy0, cy1, cx0, cx1 = int(y0 * fy), max(int(y0 * fy) + 1, int(np.ceil(y1 * fy))), int(x0 * fx), max(int(x0 * fx) + 1, int(np.ceil(x1 * fx)))
+    Cb = Cb.astype(np.float32, copy=True)
+    Cr = Cr.astype(np.float32, copy=True)
+    Cb[cy0:cy1, cx0:cx1] = heal(Cb[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1])
+    Cr[cy0:cy1, cx0:cx1] = heal(Cr[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1])
+    return Y, Cb, Cr, d
 
 
 def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
@@ -13875,6 +13964,9 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 Y, Cb, Cr, fmd_ = _face_marks_fill(Y, Cb, Cr, job, y_per_src, wf, cs, M)
                 if fmd_ is not None:
                     marks_filled_[id(job)] = fmd_
+                Y, Cb, Cr, fma_ = _followed_marks_fill(Y, Cb, Cr, job, y_per_src, wf, M)
+                if fma_ is not None:
+                    marks_filled_[id(job)] = fma_ if id(job) not in marks_filled_ else np.maximum(marks_filled_[id(job)], fma_)
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -15354,6 +15446,12 @@ def roi_frame(rf: "RetouchFrame", j, box, plane_wh: Tuple[int, int], y_per_src: 
         f_ = np.array(j.face, np.float32, copy=True)
         f_[:, :2] -= off
         jc.face = f_
+    for nm_ in ("fmarks", "fkeeps"):               # (12/13) marks followed on the picture carry a place of their own: into the piece with the face
+        ms_ = getattr(j, nm_, None)
+        if ms_ and any(m.get("at") is not None for m in ms_):
+            setattr(jc, nm_, [dict(m, at=[float(m["at"][0]) - float(off[0]), float(m["at"][1]) - float(off[1])]) if m.get("at") is not None else m
+                              for m in ms_])
+    jc.__dict__.pop("_not_mole", None)
     if j.skin is not None:
         sk_ = _copy.copy(j.skin)
         if sk_.face is not None:

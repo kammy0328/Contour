@@ -1,0 +1,80 @@
+"""(12/13, LNGSHOT BEEP c038) a face mark followed on the picture: retouch.marktrack finds the spot frame by frame, the mark carries the place
+found ("path"), is off on a frame it was not found on, and its disk is healed whole."""
+import types
+
+import cv2
+import numpy as np
+
+from baseline_util import face68
+from contour.core.project import norm_face_marks
+from contour.retouch import engine as E
+from contour.retouch import marktrack as MT
+
+
+def _skin(seed=3, h=420, w=520):
+    rng = np.random.default_rng(seed)
+    g = cv2.GaussianBlur(rng.standard_normal((h, w)).astype(np.float32), (0, 0), 2.0) * 0.05 + 0.5
+    return g + cv2.GaussianBlur(rng.standard_normal((h, w)).astype(np.float32), (0, 0), 6.0) * 0.1
+
+
+def test_the_spot_is_followed_as_the_picture_moves():
+    base = _skin()
+    moves = {0: (0, 0), 1: (14, -9), 2: (31, -20), 3: (52, -24)}
+    frames = {t: np.roll(np.roll(base, dy, 0), dx, 1) for t, (dx, dy) in moves.items()}
+    path = MT.follow(lambda t: frames.get(t), lambda t: None, 0, (250.0, 200.0), 0, 3)
+    for t, (dx, dy) in moves.items():
+        assert abs(path[str(t)][0] - (250 + dx)) <= 1.5 and abs(path[str(t)][1] - (200 + dy)) <= 1.5
+
+
+def test_following_stops_where_the_picture_is_another():
+    frames = {0: _skin(3), 1: _skin(3), 2: _skin(99), 3: _skin(3)}
+    path = MT.follow(lambda t: frames.get(t), lambda t: None, 0, (250.0, 200.0), 0, 3)
+    assert "1" in path and "2" not in path and "3" not in path      # (lost on 2: not picked up again behind it)
+
+
+def _mark():
+    L = face68(200.0, 200.0, 220.0)[:, :2].astype(np.float32)
+    c = L[[1, 29, 41]].mean(0)
+    return L, c, E.face_mark_make(L, float(c[0]), float(c[1]), 8.0, 0, "m1")
+
+
+def test_a_followed_mark_is_on_only_where_it_was_found_and_keeps_its_path_when_saved():
+    L, c, m = _mark()
+    m["path"] = {"0": [float(c[0]), float(c[1])], "1": [float(c[0]) + 30, float(c[1]) - 12]}
+    m2 = norm_face_marks([m])[0]
+    assert m2["path"]["1"] == [float(c[0]) + 30, float(c[1]) - 12]
+    pp = types.SimpleNamespace(face_marks=[m2])
+    on1 = E._face_marks_on(pp, 1)
+    assert on1 and on1[0]["at"] == [float(c[0]) + 30, float(c[1]) - 12]
+    assert E._face_marks_on(pp, 2) is None                          # not found there: off, not guessed from the landmarks
+    job = types.SimpleNamespace(face=L, fmarks=on1)
+    d = E.face_mark_disks(job, (400, 400), 1.0, 220.0, 1.0)
+    assert d[int(round(c[1])) - 12, int(round(c[0])) + 30] > 0.95 and d[int(round(c[1])), int(round(c[0]))] < 0.05
+
+
+def test_a_followed_mark_s_disk_is_healed_light_and_dark_alike():
+    L, c, m = _mark()
+    rng = np.random.default_rng(1)
+    Y = (0.55 + 0.004 * rng.standard_normal((400, 400))).astype(np.float32)
+    yy, xx = np.mgrid[0:400, 0:400]
+    Y[np.hypot(xx - c[0] - 2, yy - c[1]) < 3] += 0.08              # a raised spot: a light top ...
+    Y[np.hypot(xx - c[0] + 3, yy - c[1]) < 3] -= 0.08              # ... and its shaded side
+    Cb = np.zeros((400, 400), np.float32)
+    Cr = np.full((400, 400), 0.03, np.float32)
+    job = types.SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])])], masks={"skin": np.ones((400, 400), np.float32)})
+    Y2, _, _, d = E._followed_marks_fill(Y, Cb, Cr, job, 1.0, 220.0, lambda a, s: a)
+    x, y = int(round(c[0])), int(round(c[1]))
+    assert d is not None and d[y, x] > 0.95
+    assert np.abs(Y[y - 4:y + 5, x - 7:x + 8] - 0.55).max() > 0.06
+    assert np.abs(Y2[y - 4:y + 5, x - 7:x + 8] - 0.55).max() < 0.02
+    far = np.hypot(xx - c[0], yy - c[1]) > 40
+    assert np.array_equal(Y2[far], Y[far])                         # nothing beside it is touched
+
+
+def test_a_mark_without_a_path_is_as_before():
+    L, c, m = _mark()
+    pp = types.SimpleNamespace(face_marks=[m])
+    assert "at" not in E._face_marks_on(pp, 5)[0]
+    job = types.SimpleNamespace(face=L, fmarks=[m], masks={})
+    Y = np.full((400, 400), 0.5, np.float32)
+    assert E._followed_marks_fill(Y, Y, Y, job, 1.0, 220.0, lambda a, s: a)[3] is None
