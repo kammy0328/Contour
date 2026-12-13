@@ -7846,7 +7846,12 @@ def _det_fuse(own: dict, others: list) -> dict:
 # "1번 ... 시작해": a spot's STRENGTH from its track's surest frame. Over the frames before (DET_FAR), the frame's own raw detection and the near
 # frames after it (those the fuse has anyway: nothing more is prepared), where the place has a score of DET_FAR_SUPPORT on at least DET_FAR_MIN of
 # them (a spot seen more than once; one frame's grain is not), the score is the LARGEST of them.
-DET_FAR = 8
+# (12/14, the user on c038 f56: "보정된 곳 밝아짐". The shade between the nose and the cheek of the turning head is scored as a dark spot at about a half on
+# every frame (0.40..0.50 before the hold, a lift of 4 levels); the hold, taking the largest score of the frames round it, made that 0.67..1.0 and
+# the lift 6.5..20 levels (f53..f56: measured with the hold on, off, and with the code before it, j3146a). It cannot tell a spot found at half
+# strength from anything else found at half strength: the red streak at the hair's edge of sunrise c004 (12/13) came with it too. Off by default
+# until what it holds is known to be a spot; 8 = as it was.)
+DET_FAR = 0
 DET_FAR_SUPPORT = (0.10, 0.20)   # the DET_FAR_MIN-th largest score at the place: from here the hold comes in, wholly from the second
 # (12/13, M10_1213: sunrise_c017_nose f143 got a dark mark on the cheek under the eye, max change 2 -> 30; beep_c020_forehead_a a patch at the
 # hairline) held wherever two other frames had a score, a carried score landed where this frame has nothing of the kind (the carry is a few
