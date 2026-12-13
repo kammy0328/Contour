@@ -7411,7 +7411,7 @@ DET_FAR_SUPPORT = (0.10, 0.20)   # the DET_FAR_MIN-th largest score at the place
 # And only the spot scores (and protect): lines and folds are not spots that come and go with a turn.
 DET_FAR_OWN = (0.03, 0.10)
 DET_FAR_KEYS = ("dark", "red", "bump", "protect")
-DET_FAR_MIN = 2
+DET_FAR_MIN = 3
 DET_FAR_ALIGN = 0.012      # of the face width: the slack of a far frame's place (DET_ALIGN for the near ones)
 DET_FAR_KEEP = 96          # frames of raw detections kept a person
 
@@ -7502,6 +7502,41 @@ def _det_far_list(cut, tracker, st, faces, t: int, N: int, k, cache) -> dict:
         store = tracker.__dict__["_det_far"] = OrderedDict()
         tracker.__dict__["_det_far_sig"] = sig
     out = {}
+    if cache is None:
+        # a render that starts inside a shot has none of the earlier frames: they are made here, once each (a frame whose face has no
+        # detection is not made again for every later frame that asks), and side by side when the render makes frames ahead in threads
+        # (12/13: one after the other they were 94 s before the first frame of the test clip's range 20..49)
+        need = []
+        for j in faces:
+            if j.det is None:
+                continue
+            for d in range(1, int(DET_FAR) + 1):
+                s = t - d
+                if not _steady_usable(st, j, s, t, N):
+                    break
+                if (j.pid, s) not in store and ("seen", s) not in store and s not in need:
+                    need.append(s)
+        if need:
+            lru = tracker.__dict__.get("_steady_lru") or {}
+            ra = tracker.__dict__.get("_raw_ahead")
+            n_thr = max(1, min(len(need), int(getattr(ra, "threads", 1) or 1)))
+
+            def mk(s):
+                try:
+                    return s, (lru.get(s) if s in lru else _prepare_raw(cut, tracker, s, None))
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    return s, None
+            if n_thr > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=n_thr, thread_name_prefix="det-far") as ex:
+                    got = list(ex.map(mk, need))
+            else:
+                got = [mk(s) for s in need]
+            for s, rf in got:
+                store[("seen", s)] = None
+                _det_far_put(tracker, rf, s, k)
     for j in faces:
         if j.det is None:
             continue
@@ -7511,14 +7546,6 @@ def _det_far_list(cut, tracker, st, faces, t: int, N: int, k, cache) -> dict:
             if not _steady_usable(st, j, s, t, N):
                 break
             e = store.get((j.pid, s))
-            if e is None and cache is None and ("seen", s) not in store:       # (made once: a frame whose face has no detection is not made again
-                store[("seen", s)] = None                                        # for every later frame that asks, 12/13: +39% a frame)
-                try:
-                    _det_far_put(tracker, _raw_cached(cut, tracker, s, cache), s, k)
-                except Exception:
-                    import traceback
-                    traceback.print_exc()
-                e = store.get((j.pid, s))
             if e is not None and e[0] is not None:
                 lst.append(e)
         if lst:

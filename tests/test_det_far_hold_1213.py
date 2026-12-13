@@ -1,8 +1,14 @@
 """(12/13, the user: "프레임간 잡티 추적 계속 되어야하고 보정 풀리는 거 없어야해") a spot the detector loses for longer than the near window
 (STEADY_R) is held from the frames before: engine._det_hold."""
 import numpy as np
+import pytest
 
 from contour.retouch import engine as E
+
+
+@pytest.fixture(autouse=True)
+def _two(monkeypatch):
+    monkeypatch.setattr(E, "DET_FAR_MIN", 2)       # the rule's cases below are written for "seen on two"; the default is tested apart
 
 
 def _det(spots, shift=(0, 0), bright=0.5, hw=(120, 160), key="dark"):
@@ -107,3 +113,14 @@ def test_lines_are_not_held():
         return d
     out = E._det_hold(ln(0.2), [(ln(0.9), _lm()), (ln(0.9), _lm())], _lm(), ln(0.2))
     assert out["maps"]["line"][60, 80] == int(0.2 * 255)
+
+
+def test_by_default_three_sightings_are_asked(monkeypatch):
+    """(12/13) two sure frames of eleven let shading edges through (c020 f49, sunrise c017); with three, c038's pimple still has no lapse and
+    half as many pixels change beside it. Four brought two lapse frames back."""
+    monkeypatch.setattr(E, "DET_FAR_MIN", 3)
+    own = _det([(80, 60, 0.12)])
+    two = [(_det([(80, 60, 0.9)]), _lm()), (_det([(80, 60, 0.8)]), _lm()), (_det([]), _lm())]
+    assert E._det_hold(own, two, _lm())["maps"]["dark"][60, 80] == own["maps"]["dark"][60, 80]
+    three = two[:2] + [(_det([(80, 60, 0.7)]), _lm())]
+    assert E._det_hold(own, three, _lm())["maps"]["dark"][60, 80] >= int(0.88 * 255)
