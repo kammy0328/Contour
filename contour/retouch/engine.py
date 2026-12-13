@@ -7445,6 +7445,8 @@ def _det_raw_make(cut, px, t: int, job, lm: np.ndarray, rgb_u8: np.ndarray) -> O
     _det_cfg()
     maps = DT.detect(Y, Cb, Cr, to_pic(sk), to_pic(nk), wf_d, spot_size(job, wf_d), neck_axis(lmd), lmd,
                      net=_spot_net(job, img.astype(np.float32) / 255.0, wf_d))
+    if FINAL_MOLE_AGREE:
+        maps["mole"] = _mole_vote(Y, Cr, to_pic(sk), to_pic(nk), wf_d, lmd)
     th = cv2.resize(Y, (max(4, wd // 4), max(4, hd // 4)), interpolation=cv2.INTER_AREA)
     return dict(box=(x0f, y0f, x1f, y1f), maps={k: (np.clip(m, 0, 1) * 255 + 0.5).astype(np.uint8) for k, m in maps.items()},
                 thumb=(np.clip(th, 0, 1) * 255 + 0.5).astype(np.uint8), src=from_src, wf=float(wf_d))
@@ -7748,8 +7750,43 @@ def _spot_net(job, rgb, wf: float):
     return lambda region, size: SR.run(rgb, region, wf, max_size=size)
 
 
-def _det_place(job, rf, shape) -> dict:
-    """The job's steadied score maps put on a plane of this shape (float32 0..1)."""
+def _mole_vote(Y, Cr, skin, neck, wf: float, lm) -> np.ndarray:
+    """0..1 at Y's shape: what this picture takes for moles (FINAL_MOLE_AGREE), at FINAL_MOLE_VOTE of the depth."""
+    out = np.zeros(Y.shape, np.float32)
+    try:
+        reg = None
+        for a_ in (skin, neck):
+            if a_ is not None and a_.shape == Y.shape:
+                reg = a_ if reg is None else np.maximum(reg, a_)
+        if reg is None or float(reg.max()) < 0.5 or wf <= 0:
+            return out
+        k_ = float(FINAL_MOLE_VOTE)
+        mm = _final_moles(Y, Cr, reg, wf, lm, depth=(FINAL_MOLE_DEPTH[0] * k_, FINAL_MOLE_DEPTH[1] * k_))
+        if mm is not None and mm.shape == Y.shape:
+            out = np.clip(mm, 0.0, 1.0).astype(np.float32)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    return out
+
+
+def _mole_agree(job, rf, shape, wf: float) -> Optional[np.ndarray]:
+    """0..1 at shape: how far the shot's frames take a place for a mole (the steadied "mole" map, widened a little, x FINAL_MOLE_AGREE). None:
+    no such map (an analysis saved before it, a frame detected on the spot) or the rule off: the frame decides alone."""
+    if not FINAL_MOLE_AGREE:
+        return None
+    d = getattr(job, "det", None)
+    if not d or not d.get("maps") or "mole" not in d["maps"]:
+        return None
+    a = _det_place(job, rf, shape, only=("mole",)).get("mole")
+    if a is None:
+        return None
+    k = max(3, int(round(0.012 * wf)) | 1)
+    return np.clip(cv2.dilate(a, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) * float(FINAL_MOLE_AGREE), 0.0, 1.0)
+
+
+def _det_place(job, rf, shape, only=None) -> dict:
+    """The job's steadied score maps put on a plane of this shape (float32 0..1); only: these maps alone."""
     out = {}
     d = job.det
     if not d or not d.get("maps"):
@@ -7764,6 +7801,8 @@ def _det_place(job, rf, shape) -> dict:
     A = np.array([[ax, 0, x0 * fx], [0, ay, y0 * fy]], np.float32)
     inter = cv2.INTER_AREA if ax < 0.75 else cv2.INTER_LINEAR
     for k, m in d["maps"].items():
+        if only is not None and k not in only:
+            continue
         if inter == cv2.INTER_AREA:
             a = np.zeros(shape, np.float32)
             X0, Y0 = max(0, int(round(x0 * fx))), max(0, int(round(y0 * fy)))
@@ -10879,6 +10918,12 @@ FINAL_NOSE_HF = 0.05      # of the change finer than FINAL_NOSE_SIG, the part be
 FINAL_MOLE = 1.0           # 0..1: small dark round spots that are not redder than the skin round them (moles), found on the picture as it came in, are given back
 FINAL_MOLE_DEPTH = (0.09, 0.14)   # a candidate from the first, kept when its darkest point is past the second (relative to the skin round it)
 FINAL_MOLE_RED = 0.012     # its median Cr over the skin round it at most this (redder: a pimple's mark, which goes)
+FINAL_MOLE_AGREE = 2.0     # > 0: a mole is one through the shot. Each frame's detection carries what it takes for moles ("mole", asked
+                           # FINAL_MOLE_VOTE of the depth), steadied with the other score maps (what the frames beside lack is taken down); the
+                           # frame's own moles are kept as far as that map agrees (x this, clipped). 12/13 LNGSHOT BEEP c038, the user: "f58에서
+                           # 흉터 하나가 나오는": a spot beside the marked one was cleaned on f56, f57, f59 and f60 and given back as a mole on f58
+                           # alone (9.5 levels deep there against 0.5..1.4). 0/None: each frame decides alone, as before.
+FINAL_MOLE_VOTE = 0.6      # x FINAL_MOLE_DEPTH: the depth the detection's own picture (smaller, 8 bit) asks of a mole for its say
 FINAL_MOLE_ALONE = 0.06    # of the face width: at most one other candidate this near (pits of rough skin come many together)
 FINAL_MOLE_SIZE = 0.03
 FINAL_MOLE_K = None        # (11/29) of the face width: the black top-hat's size the moles are measured with (None = FINAL_MOLE_SIZE). A mole wider than it measures
@@ -11207,9 +11252,11 @@ def _alone(cen: np.ndarray, ids: list, wf: float, iso: float) -> list:
     return out
 
 
-def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
+def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.ndarray] = None,
+                 depth: Optional[Tuple[float, float]] = None) -> Optional[np.ndarray]:
     """0..1: moles on the picture as it came in (Y0, Cr0 at Y's size), inside region (> 0.5): small, round, alone, FINAL_MOLE_DEPTH darker than the skin round them,
     not redder than it (a pimple's mark is)."""
+    dp0, dp1 = FINAL_MOLE_DEPTH if depth is None else depth
     r = _roi(region, int(0.05 * wf) + 6)
     if r is None:
         return None
@@ -11219,7 +11266,7 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
     base = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.03 * wf)) + 0.02
     km = max(3, int(round((FINAL_MOLE_SIZE if FINAL_MOLE_K is None else FINAL_MOLE_K) * wf)) | 1)
     bh = cv2.morphologyEx(rb, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km))) / base
-    cand = (bh > FINAL_MOLE_DEPTH[0]) & (region[y0:y1, x0:x1] > 0.5)
+    cand = (bh > dp0) & (region[y0:y1, x0:x1] > 0.5)
     if lm is not None:
         lmr = np.asarray(lm, np.float32)[:, :2] - [x0, y0]
         cand &= ~_feature_holes(lmr, roi.shape, wf)
@@ -11234,7 +11281,7 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
         if max(w_, h_) > FINAL_MOLE_SIZE * wf or a_ < 3 or max(w_, h_) > 2.5 * max(1, min(w_, h_)):
             continue
         box, sel = _comp(lab, st, i)
-        if float(bh[box][sel].max()) < FINAL_MOLE_DEPTH[1] or float(np.median(crd[box][sel])) > FINAL_MOLE_RED:
+        if float(bh[box][sel].max()) < dp1 or float(np.median(crd[box][sel])) > FINAL_MOLE_RED:
             continue
         ok.append(i)
     keep = _alone(cen, ok, wf, FINAL_MOLE_ALONE)
@@ -13486,6 +13533,9 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                 spot_reg = hull_ if skin is None else np.maximum(skin, hull_)
             if FINAL_MOLE > 1e-4 and spot_reg is not None and job.wf_src > 0:
                 mm = _final_moles(Y0, Cr0Y, spot_reg, wf, lmY)
+                ag_ = _mole_agree(job, rf, (hY, wY), wf) if mm is not None else None
+                if ag_ is not None and ag_.shape == mm.shape:
+                    mm = mm * ag_
                 fk_ = marks.get(id(job)) if marks else None
                 if mm is not None and fk_ is not None and fk_.shape == mm.shape:
                     mm = mm * (1.0 - np.clip(cv2.dilate(fk_, np.ones((3, 3), np.uint8)) * 1.5, 0.0, 1.0))
@@ -14006,6 +14056,10 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     nm2_ = _marks_not_mole(job, (hY, wY), y_per_src, wf) if mk_ is not None else None
                     if nm2_ is not None and nm2_.shape == mk_.shape:
                         mk_ = mk_ * (1.0 - nm2_)
+                    ag_ = det.get("mole") if (FINAL_MOLE_AGREE and mk_ is not None and job.det and "mole" in job.det.get("maps", {})) else None
+                    if ag_ is not None and ag_.shape == mk_.shape:
+                        kk_ = max(3, int(round(0.012 * wf)) | 1)
+                        mk_ = mk_ * np.clip(cv2.dilate(ag_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kk_, kk_))) * float(FINAL_MOLE_AGREE), 0.0, 1.0)
                     if mk_ is not None:
                         dk_ = dk_ * (1.0 - float(np.clip(MOLE_KEEP, 0, 1)) * mk_)
                         det = dict(det)
