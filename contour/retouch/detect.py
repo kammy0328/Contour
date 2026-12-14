@@ -67,6 +67,7 @@ ALL_ROUND_RING = 1.0
 HOLLOW = (1.6, 2.4)
 HOLLOW_RING = 3.0
 HOLLOW_FROM = 0.45
+GATE_REACH = 0.75           # of the spot size: how far from a place's strongest score the two tests' verdict on it holds
 BUMP_SIZE_MAX = 1.0         # share of the largest spot size up to which bumps are looked for
 LINE_LEN = 0.05             # of the face width: a neck line is at least this long (shorter marks are texture)
 FOLD_LEN = 0.12
@@ -286,10 +287,19 @@ def spots(Y: np.ndarray, Cr: np.ndarray, skin: np.ndarray, size: float,
                 short = cv2.GaussianBlur(ok_[lab_].astype(np.float32), (0, 0), max(0.6, 0.15 * s))
         sc = _ss(1.2 * g, 2.8 * g, D / texr) * _ss(0.012, 0.05, rel) * np.clip(np.maximum(blob * 1.6, short * 1.5), 0, 1)
         sc = sc * (1.0 - _ss(DARK_MAX[0], DARK_MAX[1], rel)) * inner
+        gate = None
         if ALL_ROUND is not None:
-            sc = sc * _all_round(roi, mm, Ys, D, s)
+            gate = _all_round(roi, mm, Ys, D, s)
         if HOLLOW is not None and f > HOLLOW_FROM:
-            sc = sc * _own_dark(roi, mm, Ys, s)
+            g_ = _own_dark(roi, mm, Ys, s)
+            gate = g_ if gate is None else gate * g_
+        if gate is not None:
+            # the tests are a place's, read at its middle: a spot whose middle passes keeps its whole score (its rim
+            # has the spot's own middle on one side and would fail; with the rim gone the spot's score was narrower
+            # and the steadying through time, which wants the neighbours' scores at the same place, took a real spot
+            # down on a fast turn: c038 f58, 12/14). What stays of the strongest score within the spot's reach.
+            se_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * max(1, int(round(GATE_REACH * s))) + 1,) * 2)
+            sc = sc * np.clip(cv2.dilate(sc * gate, se_) / np.maximum(cv2.dilate(sc, se_), 1e-3), 0, 1)
         # not a piece of a fold: along a crease (beside the mouth, under the eye, on the neck) the valley has dips
         # that are round at the spot's own size; at twice that size the crease is a valley running on
         b1, b2, _ = _hessian(roi, max(1.0, 0.7 * s), direction=False)
