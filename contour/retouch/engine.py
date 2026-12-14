@@ -3637,6 +3637,11 @@ def _on_grid(m, shp):
 # match that counts; [2]: the least gain over the landmarks' own) the motion is moved by that. A filled frame (STEADY_FILLED) is a neighbour only where
 # its carried picture reaches [1]. None = the landmarks' motion as it is, and no filled frame is a neighbour.
 STEADY_PICTURE = (0.35, 0.30, 0.15)
+DET_PICTURE = True         # (12/14, beep c038 f58: a fast turn, the dot 26..49 px on per frame) a neighbour whose picture, carried here by its
+                           # motion, does not land on this frame's (the match under STEADY_PICTURE[1]) has no say in this frame's spot scores. Its
+                           # scores lay a spot's width off, said "no spot here" of a real spot and took its score down (0.55 > 0.42); what held
+                           # the score up before was the shade beside the nose, found as a spot on the neighbours and carried onto the dot by
+                           # the same error. False: every usable neighbour has its say (as before)
 
 
 def _motion_by_picture(gt, gs, A, Lt, shp):
@@ -3809,7 +3814,7 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
             break                               # (both sides or neither)
         for s, js, A in pair_:
             nbrs.append((w, js, A))
-            if j.det is not None:
+            if j.det is not None and (not DET_PICTURE or m_ is None or m_ >= float(STEADY_PICTURE[1])):
                 dets.append((w, js.det, A))
             vs = getattr(js, "veto", None)
             if veto is not None and vs is not None and vs.shape == veto.shape:
