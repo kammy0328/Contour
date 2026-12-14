@@ -3637,7 +3637,7 @@ def _on_grid(m, shp):
 # match that counts; [2]: the least gain over the landmarks' own) the motion is moved by that. A filled frame (STEADY_FILLED) is a neighbour only where
 # its carried picture reaches [1]. None = the landmarks' motion as it is, and no filled frame is a neighbour.
 STEADY_PICTURE = (0.35, 0.30, 0.15)
-DET_PICTURE = True         # (12/14, beep c038 f58: a fast turn, the dot 26..49 px on per frame) a neighbour whose picture, carried here by its
+DET_PICTURE = False        # (12/14, beep c038 f58: a fast turn, the dot 26..49 px on per frame) a neighbour whose picture, carried here by its
                            # motion, does not land on this frame's (the match under STEADY_PICTURE[1]) has no say in this frame's spot scores. Its
                            # scores lay a spot's width off, said "no spot here" of a real spot and took its score down (0.55 > 0.42); what held
                            # the score up before was the shade beside the nose, found as a spot on the neighbours and carried onto the dot by
@@ -7771,6 +7771,35 @@ DET_SAME = 0.07            # brightness difference (0..1) from which a neighbour
 DET_CONFIRM = (0.10, 0.40)  # the neighbours' score from which a flaw found here counts .. counts in full
 
 
+DET_LAND = (0.22, 0.30, 0.10)   # (12/14, beep c038 f58, a fast turn: j3155c) a neighbour's scores are carried here by the landmarks' motion; on the
+                                # turn that put f59's dot 32 px beside f58's (and f60's 65 px), on skin that looks the same, so the neighbour said
+                                # "no spot here" of a real spot and its score went down (what had held it up was the shade beside the nose, found
+                                # as a spot on the neighbour and carried onto the dot by the same error). The neighbour's own picture (the
+                                # detection's thumb, band-passed) is set on this frame's within [0] of the face width; where it lands clearly
+                                # better there (the match at least [1], and [2] better than where the landmarks put it) its scores are carried
+                                # there. Where the landmarks are right nothing changes. None: by the landmarks alone (as before)
+
+
+def _det_land(th_t: np.ndarray, ths: np.ndarray, wf: float):
+    """(dx, dy) in thumb pixels by which the carried neighbour thumb ths lands better on this frame's th_t, or None."""
+    reach, lo, gain = (float(x) for x in DET_LAND)
+    r = int(round(reach * float(wf) / 4.0))
+    h, w = th_t.shape
+    if r < 1 or h - 2 * r < 24 or w - 2 * r < 24:
+        return None
+    ok = ths >= 0
+    if float(ok[r:h - r, r:w - r].mean()) < 0.6:
+        return None
+    bp = lambda a: cv2.GaussianBlur(a, (0, 0), 1.0) - cv2.GaussianBlur(a, (0, 0), 4.0)
+    src = bp(np.where(ok, ths, float(ths[ok].mean()))) * cv2.GaussianBlur(ok.astype(np.float32), (0, 0), 2.0)
+    res = cv2.matchTemplate(src.astype(np.float32), bp(th_t)[r:h - r, r:w - r].astype(np.float32), cv2.TM_CCOEFF_NORMED)
+    _, best, _, at = cv2.minMaxLoc(res)
+    if best < lo or best - float(res[r, r]) < gain:
+        return None
+    # this frame's picture is found in the carried one at (at - r): the carried one moves back by that
+    return float(r - at[0]), float(r - at[1])
+
+
 def _det_fuse(own: dict, others: list) -> dict:
     """The frame's score maps held steady through time. others: [(weight, det of a neighbouring frame, A)], A the
     similarity that carries that frame's analysis pixels onto this frame's (the face's own motion).
@@ -7810,6 +7839,15 @@ def _det_fuse(own: dict, others: list) -> dict:
         Mt = (q @ np.vstack([Mm, [0, 0, 1]]) @ qi)[:2].astype(np.float32)
         ths = cv2.warpAffine(ds["thumb"].astype(np.float32) / 255.0, Mt, (th_t.shape[1], th_t.shape[0]),
                              flags=cv2.INTER_LINEAR, borderValue=-1.0)
+        if DET_LAND is not None:
+            sh_ = _det_land(th_t, ths, own.get("wf", 300.0))
+            if sh_ is not None:
+                Mm = Mm.copy()
+                Mm[0, 2] += 4.0 * sh_[0]
+                Mm[1, 2] += 4.0 * sh_[1]
+                Mt = (q @ np.vstack([Mm, [0, 0, 1]]) @ qi)[:2].astype(np.float32)
+                ths = cv2.warpAffine(ds["thumb"].astype(np.float32) / 255.0, Mt, (th_t.shape[1], th_t.shape[0]),
+                                     flags=cv2.INTER_LINEAR, borderValue=-1.0)
         dif = cv2.GaussianBlur(np.abs(ths - th_t), (0, 0), 1.5)
         g = np.exp(-np.square(dif / DET_SAME)) * (ths >= 0)
         g = cv2.resize(g.astype(np.float32), (wd, hd), interpolation=cv2.INTER_LINEAR) * float(w)
