@@ -7771,7 +7771,7 @@ DET_SAME = 0.07            # brightness difference (0..1) from which a neighbour
 DET_CONFIRM = (0.10, 0.40)  # the neighbours' score from which a flaw found here counts .. counts in full
 
 
-DET_LAND = (0.22, 0.30, 0.10)   # (12/14, beep c038 f58, a fast turn: j3155c) a neighbour's scores are carried here by the landmarks' motion; on the
+DET_LAND = None                 # (0.22, 0.30, 0.10) as made; off by default: it did not change c038 f58 and moved other frames both ways (j3156a) # (12/14, beep c038 f58, a fast turn: j3155c) a neighbour's scores are carried here by the landmarks' motion; on the
                                 # turn that put f59's dot 32 px beside f58's (and f60's 65 px), on skin that looks the same, so the neighbour said
                                 # "no spot here" of a real spot and its score went down (what had held it up was the shade beside the nose, found
                                 # as a spot on the neighbour and carried onto the dot by the same error). The neighbour's own picture (the

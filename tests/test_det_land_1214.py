@@ -24,7 +24,8 @@ def _det(shift=(0, 0), spot=True, seed=5):
 I = np.array([[1, 0, 0], [0, 1, 0]], np.float32)
 
 
-def test_a_neighbour_carried_beside_the_spot_is_set_on_the_picture():
+def test_a_neighbour_carried_beside_the_spot_is_set_on_the_picture(monkeypatch):
+    monkeypatch.setattr(E, "DET_LAND", (0.22, 0.30, 0.10))
     own = _det()
     nb = [(1.0, _det((32, 10)), I), (1.0, _det((-28, 6)), I)]      # the landmarks' motion is off by a spot's width and more
     out = E._det_fuse(own, nb)["maps"]["dark"]
@@ -41,6 +42,7 @@ def test_without_it_the_spot_is_taken_down(monkeypatch):
 
 
 def test_right_landmarks_change_nothing(monkeypatch):
+    monkeypatch.setattr(E, "DET_LAND", (0.22, 0.30, 0.10))
     own = _det()
     nb = [(1.0, _det(seed=5), I), (1.0, _det(seed=5), I)]
     a = E._det_fuse(own, nb)["maps"]["dark"]
@@ -50,6 +52,7 @@ def test_right_landmarks_change_nothing(monkeypatch):
 
 
 def test_another_picture_is_not_moved(monkeypatch):
+    monkeypatch.setattr(E, "DET_LAND", (0.22, 0.30, 0.10))
     own = _det()
     nb = [(1.0, _det(seed=11), I)]
     a = E._det_fuse(own, nb)["maps"]["dark"]
