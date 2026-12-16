@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
-VERSION = 4
+VERSION = 5
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -37,8 +37,8 @@ SUPPORT_MIN = 3
 SKIN_MIN = 0.85
 SKIN_REACH = 0.03           # x the face width: the skin mask's least within this of the place
 MOLE = (3, 0.5)
-SIZE_MAX = 0.07             # x the face width: the place's score blob (the strongest score's half-height, the median over the frames that found it) no
-                            # wider than this; a spot is about 0.03, the hollow under beep c046's lower lip a broad shade (j3166a, 12/16)
+SIZE_MAX = 0.11             # x the face width: the place's score blob (the strongest score's half-height, the median over the frames that found it) no
+                            # wider than this: beep c038's pimple 0.056..0.073 (0.07 left it out: j3169a), the hollow under beep c046's lower lip 0.12
 FOLD_MAX = 0.5              # the face's own round shading (detect.fold_zone: the folds from the nose's wings past the mouth's corners, the hollow between
                             # the lower lip and the chin, the hollows under the eyes): a place whose zone value (the median over the frames that found it)
                             # is above this is no spot (beep c046: the hollow under the lower lip, 0.99, healed as a disk: 35 levels, j3168a)
@@ -274,7 +274,7 @@ def _lip_gap(lm, path: dict) -> float:
         wf = _wf(L)
         if wf <= 0:
             continue
-        P = np.asarray(L[48:60, :2], np.float32).reshape(-1, 1, 2)
+        P = np.ascontiguousarray(np.asarray(L[48:60, :2], np.float32)).reshape(-1, 1, 2)
         d = -cv2.pointPolygonTest(P, (float(v[0]), float(v[1])), True)
         best = min(best, max(0.0, d) / wf)
     return float(best)
