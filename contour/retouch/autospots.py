@@ -175,6 +175,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     b_ = a + got
     mm.flush()
     tracks: List[dict] = []
+    dropped: List[dict] = []
 
     def frame_y(q):
         return mm[q - a] if a <= q < b_ else None
@@ -218,8 +219,12 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             ext = float(np.median(exs)) if exs else 1.0
             lip = _lip_gap(lm, path)
             fold = float(np.median(fds)) if fds else 0.0
-            if not (there >= THERE_MIN and sup >= SUPPORT_MIN and share >= THERE_SHARE and skin >= SKIN_MIN and ext <= SIZE_MAX and lip >= LIP_GAP
-                    and fold <= FOLD_MAX):
+            why = [w_ for w_, bad in (("there", there < THERE_MIN or share < THERE_SHARE), ("support", sup < SUPPORT_MIN), ("skin", skin < SKIN_MIN),
+                                       ("size", ext > SIZE_MAX), ("lip", lip < LIP_GAP), ("fold", fold > FOLD_MAX)) if bad]
+            if why:
+                if sup >= SUPPORT_MIN and len(dropped) < 40:
+                    dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=why, there=round(share, 3), support=sup,
+                                        skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3)))
                 continue
             is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
             tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
@@ -234,7 +239,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         tr["id"] = "auto%d" % k
         tr["path"] = {q: [round(v[0], 1), round(v[1], 1)] + list(v[2:3]) for q, v in tr.pop("_p").items()}
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
-                seconds=round(time.time() - t0_, 1), tracks=tracks)
+                seconds=round(time.time() - t0_, 1), tracks=tracks, dropped=dropped)
 
 
 def _no_jumps(path: dict, lm, t0: int) -> dict:
