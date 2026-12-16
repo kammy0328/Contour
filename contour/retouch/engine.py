@@ -4380,6 +4380,8 @@ FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised sp
 # was flat between that and the membrane: a third less fine texture than the skin round it, a smooth round patch on textured skin) the disk takes the
 # texture of the skin beside it: read FACE_MARK_AT_TEX radii of the disk aside. 0 = the grain alone, as before.
 FACE_MARK_AT_TEX = 2.4
+FACE_MARK_AT_TEX_REF = (1.8, 1.2)   # (12/16) the borrowed patch's detail against the skin's right round the disk: none stronger than [0] times it, brought
+                                    # down to [1] times it (see texture() in _followed_marks_fill). None: the middle patch by strength (as before)
 # (12/14, the user on BEEP c038 f25..f36 with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": there the marked place lies in the narrow shade between the
 # lit cheek and the face's edge and has next to no spot; the disk, filled from the skin round it, came out 11..25 levels lighter than that shade: a
 # round light patch) the heal takes away what is smaller than the disk and leaves the disk's own shade: of its change, the part that is smooth over
@@ -4446,8 +4448,26 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             cands.append((float(v.std()), i, v))
         if len(cands) < 3:
             return None
-        cands.sort(key=lambda c: c[0])
-        v = cands[len(cands) // 2][2]
+        if FACE_MARK_AT_TEX_REF is None:
+            cands.sort(key=lambda c: c[0])
+            v = cands[len(cands) // 2][2]
+        else:
+            # (12/16, beep c020 f40..53: the middle patch by strength held the edge of the nose's highlight and the disk took its shape, 46 levels)
+            # the patch whose detail is nearest the ordinary detail of the skin right round the disk (its robust spread), none stronger than
+            # FACE_MARK_AT_TEX_REF[0] times that, and its detail brought down to FACE_MARK_AT_TEX_REF[1] times it at most
+            ring_ = grown ^ (cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rh) + 1, 2 * int(rh) + 1))) > 0)
+            if sk is not None:
+                ring_ &= sk > 0.6
+            if int(ring_.sum()) < 16:
+                return None
+            rv = hp[ring_]
+            ref = 1.4826 * float(np.median(np.abs(rv - np.median(rv)))) + 1e-6
+            ok_ = [c for c in cands if c[0] <= float(FACE_MARK_AT_TEX_REF[0]) * ref]
+            if not ok_:
+                return None
+            sd_, _, v = min(ok_, key=lambda c: abs(c[0] - ref))
+            if sd_ > float(FACE_MARK_AT_TEX_REF[1]) * ref:
+                v = v * (float(FACE_MARK_AT_TEX_REF[1]) * ref / sd_)
         out = np.zeros_like(p)
         out[ys, xs] = v - float(v.mean())
         return out

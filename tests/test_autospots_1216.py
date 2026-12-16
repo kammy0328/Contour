@@ -21,6 +21,15 @@ def _face(t):
     rng = np.random.default_rng(0)
     L[17:, 0] = cx + rng.uniform(-60, 60, 51)
     L[17:, 1] = cy + rng.uniform(-60, 50, 51)
+    # a plain face's middle: the nose, the eyes, the lips and the chin where they belong (the cheek's spot is clear of the folds)
+    L[27:31, 0], L[27:31, 1] = cx, np.linspace(cy - 50, cy - 10, 4)
+    L[31:36, 0], L[31:36, 1] = np.linspace(cx - 18, cx + 18, 5), cy
+    L[36:42, 0], L[36:42, 1] = cx - 40 + 12 * np.cos(np.linspace(0, 2 * np.pi, 6, endpoint=False)), cy - 50 + 4 * np.sin(np.linspace(0, 2 * np.pi, 6, endpoint=False))
+    L[42:48, 0], L[42:48, 1] = cx + 40 + 12 * np.cos(np.linspace(0, 2 * np.pi, 6, endpoint=False)), cy - 50 + 4 * np.sin(np.linspace(0, 2 * np.pi, 6, endpoint=False))
+    a_ = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+    L[48:60, 0], L[48:60, 1] = cx - 30 * np.cos(a_), cy + 40 + 10 * np.sin(a_)
+    L[60:68, 0], L[60:68, 1] = cx - 20 * np.cos(np.linspace(0, 2 * np.pi, 8, endpoint=False)), cy + 40
+    L[8] = (cx, cy + 90)
     return L
 
 
@@ -31,7 +40,7 @@ def _frames():
     for t in range(N):
         y = 600.0 + 25.0 * tex[:, 6 * t:6 * t + W]
         yy, xx = np.mgrid[0:H, 0:W]
-        y -= 160.0 * np.exp(-((xx - (230 + 6 * t)) ** 2 + (yy - 200) ** 2) / (2 * 3.0 ** 2))     # the spot, on the cheek
+        y -= 160.0 * np.exp(-((xx - (262 + 6 * t)) ** 2 + (yy - 165) ** 2) / (2 * 3.0 ** 2))     # the spot, on the cheek
         out.append([y.astype(np.uint16), np.full((H, W), 512, np.uint16), np.full((H, W), 512, np.uint16)])
     return out
 
@@ -48,7 +57,7 @@ class _Store:
 def _rf(t, hair_peak=True, mole=0.0, blink=False):
     dark = np.zeros((H, W), np.uint8)
     if not (blink and t % 3):
-        cv2.circle(dark, (230 + 6 * t, 200), 4, 255, -1)
+        cv2.circle(dark, (262 + 6 * t, 165), 4, 255, -1)
     if hair_peak:
         cv2.circle(dark, (140 + 6 * t, 110), 4, 255, -1)       # on the skin's edge
     sk = np.zeros((H, W), np.float32)
@@ -56,7 +65,7 @@ def _rf(t, hair_peak=True, mole=0.0, blink=False):
     sk[:118, :] = 0.0                                          # the hairline
     mo = np.zeros((H, W), np.uint8)
     if mole:
-        cv2.circle(mo, (230 + 6 * t, 200), 5, int(mole * 255), -1)
+        cv2.circle(mo, (262 + 6 * t, 165), 5, int(mole * 255), -1)
     det = dict(box=(0.0, 0.0, float(W), float(H)), maps={"dark": dark, "bump": np.zeros_like(dark), "mole": mo})
     job = SimpleNamespace(pid=0, det=det, wf_src=200.0, masks={"skinx": sk})
     return SimpleNamespace(jobs=[job], proxy_wh=(W, H))
@@ -78,7 +87,7 @@ def test_a_spot_on_the_cheek_is_a_removed_track_and_the_hairline_is_not():
     assert AS.removed(tr) and not tr["mole"]
     assert tr["frames"] >= 10
     x, y = tr["path"]["5"][:2]
-    assert abs(x - 260) <= 5 and abs(y - 200) <= 5            # (the seed is the first pixel of the score disk's top)
+    assert abs(x - 292) <= 5 and abs(y - 165) <= 5            # (the seed is the first pixel of the score disk's top)
 
 
 def test_a_mole_is_kept_and_a_choice_wins():
@@ -106,6 +115,27 @@ def test_current_follows_range_people_and_settings(monkeypatch):
     assert not AS.current(d, 0, N + 1, [0]) and not AS.current(d, 0, N, [0, 1])
     monkeypatch.setattr(AS, "SKIN_MIN", 0.5)
     assert not AS.current(d, 0, N, [0])
+
+
+def test_no_jump_and_a_broad_shade_or_the_lips_are_no_spot(monkeypatch):
+    # a path that leaps 120 px on one frame is cut there
+    lm = lambda t: _face(t)
+    path = {str(t): [262.0 + 6 * t, 165.0, 1.0] for t in range(N)}
+    path["8"] = [262.0 + 6 * 8 + 120, 165.0, 1.0]
+    out = AS._no_jumps(path, lm, 3)
+    assert sorted(int(q) for q in out) == list(range(0, 8))
+    # the size: a score blob wider than SIZE_MAX is no spot
+    monkeypatch.setattr(AS, "SIZE_MAX", 0.02)
+    assert _scan(hair_peak=False)["tracks"] == []
+    monkeypatch.undo()
+    # the lips: a place within LIP_GAP of the lips' outline is no spot
+    monkeypatch.setattr(AS, "LIP_GAP", 0.4)
+    assert _scan(hair_peak=False)["tracks"] == []
+
+
+def test_the_face_s_own_shading_is_no_spot(monkeypatch):
+    monkeypatch.setattr(AS, "FOLD_MAX", -1.0)
+    assert _scan(hair_peak=False)["tracks"] == []
 
 
 def test_off_by_default():
