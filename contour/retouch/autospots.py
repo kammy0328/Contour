@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
-VERSION = 1
+VERSION = 2
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -38,7 +38,8 @@ SKIN_MIN = 0.85
 SKIN_REACH = 0.03           # x the face width: the skin mask's least within this of the place
 MOLE = (3, 0.5)
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
-WORK_WIDTH = 2000           # wider pictures are looked through at half size (the followed places given back in source px)
+WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
+                            # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
 
 
 def settings() -> dict:
@@ -99,19 +100,24 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     W, H = int(cut.info.width), int(cut.info.height)
     s = 0.5 if W > WORK_WIDTH else 1.0
     ws, hs = int(round(W * s)), int(round(H * s))
-    Y: Dict[int, np.ndarray] = {}
+    # the frames' brightness at their own size, kept in a file beside the analysis while the spots are followed (a long 4K cut does not fit
+    # in memory) and removed after
+    n = b - a
+    tmp = Path(tracker.project.cache_dir(tracker.cut)) / "autospots_y.tmp"
+    mm = np.memmap(str(tmp), dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
+    got = 0
     peaks: Dict[tuple, list] = {}
     persons = set()
-    n = b - a
     for t in range(a, b):
         if cancel and cancel():
+            del mm
+            tmp.unlink(missing_ok=True)
             return None
         pl_ = read_planes()
         if pl_ is None:
             break
-        y_ = _luma(pl_, pix_fmt)
-        Y[t] = cv2.resize(np.asarray(y_, np.float32), (ws, hs), interpolation=cv2.INTER_AREA).astype(np.uint16) if s != 1.0 \
-            else np.asarray(y_).astype(np.uint16, copy=True)
+        mm[t - a] = np.asarray(_luma(pl_, pix_fmt)).astype(np.uint16, copy=False)
+        got += 1
         if progress and (t - a) % 4 == 0:
             progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
         rf = prep(t)
@@ -144,8 +150,12 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 out.append((int(xx), int(yy), round(v, 3), round(mv, 3), round(skv, 3)))
                 cv2.circle(S, (int(xx), int(yy)), r_cl, 0, -1)
             peaks[(pid, t)] = out
-    b_ = a + len(Y)
+    b_ = a + got
+    mm.flush()
     tracks: List[dict] = []
+
+    def frame_y(q):
+        return mm[q - a] if a <= q < b_ else None
     for pid in sorted(persons):
         try:
             i0 = st.index(pid)
@@ -154,25 +164,27 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
 
         def lm(t, i0=i0):
             try:
-                L = np.asarray(st.face[i0, t], np.float64)[:, :2] * s
+                L = np.asarray(st.face[i0, t], np.float64)[:, :2]
                 return L if np.isfinite(L).all() else None
             except Exception:
                 return None
-        seeds = sorted(((p[2], t, p) for (q, t), ps in peaks.items() if q == pid for p in ps if lm(t) is not None), key=lambda x: -x[0])
+        # (the peaks' places in source px)
+        seeds = sorted(((p[2], t, (p[0] / s, p[1] / s) + tuple(p[2:])) for (q, t), ps in peaks.items() if q == pid for p in ps if lm(t) is not None),
+                       key=lambda x: -x[0])
         mine = 0
         for sc, t, p in seeds:
             if mine >= TRACKS_MAX or (cancel and cancel()):
                 break
             L_ = lm(t)
-            near = NEAR * (_wf(L_) or 300.0 * s)
+            near = NEAR * (_wf(L_) or 300.0)
             if any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
                 continue
-            path = MT.follow(lambda q: Y.get(q), lm, t, (float(p[0]), float(p[1])), a, b_ - 1)
+            path = MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1)
             there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
             sup, mo, skn = 0, [], []
             for q, v in path.items():
                 for pk in peaks.get((pid, int(q)), []):
-                    if np.hypot(pk[0] - v[0], pk[1] - v[1]) < near:
+                    if np.hypot(pk[0] / s - v[0], pk[1] / s - v[1]) < near:
                         sup += 1
                         mo.append(pk[3])
                         skn.append(pk[4])
@@ -182,12 +194,17 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             if not (there >= THERE_MIN and sup >= SUPPORT_MIN and share >= THERE_SHARE and skin >= SKIN_MIN):
                 continue
             is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
-            tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0] / s, 1), round(p[1] / s, 1), round(float(sc), 3)], frames=len(path),
+            tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
                                there=round(share, 3), support=sup, skin=round(skin, 3), mole=is_mole, choice=None))
             mine += 1
+    del mm
+    try:
+        tmp.unlink(missing_ok=True)
+    except Exception:
+        pass
     for k, tr in enumerate(tracks):
         tr["id"] = "auto%d" % k
-        tr["path"] = {q: [round(v[0] / s, 1), round(v[1] / s, 1)] + list(v[2:3]) for q, v in tr.pop("_p").items()}
+        tr["path"] = {q: [round(v[0], 1), round(v[1], 1)] + list(v[2:3]) for q, v in tr.pop("_p").items()}
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
                 seconds=round(time.time() - t0_, 1), tracks=tracks)
 

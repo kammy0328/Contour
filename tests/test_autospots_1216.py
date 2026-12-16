@@ -64,7 +64,9 @@ def _rf(t, hair_peak=True, mole=0.0, blink=False):
 
 def _scan(**kw):
     cut = SimpleNamespace(info=SimpleNamespace(width=W, height=H))
-    tracker = SimpleNamespace(store=_Store())
+    import tempfile
+    d_ = tempfile.mkdtemp()
+    tracker = SimpleNamespace(store=_Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
     fr = iter(_frames())
     return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, N, lambda t: _rf(t, **kw))
 
