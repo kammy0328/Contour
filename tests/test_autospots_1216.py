@@ -136,6 +136,18 @@ def test_no_jump_and_a_broad_shade_or_the_lips_are_no_spot(monkeypatch):
     assert _scan(hair_peak=False)["tracks"] == []
 
 
+def test_a_turning_cheek_keeps_its_path_where_the_landmarks_drift_or_are_missing():
+    # c038: the cheek spot runs 40 px a frame while the landmarks hardly move, and frames 5..7 have no landmarks
+    lm = lambda t: None if t in (5, 6, 7) else _face(0)
+    path = {str(t): [200.0 + 40 * t, 165.0 + 4 * t, 1.0] for t in range(N)}
+    out = AS._no_jumps(path, lm, 9)
+    assert sorted(int(q) for q in out) == sorted(int(q) for q in path)
+    # a leap away from that steady run is still cut
+    path["11"] = [200.0 + 40 * 11 - 150, 165.0 + 44 + 90, 1.0]
+    out = AS._no_jumps(path, lm, 9)
+    assert max(int(q) for q in out) == 10
+
+
 def test_the_face_s_own_shading_is_no_spot(monkeypatch):
     monkeypatch.setattr(AS, "FOLD_MAX", -1.0)
     assert _scan(hair_peak=False)["tracks"] == []

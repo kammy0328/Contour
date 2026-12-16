@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
-VERSION = 6
+VERSION = 7
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -266,28 +266,37 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
 
 
 def _no_jumps(path: dict, lm, t0: int) -> dict:
-    """The followed path cut where the place moves JUMP face widths more than the face (its landmarks' centre) between two frames; the part
-    with the frame it was found on is kept."""
+    """The followed path cut where the place jumps: between two frames it lands more than JUMP face widths from both where the face's
+    landmarks carry it (a similarity of the two frames' landmarks) and where its own last step carries it. Either guide is enough, so a
+    cheek turning away from the landmarks' centre, or frames with no landmarks, keep the path; a jump to another place matches neither.
+    The part with the frame it was found on is kept."""
+    from . import marktrack as MT
     ts = sorted(int(q) for q in path)
     keep = {int(t0)}
     for side in (1, -1):
-        prev = int(t0)
+        prev, before, wf_last = int(t0), None, None
+        back = path.get(str(int(t0) - side))
+        if back is not None:  # the first step's own motion: the seed's step from the other side, carried on
+            before = np.asarray(back[:2], np.float64)
         for t in (u for u in (ts if side > 0 else ts[::-1]) if (u - t0) * side > 0):
             if abs(t - prev) != 1:
                 break
             La, Lb = lm(prev), lm(t)
-            wf = _wf(Lb) or _wf(La) or 300.0
+            wf = _wf(Lb) or _wf(La) or wf_last or 300.0
+            wf_last = wf
             p0 = np.asarray(path[str(prev)][:2], np.float64)
-            g = p0
+            guides = [p0]
             if La is not None and Lb is not None:
-                from . import marktrack as MT
                 M = MT._similarity(np.asarray(La, np.float64)[:, :2], np.asarray(Lb, np.float64)[:, :2])
                 if M is not None:
-                    g = np.array([M[0, 0] * p0[0] + M[0, 1] * p0[1] + M[0, 2], M[1, 0] * p0[0] + M[1, 1] * p0[1] + M[1, 2]])
-            if float(np.hypot(*(np.asarray(path[str(t)][:2], np.float64) - g))) > JUMP * wf:
+                    guides.append(np.array([M[0, 0] * p0[0] + M[0, 1] * p0[1] + M[0, 2], M[1, 0] * p0[0] + M[1, 1] * p0[1] + M[1, 2]]))
+            if before is not None:
+                guides.append(2.0 * p0 - before)
+            q = np.asarray(path[str(t)][:2], np.float64)
+            if min(float(np.hypot(*(q - g))) for g in guides) > JUMP * wf:
                 break
             keep.add(t)
-            prev = t
+            before, prev = p0, t
     return {q: v for q, v in path.items() if int(q) in keep}
 
 
