@@ -1,0 +1,256 @@
+"""Spots found and followed through the shot by the engine itself (12/16, LNGSHOT BEEP c038: a pimple on a turning cheek was taken out on some frames
+and left on others, however the per-frame detection was tuned; the operator's mark followed on the picture (retouch.marktrack) took it out on every
+frame. The user: "일단 자동으로 지우고 나중에 살릴 수도 있게해줘").
+
+Before a render, the cut is looked through once: on every frame the engine's own (steadied) spot scores give the strong places of each person
+(dark or raised, PEAK); each such place is followed on the picture through the work range as a hand-made mark is (marktrack.follow); a place that
+  - is seen as a spot on at least THERE_MIN frames and THERE_SHARE of the frames it was followed on (a shadow's edge is "there" on a few),
+  - was found by the detection near the followed place on at least SUPPORT_MIN frames,
+  - lies inside the skin (the engine's skin mask at least SKIN_MIN all round it; a strand of the hairline is not),
+becomes a track. A track the shot takes for a mole (the mole vote on at least MOLE[0] of its frames, its median at least MOLE[1]) is kept; the
+others are removed, each as a followed "remove" mark (engine._face_marks_on / _face_marks_fill), so a spot is taken out alike on every frame.
+
+What was found is kept beside the cut's analysis (path_for: autospots.json), with each track's choice: None (the engine's: remove, a mole kept),
+"remove" or "keep" set later by the operator for that cut alone. A later render of the same range reads it and looks again only when the range,
+the people or this module's settings changed. The project is not written.
+
+Trial (j3163a, 12/15): beep c038 3 spots of 3, sunrise c017 2 of 2 (the shadow edge on the nose left out), beep c020 1 (the hairline left out),
+sunrise c008's mole untouched. Off by default (AUTO_SPOTS) until the regression set and a mole kept by it have been looked at.
+"""
+import json
+import time
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+import cv2
+import numpy as np
+
+AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
+VERSION = 1
+PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
+PEAK_N = 40                 # at most this many candidates a person and frame
+NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
+TRACKS_MAX = 30             # tracks a person
+THERE_MIN = 6
+THERE_SHARE = 0.5
+SUPPORT_MIN = 3
+SKIN_MIN = 0.85
+SKIN_REACH = 0.03           # x the face width: the skin mask's least within this of the place
+MOLE = (3, 0.5)
+RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
+WORK_WIDTH = 2000           # wider pictures are looked through at half size (the followed places given back in source px)
+
+
+def settings() -> dict:
+    return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH)
+
+
+def path_for(tracker) -> Path:
+    return Path(tracker.project.cache_dir(tracker.cut)) / "autospots.json"
+
+
+def load(tracker) -> Optional[dict]:
+    try:
+        p = path_for(tracker)
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    except Exception:
+        return None
+
+
+def save(tracker, data: dict) -> None:
+    p = path_for(tracker)
+    tmp = p.with_suffix(".json.part")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(p)
+
+
+def current(data: Optional[dict], a: int, b: int, persons) -> bool:
+    """data was made for this range, these people and these settings (a choice set by the operator is kept by the caller)."""
+    return bool(data) and data.get("range") == [int(a), int(b)] and sorted(data.get("persons", [])) == sorted(int(p) for p in persons) \
+        and data.get("settings") == settings()
+
+
+def _wf(L) -> float:
+    try:
+        L = np.asarray(L, np.float64)
+        if L.shape[0] >= 17 and np.isfinite(L[[0, 16], :2]).all():
+            return float(np.hypot(*(L[16, :2] - L[0, :2])))
+    except Exception:
+        pass
+    return 0.0
+
+
+def _luma(planes, pix_fmt: str) -> np.ndarray:
+    if pix_fmt.startswith("yuv"):
+        return np.asarray(planes[0])
+    # planar rgb (gbrp...): green, blue, red
+    g, b_, r = (np.asarray(planes[i], np.float32) for i in range(3))
+    return 0.7152 * g + 0.0722 * b_ + 0.2126 * r
+
+
+def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, a: int, b: int, prep: Callable[[int], object],
+         progress: Optional[Callable[[float, str], None]] = None, cancel: Optional[Callable[[], bool]] = None) -> Optional[dict]:
+    """Looks through frames a..b-1 (read_planes gives them in order) and returns the tracks (see the module). None: cancelled."""
+    from . import engine as RE
+    from . import marktrack as MT
+    t0_ = time.time()
+    st = tracker.store
+    W, H = int(cut.info.width), int(cut.info.height)
+    s = 0.5 if W > WORK_WIDTH else 1.0
+    ws, hs = int(round(W * s)), int(round(H * s))
+    Y: Dict[int, np.ndarray] = {}
+    peaks: Dict[tuple, list] = {}
+    persons = set()
+    n = b - a
+    for t in range(a, b):
+        if cancel and cancel():
+            return None
+        pl_ = read_planes()
+        if pl_ is None:
+            break
+        y_ = _luma(pl_, pix_fmt)
+        Y[t] = cv2.resize(np.asarray(y_, np.float32), (ws, hs), interpolation=cv2.INTER_AREA).astype(np.uint16) if s != 1.0 \
+            else np.asarray(y_).astype(np.uint16, copy=True)
+        if progress and (t - a) % 4 == 0:
+            progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
+        rf = prep(t)
+        for j in getattr(rf, "jobs", []) or []:
+            pid = int(getattr(j, "pid", -1))
+            if pid < 0 or not getattr(j, "det", None):
+                continue
+            persons.add(pid)
+            pm = RE._det_place(j, rf, (hs, ws), only=("dark", "bump", "mole"))
+            if "dark" not in pm:
+                continue
+            S = np.maximum(pm["dark"], pm.get("bump", 0.0)).copy()
+            wf = float(getattr(j, "wf_src", 0.0)) * s
+            if wf < 20:
+                continue
+            try:
+                sk = cv2.resize(np.asarray(RE._mask_unpack(j.masks["skinx"]), np.float32), (ws, hs), interpolation=cv2.INTER_LINEAR)
+            except Exception:
+                sk = None
+            mole = pm.get("mole")
+            r_sk, r_cl, r_mo = max(3, int(SKIN_REACH * wf)), max(3, int(0.045 * wf)), max(3, int(0.02 * wf))
+            out = []
+            for _ in range(PEAK_N):
+                yy, xx = np.unravel_index(int(S.argmax()), S.shape)
+                v = float(S[yy, xx])
+                if v < PEAK:
+                    break
+                skv = float(sk[max(0, yy - r_sk):yy + r_sk + 1, max(0, xx - r_sk):xx + r_sk + 1].min()) if sk is not None else 1.0
+                mv = float(mole[max(0, yy - r_mo):yy + r_mo + 1, max(0, xx - r_mo):xx + r_mo + 1].max()) if mole is not None else 0.0
+                out.append((int(xx), int(yy), round(v, 3), round(mv, 3), round(skv, 3)))
+                cv2.circle(S, (int(xx), int(yy)), r_cl, 0, -1)
+            peaks[(pid, t)] = out
+    b_ = a + len(Y)
+    tracks: List[dict] = []
+    for pid in sorted(persons):
+        try:
+            i0 = st.index(pid)
+        except Exception:
+            continue
+
+        def lm(t, i0=i0):
+            try:
+                L = np.asarray(st.face[i0, t], np.float64)[:, :2] * s
+                return L if np.isfinite(L).all() else None
+            except Exception:
+                return None
+        seeds = sorted(((p[2], t, p) for (q, t), ps in peaks.items() if q == pid for p in ps if lm(t) is not None), key=lambda x: -x[0])
+        mine = 0
+        for sc, t, p in seeds:
+            if mine >= TRACKS_MAX or (cancel and cancel()):
+                break
+            L_ = lm(t)
+            near = NEAR * (_wf(L_) or 300.0 * s)
+            if any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
+                continue
+            path = MT.follow(lambda q: Y.get(q), lm, t, (float(p[0]), float(p[1])), a, b_ - 1)
+            there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+            sup, mo, skn = 0, [], []
+            for q, v in path.items():
+                for pk in peaks.get((pid, int(q)), []):
+                    if np.hypot(pk[0] - v[0], pk[1] - v[1]) < near:
+                        sup += 1
+                        mo.append(pk[3])
+                        skn.append(pk[4])
+                        break
+            share = there / max(1, len(path))
+            skin = float(np.median(skn)) if skn else 0.0
+            if not (there >= THERE_MIN and sup >= SUPPORT_MIN and share >= THERE_SHARE and skin >= SKIN_MIN):
+                continue
+            is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
+            tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0] / s, 1), round(p[1] / s, 1), round(float(sc), 3)], frames=len(path),
+                               there=round(share, 3), support=sup, skin=round(skin, 3), mole=is_mole, choice=None))
+            mine += 1
+    for k, tr in enumerate(tracks):
+        tr["id"] = "auto%d" % k
+        tr["path"] = {q: [round(v[0] / s, 1), round(v[1] / s, 1)] + list(v[2:3]) for q, v in tr.pop("_p").items()}
+    return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
+                seconds=round(time.time() - t0_, 1), tracks=tracks)
+
+
+def keep_choices(old: Optional[dict], new: dict) -> dict:
+    """The operator's choices of an earlier look carried to the same spots of a new one (same person, the seed's frame on both paths, within NEAR)."""
+    if not old:
+        return new
+    for tr in new.get("tracks", []):
+        for o in old.get("tracks", []):
+            if o.get("choice") is None or int(o.get("pid", -1)) != int(tr["pid"]):
+                continue
+            q = str(tr["seed"][0])
+            if q in o.get("path", {}) and np.hypot(o["path"][q][0] - tr["path"][q][0], o["path"][q][1] - tr["path"][q][1]) < 24:
+                tr["choice"] = o["choice"]
+                break
+    return new
+
+
+def removed(tr: dict) -> bool:
+    c = tr.get("choice")
+    return c == "remove" or (c is None and not tr.get("mole"))
+
+
+def put_marks(cut, tracker, data: dict) -> list:
+    """The tracks to be removed put on the cut's people as followed face marks; returns what to give back (restore())."""
+    from . import engine as RE
+    st = tracker.store
+    back = []
+    by_pid: Dict[int, list] = {}
+    for tr in data.get("tracks", []):
+        if removed(tr):
+            by_pid.setdefault(int(tr["pid"]), []).append(tr)
+    for pid, trs in by_pid.items():
+        try:
+            pp = cut.params_for(pid)
+            i0 = st.index(pid)
+        except Exception:
+            continue
+        old = list(getattr(pp, "face_marks", []) or [])
+        add = []
+        for tr in trs:
+            fm = None
+            for q in sorted(tr["path"], key=lambda q: abs(int(q) - int(tr["seed"][0]))):
+                L = np.asarray(st.face[i0, int(q)], np.float64)
+                wf = _wf(L)
+                if wf <= 0:
+                    continue
+                fm = RE.face_mark_make(L, float(tr["path"][q][0]), float(tr["path"][q][1]), RADIUS * wf, int(q), tr["id"])
+                if fm is not None:
+                    break
+            if fm is None:
+                continue
+            fm["t0"], fm["t1"] = 0, -1
+            fm["note"] = "auto"
+            fm["path"] = {q: list(v) for q, v in tr["path"].items()}
+            add.append(fm)
+        if add:
+            back.append((pp, old))
+            pp.face_marks = old + add
+    return back
+
+
+def restore(back: list) -> None:
+    for pp, old in back:
+        pp.face_marks = old

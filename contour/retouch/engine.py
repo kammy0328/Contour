@@ -16231,6 +16231,9 @@ def _env_consts() -> dict:
         elif k.startswith("FW."):
             from ..warp import face as _FW
             mod, key = _FW, k[3:]
+        elif k.startswith("AS."):
+            from . import autospots as _AS
+            mod, key = _AS, k[3:]
         else:
             mod, key = _sys.modules[__name__], k
         if not key.isupper() or not hasattr(mod, key) or callable(getattr(mod, key)):
@@ -16267,6 +16270,10 @@ def _const_target(k: str):
         # frames were retouched, each on its own)
         from . import temporal as _TM
         return _TM, k[3:]
+    if k.startswith("AS."):
+        # (12/16) the spots found and followed through the shot (retouch.autospots: "AS.AUTO_SPOTS": true)
+        from . import autospots as _AS
+        return _AS, k[3:]
     return _sys.modules[__name__], k
 
 
