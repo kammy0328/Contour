@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
-VERSION = 5
+VERSION = 6
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -43,8 +43,11 @@ FOLD_MAX = 0.5              # the face's own round shading (detect.fold_zone: th
                             # the lower lip and the chin, the hollows under the eyes): a place whose zone value (the median over the frames that found it)
                             # is above this is no spot (beep c046: the hollow under the lower lip, 0.99, healed as a disk: 35 levels, j3168a)
 LIP_GAP = 0.04              # x the face width: a place this near the lips' outline (landmarks 48..59) is no spot (the lip's own shade and edge)
-JUMP = 0.2                  # x the face width: a followed place that moves this much more than the face from one frame to the next is lost there
-                            # (beep c020 f53 -> f54: 144 px off, onto another place)
+JUMP = 0.2                  # x the face width: a followed place this far from where the face's move (its landmarks' similarity, as marktrack
+                            # uses) puts it from the frame before is lost there (beep c020 f53 -> f54: 144 px off, onto another place). (Against the
+                            # landmarks' centre it cut beep c038's turning cheek short and left its pimples out: j3170a)
+COLOR_MAX = 0.05            # the place's colour (Cb, Cr round it) this far from the face's skin colour (the median where the skin mask is sure) is
+                            # no skin (the stitching of a turquoise cap's brim in wannago c074, which the skin mask held: j3171a)
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
                             # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
@@ -52,7 +55,7 @@ WORK_WIDTH = 2000           # the score maps of wider pictures are looked at hal
 
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
-                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX)
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX)
 
 
 def path_for(tracker) -> Path:
@@ -116,6 +119,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     got = 0
     peaks: Dict[tuple, list] = {}
     persons = set()
+    def chroma(pl_, k):
+        c = np.asarray(pl_[k], np.float32)
+        return cv2.resize(c, (ws, hs), interpolation=cv2.INTER_AREA) if c.shape != (hs, ws) else c
     for t in range(a, b):
         if cancel and cancel():
             del mm
@@ -126,6 +132,12 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             break
         mm[t - a] = np.asarray(_luma(pl_, pix_fmt)).astype(np.uint16, copy=False)
         got += 1
+        cb_ = cr_ = None
+        if pix_fmt.startswith("yuv") and len(pl_) >= 3:
+            import re as _re
+            m_ = _re.search(r"p(\d+)le", pix_fmt)
+            mx_ = float((1 << int(m_.group(1))) - 1) if m_ else 255.0
+            cb_, cr_ = chroma(pl_, 1) / mx_, chroma(pl_, 2) / mx_
         if progress and (t - a) % 4 == 0:
             progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
         rf = prep(t)
@@ -147,6 +159,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             except Exception:
                 sk = None
             mole = pm.get("mole")
+            skin_c = None
+            if cb_ is not None and sk is not None and int((sk > 0.9).sum()) > 50:
+                skin_c = (float(np.median(cb_[sk > 0.9])), float(np.median(cr_[sk > 0.9])))
             fz = None
             try:
                 from . import detect as DT_
@@ -169,7 +184,13 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 nb, lb, stb, _ = cv2.connectedComponentsWithStats((S0[y0b:y1b, x0b:x1b] >= 0.5 * v).astype(np.uint8), connectivity=8)
                 ext = float(max(stb[lb[yy - y0b, xx - x0b], 2], stb[lb[yy - y0b, xx - x0b], 3])) / wf if nb > 1 else 0.0
                 fv = float(fz[yy, xx]) if fz is not None else 0.0
-                out.append((int(xx), int(yy), round(v, 3), round(mv, 3), round(skv, 3), round(ext, 4), round(fv, 3)))
+                cd = 0.0
+                if skin_c is not None:
+                    r_c = max(3, int(0.03 * wf))
+                    pc_ = (float(cb_[max(0, yy - r_c):yy + r_c + 1, max(0, xx - r_c):xx + r_c + 1].mean()),
+                           float(cr_[max(0, yy - r_c):yy + r_c + 1, max(0, xx - r_c):xx + r_c + 1].mean()))
+                    cd = float(np.hypot(pc_[0] - skin_c[0], pc_[1] - skin_c[1]))
+                out.append((int(xx), int(yy), round(v, 3), round(mv, 3), round(skv, 3), round(ext, 4), round(fv, 3), round(cd, 4)))
                 cv2.circle(S, (int(xx), int(yy)), r_cl, 0, -1)
             peaks[(pid, t)] = out
     b_ = a + got
@@ -204,7 +225,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 continue
             path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
             there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
-            sup, mo, skn, exs, fds = 0, [], [], [], []
+            sup, mo, skn, exs, fds, cds = 0, [], [], [], [], []
             for q, v in path.items():
                 for pk in peaks.get((pid, int(q)), []):
                     if np.hypot(pk[0] / s - v[0], pk[1] / s - v[1]) < near:
@@ -213,22 +234,24 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                         skn.append(pk[4])
                         exs.append(pk[5])
                         fds.append(pk[6])
+                        cds.append(pk[7])
                         break
             share = there / max(1, len(path))
             skin = float(np.median(skn)) if skn else 0.0
             ext = float(np.median(exs)) if exs else 1.0
             lip = _lip_gap(lm, path)
             fold = float(np.median(fds)) if fds else 0.0
+            col = float(np.median(cds)) if cds else 0.0
             why = [w_ for w_, bad in (("there", there < THERE_MIN or share < THERE_SHARE), ("support", sup < SUPPORT_MIN), ("skin", skin < SKIN_MIN),
-                                       ("size", ext > SIZE_MAX), ("lip", lip < LIP_GAP), ("fold", fold > FOLD_MAX)) if bad]
+                                       ("size", ext > SIZE_MAX), ("lip", lip < LIP_GAP), ("fold", fold > FOLD_MAX), ("colour", col > COLOR_MAX)) if bad]
             if why:
                 if sup >= SUPPORT_MIN and len(dropped) < 40:
                     dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=why, there=round(share, 3), support=sup,
-                                        skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3)))
+                                        skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4)))
                 continue
             is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
             tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
-                               there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), mole=is_mole, choice=None))
+                               there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), mole=is_mole, choice=None))
             mine += 1
     del mm
     try:
@@ -254,10 +277,14 @@ def _no_jumps(path: dict, lm, t0: int) -> dict:
                 break
             La, Lb = lm(prev), lm(t)
             wf = _wf(Lb) or _wf(La) or 300.0
-            mv = np.subtract(path[str(t)][:2], path[str(prev)][:2])
+            p0 = np.asarray(path[str(prev)][:2], np.float64)
+            g = p0
             if La is not None and Lb is not None:
-                mv = mv - (np.nanmean(Lb[:, :2], 0) - np.nanmean(La[:, :2], 0))
-            if float(np.hypot(*mv)) > JUMP * wf:
+                from . import marktrack as MT
+                M = MT._similarity(np.asarray(La, np.float64)[:, :2], np.asarray(Lb, np.float64)[:, :2])
+                if M is not None:
+                    g = np.array([M[0, 0] * p0[0] + M[0, 1] * p0[1] + M[0, 2], M[1, 0] * p0[0] + M[1, 1] * p0[1] + M[1, 2]])
+            if float(np.hypot(*(np.asarray(path[str(t)][:2], np.float64) - g))) > JUMP * wf:
                 break
             keep.add(t)
             prev = t

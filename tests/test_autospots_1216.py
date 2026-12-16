@@ -33,7 +33,7 @@ def _face(t):
     return L
 
 
-def _frames():
+def _frames(cloth=False):
     rng = np.random.default_rng(1)
     tex = cv2.GaussianBlur(rng.normal(0, 1, (H, W + 200)).astype(np.float32), (0, 0), 1.6)
     out = []
@@ -41,7 +41,10 @@ def _frames():
         y = 600.0 + 25.0 * tex[:, 6 * t:6 * t + W]
         yy, xx = np.mgrid[0:H, 0:W]
         y -= 160.0 * np.exp(-((xx - (262 + 6 * t)) ** 2 + (yy - 165) ** 2) / (2 * 3.0 ** 2))     # the spot, on the cheek
-        out.append([y.astype(np.uint16), np.full((H, W), 512, np.uint16), np.full((H, W), 512, np.uint16)])
+        cb, cr = np.full((H, W), 512, np.uint16), np.full((H, W), 512, np.uint16)
+        if cloth:                                          # a turquoise thing where the spot is (the skin mask holds it all the same)
+            cb[140:190, 235 + 6 * t:290 + 6 * t], cr[140:190, 235 + 6 * t:290 + 6 * t] = 640, 380
+        out.append([y.astype(np.uint16), cb, cr])
     return out
 
 
@@ -71,12 +74,12 @@ def _rf(t, hair_peak=True, mole=0.0, blink=False):
     return SimpleNamespace(jobs=[job], proxy_wh=(W, H))
 
 
-def _scan(**kw):
+def _scan(cloth=False, **kw):
     cut = SimpleNamespace(info=SimpleNamespace(width=W, height=H))
     import tempfile
     d_ = tempfile.mkdtemp()
     tracker = SimpleNamespace(store=_Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
-    fr = iter(_frames())
+    fr = iter(_frames(cloth))
     return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, N, lambda t: _rf(t, **kw))
 
 
@@ -136,6 +139,11 @@ def test_no_jump_and_a_broad_shade_or_the_lips_are_no_spot(monkeypatch):
 def test_the_face_s_own_shading_is_no_spot(monkeypatch):
     monkeypatch.setattr(AS, "FOLD_MAX", -1.0)
     assert _scan(hair_peak=False)["tracks"] == []
+
+
+def test_a_place_not_of_the_skin_s_colour_is_no_spot():
+    d = _scan(cloth=True, hair_peak=False)
+    assert d["tracks"] == [] and any("colour" in x["why"] for x in d["dropped"])
 
 
 def test_off_by_default():
