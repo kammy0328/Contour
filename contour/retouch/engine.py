@@ -4429,6 +4429,20 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         except Exception:
             import traceback
             traceback.print_exc()
+    fh_ = getattr(job, "fhands", None)
+    if fh_ is not None and FACE_MARK_HANDS > 0:
+        # (12/17, the user: "손 겹치거나 보정 이상하게 안 들어가게 조심해") as in _face_marks_fill: what of a followed mark a hand lies over stays as it is,
+        # and the hand is no skin to the heal's ring or texture either
+        try:
+            hs_, (a0, a1, b0, b1), fa_ = fh_
+            full_ = np.zeros(hs_, np.float32)
+            full_[a0:a1, b0:b1] = fa_
+            hand_ = np.clip(M(full_, (hY, wY)), 0, 1) * float(np.clip(FACE_MARK_HANDS, 0, 1))
+            d = d * (1.0 - hand_)
+            nose_off = (1.0 - hand_) if nose_off is None else nose_off * (1.0 - hand_)
+        except Exception:
+            import traceback
+            traceback.print_exc()
     if skin_ is not None:
         d = d * np.clip(skin_ * 1.5, 0, 1)
     if float(d.max()) < 0.05:

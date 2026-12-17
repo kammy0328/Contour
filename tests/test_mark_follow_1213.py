@@ -161,3 +161,19 @@ def test_a_spot_beside_the_nose_is_healed_from_the_cheek_and_the_nose_is_left_al
     assert float(np.abs(Y1 - Y)[inner].max()) < 0.005               # now the nose is left alone (its very rim softly, under 0.03)
     assert float(np.abs(Y1 - Y)[nz > 0].max()) < 0.03
     assert abs(float(Y1[(r < 3) & (nz == 0)].mean()) - 0.50) < 0.02  # and the spot is gone
+
+
+def test_a_hand_over_a_followed_mark_is_left_as_it_is():
+    # (12/17, the user: "손 겹치거나 보정 이상하게 안 들어가게 조심해") the spot under a hand is not healed into the hand
+    L, c, m = _mark()
+    rng = np.random.default_rng(1)
+    yy, xx = np.mgrid[0:400, 0:400]
+    Y = (0.55 + 0.004 * rng.standard_normal((400, 400))).astype(np.float32)
+    Y[np.hypot(xx - c[0], yy - c[1]) < 4] -= 0.08
+    z = np.zeros((400, 400), np.float32)
+    hand = np.zeros((400, 400), np.float32)
+    hand[:, int(c[0]) - 30:] = 1.0                                       # a hand over the spot and to its right
+    job = types.SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])])], masks={"skin": np.ones((400, 400), np.float32)},
+                                fhands=((400, 400), (0, 400, 0, 400), hand))
+    Y2 = E._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
+    assert np.array_equal(Y2[hand > 0], Y[hand > 0])
