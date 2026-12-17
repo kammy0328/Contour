@@ -10857,6 +10857,11 @@ def neck_dir(mY: np.ndarray, lm: Optional[np.ndarray], scale: float):
 # darker than [1] of the skin's level and at least [2] line widths thick, looked for [0] line widths round the stage's area; a line counts when
 # any part of it lies within [3] line widths of that hair. None = off (as before 12/18)
 CREASE_HAIR = (10.0, 0.78, 1.0, 0.8)
+# (12/18, ILLIT c038 f37: a soft strand hanging down the neck, joined to no hair the test can see, lifted 10 levels by the neck lines' filler) a
+# neck's crease runs across the neck, or slanted on a turned neck; a hair hanging over it runs along the neck. NECK_ALONG: the neck lines' filler
+# leaves a thin line that runs within this of the neck's axis (|cos| between the line's across-direction and the axis: none of it below [0], all
+# from [1]; 0.3 is about 17 degrees off the axis, 0.5 is 30). None = off (as before 12/18)
+NECK_ALONG = (0.30, 0.50)
 # a mass of hair has strands in it: at least this share of it differs from its own blur over 1.5 line widths by more than CREASE_HAIR_TEX[1] of the
 # skin's level (a shade, the jaw's or a collar's, is smooth inside and is no hair; lips, nostrils, brows and eyes are left out by feat_dark)
 CREASE_HAIR_TEX = (0.10, 0.025)
@@ -10945,7 +10950,7 @@ def _hair_joined(Y: np.ndarray, mY: np.ndarray, r, width: float, feat: Optional[
 
 def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optional[np.ndarray] = None,
                  fine_lines: bool = True, extra: Optional[np.ndarray] = None, gain: float = 1.0, thin_rng=None, band: float = 0.0,
-                 feat: Optional[np.ndarray] = None, hair_check: bool = False):
+                 feat: Optional[np.ndarray] = None, hair_check: bool = False, along=None):
     """Fill thin dark creases (neck lines): a dark valley, curved strongly across and hardly along, darker than
     the skin around it by more than its texture. Only the crease's shading is lifted; broad shading stays.
     gain: this many times the fill, held to the valley's depth against the skin beside it (and to what is held as a thing): a valley is filled up to its skin's level at most.
@@ -11019,6 +11024,19 @@ def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optiona
         fine = ex if fine is None else np.maximum(fine, ex)
     if hold is not None:
         score = score * hold[y0:y1, x0:x1]
+    if along is not None and along[0] is not None:
+        # a thin line running along `along[0]` (the neck's axis) is a hanging hair, not a crease (NECK_ALONG)
+        try:
+            ax_, lo_, hi_ = along
+            phi_ = 0.5 * np.arctan2(2 * Ixy, Ixx - Iyy)          # the direction of strongest curvature: across the line
+            ca_ = np.abs(np.cos(phi_) * float(ax_[0]) + np.sin(phi_) * float(ax_[1]))
+            acr_ = _ss(float(lo_), float(hi_), cv2.GaussianBlur(ca_.astype(np.float32), (0, 0), max(1.0, 0.5 * width)))
+            score = score * acr_
+            if fine is not None:
+                fine = fine * acr_
+        except Exception:
+            import traceback
+            traceback.print_exc()
     hj_ = None
     if CREASE_HAIR is not None and hair_check:
         try:
@@ -12397,8 +12415,12 @@ def _fold_heal(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, Y0: np.ndarray, ba
 # that runs along the face's own axis (within NECK_STRAND[1] degrees), is long (NECK_STRAND[0] of the face width, NECK_STRAND[2] times longer than wide)
 # and comes out of something dark (the hair it hangs from, a collar: NECK_STRAND_DARK) with the same skin on both its sides (NECK_STRAND_SIDES) is a strand or
 # a cord: its fine detail is given back at the end (the soft light and shade stays the retouch's). None = off.
-NECK_STRAND = (0.15, 35.0, 5.0, 0.03)     # (length, angle to the axis, times longer than wide, how much darker than what lies round it: relative)
-NECK_STRAND_DARK = (0.45, 0.05)           # darker than [0] of the neck's own brightness within [1] of the face width of the line; None: not asked for
+# (12/18, ILLIT c038 f37: a soft lock hanging down the neck from light brown hair, curved, 26 % darker than the neck: found by none of the bounds below
+# and lifted 10 levels; "목 보정이 머리카락 지움" on 14 cuts) the bounds loosened ((0.15, 35, 5, 0.03), (0.45, 0.05) before) and a strand found is given
+# back whole (NECK_STRAND_FULL), not its fine detail only: a soft strand's darkness is broad and the broad steps had taken it
+NECK_STRAND = (0.10, 55.0, 3.0, 0.02)     # (length, angle to the axis, times longer than wide, how much darker than what lies round it: relative)
+NECK_STRAND_DARK = (0.65, 0.08)           # darker than [0] of the neck's own brightness within [1] of the face width of the line; None: not asked for
+NECK_STRAND_FULL = True
 NECK_STRAND_SIDES = 1.2                   # a thing lying on the skin has the same skin on both sides: the two sides differ by at most this many times the line's own
                                           # depth. A fold of the neck or its contour stands between two differently lit sides (c044 f26's line from the ear to the
                                           # collarbone: 1.9, a jaw's edge 2.6, c030 f71's fold 1.3; c046 f5's strand 0.8, hair tips and a necklace 0.3 to 1.0). None: not asked for
@@ -14199,7 +14221,13 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                 # (NECK_STRAND) a strand of hair hanging across the neck keeps its line, whatever stage lifted it
                 ns_ = _neck_strands(Y0, M(job.masks["neck"], (hY, wY)), neck_axis(lmY), wf)
                 if ns_ is not None:
-                    Y = _line_restore(Y, Y0, ns_, max(2.0, NECK_STRAND_SIG * wf))
+                    if NECK_STRAND_FULL:
+                        Y = Y + ns_ * (Y0 - Y)
+                        nC_ = M(ns_.astype(np.float32), (hC, wC))
+                        Cb = Cb + nC_ * (Cb0 - Cb)
+                        Cr = Cr + nC_ * (Cr0 - Cr)
+                    else:
+                        Y = _line_restore(Y, Y0, ns_, max(2.0, NECK_STRAND_SIG * wf))
         except Exception:
             import traceback
             traceback.print_exc()
@@ -15354,8 +15382,13 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     jhc_ = jaw_hold(lmj, (hY, wY), y_per_src, wf, NECK_CREASE_JAW)
                 except Exception:
                     jhc_ = jh_
+            try:
+                nax_ = neck_axis(lmj) if NECK_ALONG is not None else None
+            except Exception:
+                nax_ = None
             Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mN, k, max(1.5, 0.018 * wf), None, jhc_, extra=ex_,
-                                     feat=feat_dark(lmj, (hY, wY), y_per_src, wf), hair_check=True)
+                                     feat=feat_dark(lmj, (hY, wY), y_per_src, wf), hair_check=True,
+                                     along=None if nax_ is None else (nax_, NECK_ALONG[0], NECK_ALONG[1]))
             Y_cr_ = Y
             if det and det.get("fold") is not None:
                 fo_ = det["fold"] if prot_ is None else det["fold"] * (1.0 - prot_)
