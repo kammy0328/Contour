@@ -172,3 +172,18 @@ def test_a_bright_bump_or_a_place_by_the_nose_is_no_spot_to_heal(monkeypatch):
     monkeypatch.undo()
     tr = _scan(hair_peak=False)["tracks"][0]
     assert tr["dark"] > AS.DARK_MIN and tr["nose"] >= AS.NOSE_GAP
+
+
+def test_a_crease_is_no_spot():
+    # (12/17, beep c020: the crease under the eye by the nose was healed into a smooth gap) a dark line is longer than it is wide; a dot is not
+    rng = np.random.default_rng(0)
+    face = np.zeros((68, 2))
+    face[0], face[16] = (0, 100), (250, 100)
+    yy, xx = np.mgrid[0:200, 0:200]
+    dot = 600 + 6 * rng.standard_normal((200, 200)) - 60 * np.exp(-((xx - 100) ** 2 + (yy - 100) ** 2) / 18.0)
+    line = 600 + 6 * rng.standard_normal((200, 200)) - 60 * np.exp(-((yy - 100 - 0.3 * (xx - 100)) ** 2) / 8.0)
+    p = {"0": [100.0, 100.0, 1.0]}
+    dk, ln = AS._darkness(lambda q: dot, lambda q: face, p)
+    assert dk > AS.DARK_MIN and ln < AS.LINE_MAX
+    dk, ln = AS._darkness(lambda q: line, lambda q: face, p)
+    assert dk > AS.DARK_MIN and ln > AS.LINE_MAX

@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
-VERSION = 9
+VERSION = 10
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -54,6 +54,8 @@ NOSE_GAP = 0.0              # x the face width: a place this near the nose (the 
 DARK_MIN = 0.006            # the place's centre this much darker than the skin round it (median over the frames it is seen on, a share of that skin's
                             # level, the picture's own code values): a raised bump with a highlight (ILLIT c027: brighter than its ring) is left to the
                             # bump smoothing; a heal is for what is darker (a pimple's mark, a dark dot: beep c038 and c020, sunrise c017's neck)
+LINE_MAX = 1.8              # the place's darkness this much longer than it is wide (its second moments, median over the frames) is a line, no spot:
+                            # a crease (beep c020, 12/17: the crease under the eye by the nose healed into a smooth gap in it)
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
                             # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
@@ -61,7 +63,7 @@ WORK_WIDTH = 2000           # the score maps of wider pictures are looked at hal
 
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
-                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN)
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX)
 
 
 def path_for(tracker) -> Path:
@@ -247,21 +249,22 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             ext = float(np.median(exs)) if exs else 1.0
             lip = _lip_gap(lm, path)
             nose = _nose_gap(lm, path)
-            dark = _darkness(frame_y, lm, path)
+            dark, line = _darkness(frame_y, lm, path)
             fold = float(np.median(fds)) if fds else 0.0
             col = float(np.median(cds)) if cds else 0.0
             why = [w_ for w_, bad in (("there", there < THERE_MIN or share < THERE_SHARE), ("support", sup < SUPPORT_MIN), ("skin", skin < SKIN_MIN),
                                        ("size", ext > SIZE_MAX), ("lip", lip < LIP_GAP), ("fold", fold > FOLD_MAX), ("colour", col > COLOR_MAX),
-                                       ("nose", nose < NOSE_GAP), ("dark", dark < DARK_MIN)) if bad]
+                                       ("nose", nose < NOSE_GAP), ("dark", dark < DARK_MIN),
+                                       ("line", line > LINE_MAX)) if bad]
             if why:
                 if sup >= SUPPORT_MIN and len(dropped) < 40:
                     dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=why, there=round(share, 3), support=sup,
                                         skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4),
-                                        nose=round(nose, 3), dark=round(dark, 4)))
+                                        nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2)))
                 continue
             is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
             tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
-                               there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), nose=round(nose, 3), dark=round(dark, 4), mole=is_mole, choice=None))
+                               there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2), mole=is_mole, choice=None))
             mine += 1
     del mm
     try:
@@ -326,10 +329,11 @@ def _nose_gap(lm, path: dict) -> float:
     return float(best)
 
 
-def _darkness(frame_y, lm, path: dict) -> float:
-    """How much darker the followed place's centre is than the skin round it: per frame it is seen on, (the median of the ring between r and 2r
-    minus the mean within r/2) / that median, r = RADIUS/2 face widths; the median over the frames (0 where it cannot be measured)."""
-    out = []
+def _darkness(frame_y, lm, path: dict):
+    """(darkness, line): how much darker the followed place's centre is than the skin round it, per frame it is seen on (the median of the ring
+    between r and 2r minus the mean within r/2) / that median, r = RADIUS/2 face widths; and how much longer than wide what is darker than that
+    ring within 1.5 r is (the square root of its second moments' ratio). Medians over the frames (0 and 1 where it cannot be measured)."""
+    out, lines = [], []
     for q, v in path.items():
         if (v[2] if len(v) > 2 else 1.0) < 0.5:
             continue
@@ -352,7 +356,16 @@ def _darkness(frame_y, lm, path: dict) -> float:
         if ring <= 0:
             continue
         out.append((ring - float(win[d <= max(1.0, r * 0.5)].mean())) / ring)
-    return float(np.median(out)) if out else 0.0
+        w_ = np.clip(ring - win, 0.0, None) * (d <= 1.5 * r)
+        sw = float(w_.sum())
+        if sw > 0:
+            mx, my = float((w_ * xx).sum() / sw), float((w_ * yy).sum() / sw)
+            cxx = float((w_ * (xx - mx) ** 2).sum() / sw)
+            cyy = float((w_ * (yy - my) ** 2).sum() / sw)
+            cxy = float((w_ * (xx - mx) * (yy - my)).sum() / sw)
+            ev = np.linalg.eigvalsh(np.array([[cxx, cxy], [cxy, cyy]]))
+            lines.append(float(np.sqrt(max(ev[1], 1e-9) / max(ev[0], 1e-9))))
+    return (float(np.median(out)) if out else 0.0), (float(np.median(lines)) if lines else 1.0)
 
 
 def _lip_gap(lm, path: dict) -> float:
