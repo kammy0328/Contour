@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
-VERSION = 10
+VERSION = 11
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -54,7 +54,7 @@ NOSE_GAP = 0.0              # x the face width: a place this near the nose (the 
 DARK_MIN = 0.006            # the place's centre this much darker than the skin round it (median over the frames it is seen on, a share of that skin's
                             # level, the picture's own code values): a raised bump with a highlight (ILLIT c027: brighter than its ring) is left to the
                             # bump smoothing; a heal is for what is darker (a pimple's mark, a dark dot: beep c038 and c020, sunrise c017's neck)
-LINE_MAX = 1.8              # the place's darkness this much longer than it is wide (its second moments, median over the frames) is a line, no spot:
+LINE_MAX = 2.5              # the place's darkness this much longer than it is wide (its second moments within 3 r, median over the frames) is a line:
                             # a crease (beep c020, 12/17: the crease under the eye by the nose healed into a smooth gap in it)
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
@@ -331,8 +331,8 @@ def _nose_gap(lm, path: dict) -> float:
 
 def _darkness(frame_y, lm, path: dict):
     """(darkness, line): how much darker the followed place's centre is than the skin round it, per frame it is seen on (the median of the ring
-    between r and 2r minus the mean within r/2) / that median, r = RADIUS/2 face widths; and how much longer than wide what is darker than that
-    ring within 1.5 r is (the square root of its second moments' ratio). Medians over the frames (0 and 1 where it cannot be measured)."""
+    between r and 2r minus the mean within r/2) / that median, r = RADIUS/2 face widths; and how much longer than wide what is darker than the
+    skin further out is within 3 r (the square root of its second moments' ratio). Medians over the frames (0 and 1 where it cannot be measured)."""
     out, lines = [], []
     for q, v in path.items():
         if (v[2] if len(v) > 2 else 1.0) < 0.5:
@@ -356,15 +356,22 @@ def _darkness(frame_y, lm, path: dict):
         if ring <= 0:
             continue
         out.append((ring - float(win[d <= max(1.0, r * 0.5)].mean())) / ring)
-        w_ = np.clip(ring - win, 0.0, None) * (d <= 1.5 * r)
-        sw = float(w_.sum())
-        if sw > 0:
-            mx, my = float((w_ * xx).sum() / sw), float((w_ * yy).sum() / sw)
-            cxx = float((w_ * (xx - mx) ** 2).sum() / sw)
-            cyy = float((w_ * (yy - my) ** 2).sum() / sw)
-            cxy = float((w_ * (xx - mx) * (yy - my)).sum() / sw)
-            ev = np.linalg.eigvalsh(np.array([[cxx, cxy], [cxy, cyy]]))
-            lines.append(float(np.sqrt(max(ev[1], 1e-9) / max(ev[0], 1e-9))))
+        # the shape: what is darker than the skin further out (the ring between 3r and 4r, less twice its spread) within 3r, by its second moments
+        R4 = 4 * r
+        if 4 * r <= x < W - 4 * r and 4 * r <= y < H - 4 * r:
+            w4 = np.asarray(Y[y - R4:y + R4 + 1, x - R4:x + R4 + 1], np.float64)
+            y4, x4 = np.mgrid[-R4:R4 + 1, -R4:R4 + 1]
+            d4 = np.hypot(x4, y4)
+            o_ = w4[(d4 > 3 * r) & (d4 <= 4 * r)]
+            w_ = np.clip(float(np.median(o_)) - w4 - 2.0 * float(np.std(o_)), 0.0, None) * (d4 <= 3 * r)
+            sw = float(w_.sum())
+            if sw > 0:
+                mx, my = float((w_ * x4).sum() / sw), float((w_ * y4).sum() / sw)
+                cxx = float((w_ * (x4 - mx) ** 2).sum() / sw)
+                cyy = float((w_ * (y4 - my) ** 2).sum() / sw)
+                cxy = float((w_ * (x4 - mx) * (y4 - my)).sum() / sw)
+                ev = np.linalg.eigvalsh(np.array([[cxx, cxy], [cxy, cyy]]))
+                lines.append(float(np.sqrt(max(ev[1], 1e-9) / max(ev[0], 1e-9))))
     return (float(np.median(out)) if out else 0.0), (float(np.median(lines)) if lines else 1.0)
 
 
