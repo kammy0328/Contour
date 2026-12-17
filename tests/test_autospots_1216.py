@@ -33,14 +33,14 @@ def _face(t):
     return L
 
 
-def _frames(cloth=False):
+def _frames(cloth=False, bright=False):
     rng = np.random.default_rng(1)
     tex = cv2.GaussianBlur(rng.normal(0, 1, (H, W + 200)).astype(np.float32), (0, 0), 1.6)
     out = []
     for t in range(N):
         y = 600.0 + 25.0 * tex[:, 6 * t:6 * t + W]
         yy, xx = np.mgrid[0:H, 0:W]
-        y -= 160.0 * np.exp(-((xx - (262 + 6 * t)) ** 2 + (yy - 165) ** 2) / (2 * 3.0 ** 2))     # the spot, on the cheek
+        y -= (-1.0 if bright else 1.0) * 160.0 * np.exp(-((xx - (262 + 6 * t)) ** 2 + (yy - 165) ** 2) / (2 * 3.0 ** 2))     # the spot, on the cheek
         cb, cr = np.full((H, W), 512, np.uint16), np.full((H, W), 512, np.uint16)
         if cloth:                                          # a turquoise thing where the spot is (the skin mask holds it all the same)
             cb[140:190, 235 + 6 * t:290 + 6 * t], cr[140:190, 235 + 6 * t:290 + 6 * t] = 640, 380
@@ -74,12 +74,12 @@ def _rf(t, hair_peak=True, mole=0.0, blink=False):
     return SimpleNamespace(jobs=[job], proxy_wh=(W, H))
 
 
-def _scan(cloth=False, **kw):
+def _scan(cloth=False, bright=False, **kw):
     cut = SimpleNamespace(info=SimpleNamespace(width=W, height=H))
     import tempfile
     d_ = tempfile.mkdtemp()
     tracker = SimpleNamespace(store=_Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
-    fr = iter(_frames(cloth))
+    fr = iter(_frames(cloth, bright))
     return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, N, lambda t: _rf(t, **kw))
 
 
@@ -160,3 +160,15 @@ def test_a_place_not_of_the_skin_s_colour_is_no_spot():
 
 def test_off_by_default():
     assert AS.AUTO_SPOTS is False
+
+
+def test_a_bright_bump_or_a_place_by_the_nose_is_no_spot_to_heal(monkeypatch):
+    # ILLIT c027 (12/17): a raised bump brighter than its skin, beside the nose wing, healed into a pale patch
+    d = _scan(bright=True, hair_peak=False)
+    assert d["tracks"] == [] and any("dark" in x["why"] for x in d["dropped"])
+    monkeypatch.setattr(AS, "NOSE_GAP", 0.5)
+    d = _scan(hair_peak=False)
+    assert d["tracks"] == [] and any("nose" in x["why"] for x in d["dropped"])
+    monkeypatch.undo()
+    tr = _scan(hair_peak=False)["tracks"][0]
+    assert tr["dark"] > AS.DARK_MIN and tr["nose"] >= AS.NOSE_GAP
