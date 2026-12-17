@@ -10245,6 +10245,8 @@ TEXTURE_WIDE = 0.05       # (v2 review) the widest bump taken out (the grey clos
 TEXTURE_SMOOTH = 0.008
 TEXTURE_FINE = 0.004
 TEXTURE_CAP = 0.04
+TEXTURE_NOSE_HL = 0.04      # (12/18, ILLIT POP HOLIDAY review: the nose's highlight pressed flat, c020 c022 c025 c048; 오돌토돌 정리 70 took it, 0 did not)
+                            # of the face width round the nose's landmarks (27..35): there 오돌토돌 정리 fills pits only, never lowers a highlight. None = off
 TEXTURE_FINE_PX = 1.5      # px: the fine cut of the texture levelling is at most the grain's size (None = TEXTURE_FINE of the face width, as before)
 
 
@@ -10613,7 +10615,7 @@ def _under_nose(Y: np.ndarray, job, shape, y_per_src: float, wf: float, k: float
     return out
 
 
-def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine: float, cap: float) -> np.ndarray:
+def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine: float, cap: float, hold_bright: Optional[np.ndarray] = None) -> np.ndarray:
     """Y with its bumps between fine and wide (of the face width) inside the mask m taken out at k (v2 review: by the grey closing and opening, not a
     blur: a blur levelled the face's own shading too and left the skin flat, c087)"""
     D = max(3, int(round(wide * wf)) | 1)
@@ -10629,6 +10631,10 @@ def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine:
     fpx = fine * wf if TEXTURE_FINE_PX is None else min(fine * wf, float(TEXTURE_FINE_PX) / _pxs())     # (_pxs: the full size's px, APPLY_SCALE_WF)
     d = cv2.GaussianBlur(B - yc, (0, 0), max(0.6 / _pxs(), fpx))
     d = float(cap) * np.tanh(d / float(cap))
+    if hold_bright is not None:
+        # (TEXTURE_NOSE_HL) there, only pits are filled: what stands brighter than its base (a highlight) is not taken down
+        hb = np.clip(hold_bright[y0:y1, x0:x1], 0, 1).astype(np.float32)
+        d = d * (1.0 - hb) + np.maximum(d, 0.0) * hb
     out = Y.astype(np.float32, copy=True)
     out[y0:y1, x0:x1] = yc + float(k) * mc * d
     return out
@@ -15094,7 +15100,20 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     mt_ = mt_ * (1.0 - exY)
                 if hd_ is not None:
                     mt_ = mt_ * (1.0 - np.maximum(hd_, he_))
-                Y = _level(Y, mt_, wf, float(np.clip(v["texture_level"], 0, 1)), TEXTURE_WIDE, TEXTURE_FINE, TEXTURE_CAP)
+                hl_ = None
+                if TEXTURE_NOSE_HL and job.face is not None:
+                    try:
+                        Ln_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+                        if np.isfinite(Ln_[27:36]).all():
+                            hull_ = cv2.convexHull(np.round(Ln_[27:36]).astype(np.int32))
+                            hl_ = np.zeros((hY, wY), np.uint8)
+                            cv2.fillConvexPoly(hl_, hull_, 1)
+                            pd_ = max(1, int(round(float(TEXTURE_NOSE_HL) * wf)))
+                            hl_ = cv2.dilate(hl_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pd_ + 1, 2 * pd_ + 1)))
+                            hl_ = cv2.GaussianBlur(hl_.astype(np.float32), (0, 0), max(1.0, pd_ / 2.0))
+                    except Exception:
+                        hl_ = None
+                Y = _level(Y, mt_, wf, float(np.clip(v["texture_level"], 0, 1)), TEXTURE_WIDE, TEXTURE_FINE, TEXTURE_CAP, hold_bright=hl_)
             except Exception:
                 import traceback
                 traceback.print_exc()
