@@ -1445,6 +1445,75 @@ def _line_hold(roi: np.ndarray, wf: float) -> Optional[np.ndarray]:
         return None
 
 
+# (12/18, ILLIT POP HOLIDAY review: "머리카락에 보정 들어가거나 미간에 있는 플리커 같은 건 진짜 심각한거야". c008 f17..19: the tips of the fringe's single
+# strands lying on the skin between the brows were lightened by the skin's band scaling, 14..18 levels at a tip, and as the strands moved that read
+# as a flicker; c020 f35 the same with a strand over the cheek. A strand is a thin dark line, long, and joined to the hair: the bands are not
+# scaled on it. A wrinkle or a pit is not joined to a dark mass of hair, so it is smoothed as before.) FS_STRAND: (contrast from, full) of the line
+# below the skin's level, as a share of it; (anisotropy from, full); least length, of the face width; share of the bands' change kept off a full
+# strand. FS_STRAND_HAIR: what counts as the hair a strand joins: darker than this share of the skin's level, at least this face width thick,
+# within this face width of the line. None = off (as before 12/18).
+FS_STRAND = None    # (tried at ((0.05, 0.12), (0.45, 0.75), 0.04, 0.95): no change on c008 or c020, where the line stages and the hair gate were the cause)
+FS_STRAND_HAIR = (0.62, 0.012, 0.03)
+
+
+def _strand_hold(roi: np.ndarray, wf: float, m: np.ndarray) -> Optional[np.ndarray]:
+    """0..1 on the thin dark lines joined to the hair (FS_STRAND), None when there is none."""
+    try:
+        sel = m > 0.6
+        if sel.sum() < 200:
+            return None
+        lvl0 = float(np.median(roi[sel]))
+        if lvl0 <= 1e-4:
+            return None
+        con, ani_r, ln_min, _ = FS_STRAND
+        hr, hthick, hnear = FS_STRAND_HAIR
+        out = np.zeros(roi.shape, np.float32)
+        for sg in (max(0.8, 0.0018 * wf), max(1.2, 0.0035 * wf)):
+            g = cv2.GaussianBlur(roi, (0, 0), sg)
+            gxx = cv2.Sobel(g, cv2.CV_32F, 2, 0, ksize=3)
+            gyy = cv2.Sobel(g, cv2.CV_32F, 0, 2, ksize=3)
+            gxy = cv2.Sobel(g, cv2.CV_32F, 1, 1, ksize=3) / 4.0
+            tr = 0.5 * (gxx + gyy)
+            dt = np.sqrt(0.25 * (gxx - gyy) ** 2 + gxy ** 2)
+            l1, l2 = tr + dt, tr - dt                   # a dark line is a valley: l1 strongly positive, l2 near 0
+            pm = np.maximum(l1, 0.0) * (sg * sg)
+            ani = 1.0 - np.clip(np.abs(l2) * (sg * sg) / np.maximum(pm, 1e-6), 0.0, 1.0)
+            lvl = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.04 * wf)) + 0.02
+            t = _sstep(con[0], con[1], pm / lvl) * _sstep(ani_r[0], ani_r[1], ani)
+            out = np.maximum(out, t.astype(np.float32))
+        line = (out > 0.3).astype(np.uint8)
+        if not line.any():
+            return None
+        # the hair: a dark mass at least hthick thick (a line alone is thinner), grown by hnear
+        dark = (cv2.GaussianBlur(roi, (0, 0), max(1.0, 0.003 * wf)) < hr * lvl0).astype(np.uint8)
+        k1 = max(1, int(round(0.5 * hthick * wf)))
+        mass = cv2.dilate(cv2.erode(dark, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k1 + 1, 2 * k1 + 1))),
+                          cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k1 + 1, 2 * k1 + 1)))
+        if not mass.any():
+            return None
+        k2 = max(1, int(round(hnear * wf)))
+        near = cv2.dilate(mass, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k2 + 1, 2 * k2 + 1)))
+        n_, lab_, st_, _ = cv2.connectedComponentsWithStats(line, connectivity=8)
+        if n_ <= 1:
+            return None
+        ln_ = np.hypot(st_[:, cv2.CC_STAT_WIDTH], st_[:, cv2.CC_STAT_HEIGHT])
+        touch = np.zeros(n_, bool)
+        hit = np.unique(lab_[(line > 0) & (near > 0)])
+        touch[hit] = True
+        keep_ = (ln_ >= ln_min * wf) & touch
+        keep_[0] = False
+        t = (out * keep_[lab_]).astype(np.float32)
+        if not t.any():
+            return None
+        kd = max(3, int(round(0.006 * wf)) | 1)
+        t = cv2.dilate(t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd)))
+        return np.clip(cv2.GaussianBlur(t, (0, 0), max(0.8, 0.003 * wf)) * 1.4, 0.0, 1.0)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return None
+
+
 def _sstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
     t = np.clip((x - e0) / max(e1 - e0, 1e-9), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
@@ -1509,6 +1578,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
             np.clip((wf_ * pxs_ - FS_GRAIN_WF[0]) / (FS_GRAIN_WF[1] - FS_GRAIN_WF[0]), 0.0, 1.0))
         gpx_ = gpx_ / pxs_                  # (pxs_: the bounds in the full size's px, engine.APPLY_SCALE_WF)
         lh_ = _line_hold(roi, wf_) if FS_LINE else None
+        sh_ = _strand_hold(roi, wf_, m) if FS_STRAND is not None else None
         prev = roi
         ps = 0.0
         acc = np.zeros_like(roi)
@@ -1552,6 +1622,8 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
                         b_ = b_ - b_ * np.minimum(1.0, lim_ / np.maximum(np.abs(b_), 1e-9))   # the part above the grain
             if lh_ is not None and i_ >= FS_LINE_BAND:
                 b_ = b_ * (1.0 - FS_LINE_KEEP * lh_)
+            if sh_ is not None and i_ >= 1:
+                b_ = b_ * (1.0 - float(FS_STRAND[3]) * sh_)
             tgt_ = acc_w if (acc_w is not None and i_ >= FS_EDGE_BAND) else acc
             if acc_n is not None and FS_EDGE_BAND <= i_ < en_:
                 tgt_ = acc_n

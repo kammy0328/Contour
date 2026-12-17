@@ -1886,7 +1886,7 @@ def body_regions(regions: set, kp: np.ndarray, hand: Optional[np.ndarray], shape
 
 
 NECK_SHADE = True          # the parser's neck counts where the colour model misses a broad stretch of it (shade)
-NECK_DARK = (0.40, 0.58)    # of the face's own skin brightness: the neck mask fades out between these (hair, a black top)
+NECK_DARK = (0.55, 0.75)    # (12/18, ILLIT: thin hair over the neck was taken as neck lines; was 0.40 .. 0.58) of the face's own skin brightness: the neck mask fades out between these (hair, a black top)
 NECK_PARSE_WIDE = 0.25   # (v2 review) of the face width: beside the neck's band, the parser's sure neck counts this far
 NECK_PROB_FLOOR = (0.35, 0.60)          # the skin colour's likeness from which (to which wholly) the neck's band takes a pixel by its colour alone
 NECK_PARSE_EAR = 0.30                    # on a turned face the jaw line (below which the parser's neck counts) runs on past its ends by this (face widths)
@@ -10850,8 +10850,102 @@ def neck_dir(mY: np.ndarray, lm: Optional[np.ndarray], scale: float):
     return neck_axis(lm)
 
 
+# (12/18, ILLIT POP HOLIDAY: hair retouched on 14 cuts' necks and the fringe's tips flickering between the brows, "진짜 심각한거야") the line stages
+# (neck lines, frown lines, the forehead's, the face's fine lines) find faint lines with the hair strands' own finder, on the ground that "a hair
+# over the skin is not in the mask"; a single strand lying on the skin is in it, and was lifted (c008 f18: a strand's tip between the brows
+# 17.7 levels, 4.2 without the frown stage). CREASE_HAIR: a dark line that runs into the hair is a strand and is not lifted: the hair is what is
+# darker than [1] of the skin's level and at least [2] line widths thick, looked for [0] line widths round the stage's area; a line counts when
+# any part of it lies within [3] line widths of that hair. None = off (as before 12/18)
+CREASE_HAIR = (10.0, 0.78, 1.0, 0.8)
+# a mass of hair has strands in it: at least this share of it differs from its own blur over 1.5 line widths by more than CREASE_HAIR_TEX[1] of the
+# skin's level (a shade, the jaw's or a collar's, is smooth inside and is no hair; lips, nostrils, brows and eyes are left out by feat_dark)
+CREASE_HAIR_TEX = (0.10, 0.025)
+
+
+def feat_dark(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optional[np.ndarray]:
+    """uint8 1 on the brows and the eyes (grown): dark masses that are not the hair (a frown line runs from a brow, a fine line from the eye)."""
+    if lm is None:
+        return None
+    L = np.asarray(lm, np.float32)[:, :2] * scale
+    if not np.isfinite(L[17:48]).all():
+        return None
+    out = np.zeros(shape, np.uint8)
+    for a, b in ((17, 22), (22, 27), (36, 42), (42, 48), (48, 60), (31, 36)):
+        cv2.fillConvexPoly(out, np.round(cv2.convexHull(L[a:b])).astype(np.int32), 1)
+    k = max(3, int(round(0.05 * wf)) | 1)          # (wf: in the plane's px, as the zones take it)
+    return cv2.dilate(out, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+
+
+def _hair_joined(Y: np.ndarray, mY: np.ndarray, r, width: float, feat: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
+    """0..1 on r's piece: the thin dark lines that run into the hair (CREASE_HAIR). feat: the brows and eyes (feat_dark), not hair."""
+    y0, y1, x0, x1 = r
+    P = int(round(float(CREASE_HAIR[0]) * width))
+    H, W = Y.shape
+    a0, a1, b0, b1 = max(0, y0 - P), min(H, y1 + P), max(0, x0 - P), min(W, x1 + P)
+    Yw = np.clip(Y[a0:a1, b0:b1].astype(np.float32), 0, None)
+    mw = mY[a0:a1, b0:b1]
+    sel = mw > 0.5
+    if sel.sum() < 100:
+        return None
+    lvl = float(np.median(Yw[sel]))
+    if lvl <= 1e-4:
+        return None
+    Ys = cv2.GaussianBlur(Yw, (0, 0), max(0.5, 0.25 * width))
+    dark = (Ys < float(CREASE_HAIR[1]) * lvl).astype(np.uint8)
+    kt = max(3, int(round(float(CREASE_HAIR[2]) * width)) | 1)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kt, kt))
+    mass = cv2.morphologyEx(dark, cv2.MORPH_OPEN, se)
+    if feat is not None and feat.shape == Y.shape:
+        mass = mass * (1 - feat[a0:a1, b0:b1])
+    if not mass.any():
+        return None
+    if CREASE_HAIR_TEX is not None:
+        hf_ = (np.abs(Ys - cv2.GaussianBlur(Ys, (0, 0), max(1.0, 1.5 * width))) > float(CREASE_HAIR_TEX[1]) * lvl).astype(np.float32)
+        nm_, lm_, stm_, _ = cv2.connectedComponentsWithStats(mass, connectivity=8)
+        if nm_ > 1:
+            sh_ = np.bincount(lm_.ravel(), weights=hf_.ravel(), minlength=nm_) / np.maximum(stm_[:, cv2.CC_STAT_AREA], 1)
+            okm_ = sh_ >= float(CREASE_HAIR_TEX[0])
+            okm_[0] = False
+            mass = okm_[lm_].astype(np.uint8)
+        if not mass.any():
+            return None
+    kn_ = max(3, int(round(1.6 * width)) | 1)
+    bn = cv2.morphologyEx(Ys, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kn_, kn_)))
+    line = (bn > 0.035 * lvl)
+    try:
+        st_ = SK._strand_map(np.clip(Yw / max(lvl * 1.6, 1e-3), 0, 1) * 255.0, width / 0.018, dark_only=True, gain=1.6)
+        if st_ is not None and st_.shape == line.shape:
+            line = line | (st_ > 0.25)
+    except Exception:
+        pass
+    line = line & (mass == 0)
+    if feat is not None and feat.shape == Y.shape:
+        line = line & (feat[a0:a1, b0:b1] == 0)       # (a lash, a brow's hair, the lips' line are no strand)
+    line = line.astype(np.uint8)
+    if not line.any():
+        return None
+    kr = max(1, int(round(float(CREASE_HAIR[3]) * width)))
+    near = cv2.dilate(mass, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr + 1, 2 * kr + 1)))
+    # a soft strand answers in pieces: pieces less than half a line width apart are one line
+    kb_ = max(3, int(round(0.5 * width)) | 1)
+    n_, lab_ = cv2.connectedComponents(cv2.dilate(line, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb_, kb_))), connectivity=8)
+    lab_ = lab_ * line
+    if n_ <= 1:
+        return None
+    hit = np.unique(lab_[(line > 0) & (near > 0)])
+    hit = hit[hit > 0]
+    if not len(hit):
+        return None
+    hj = np.isin(lab_, hit).astype(np.float32)
+    rd = max(1, int(round(0.4 * width)))
+    hj = cv2.dilate(hj, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rd + 1, 2 * rd + 1)))
+    hj = np.clip(cv2.GaussianBlur(hj, (0, 0), max(0.6, 0.3 * width)) * 1.5, 0, 1)
+    return hj[y0 - a0:y1 - a0, x0 - b0:x1 - b0]
+
+
 def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optional[np.ndarray] = None,
-                 fine_lines: bool = True, extra: Optional[np.ndarray] = None, gain: float = 1.0, thin_rng=None, band: float = 0.0):
+                 fine_lines: bool = True, extra: Optional[np.ndarray] = None, gain: float = 1.0, thin_rng=None, band: float = 0.0,
+                 feat: Optional[np.ndarray] = None, hair_check: bool = False):
     """Fill thin dark creases (neck lines): a dark valley, curved strongly across and hardly along, darker than
     the skin around it by more than its texture. Only the crease's shading is lifted; broad shading stays.
     gain: this many times the fill, held to the valley's depth against the skin beside it (and to what is held as a thing): a valley is filled up to its skin's level at most.
@@ -10925,6 +11019,18 @@ def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optiona
         fine = ex if fine is None else np.maximum(fine, ex)
     if hold is not None:
         score = score * hold[y0:y1, x0:x1]
+    hj_ = None
+    if CREASE_HAIR is not None and hair_check:
+        try:
+            hj_ = _hair_joined(Y, mY, (y0, y1, x0, x1), width, feat)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            hj_ = None
+        if hj_ is not None:
+            score = score * (1.0 - hj_)
+            if fine is not None:
+                fine = fine * (1.0 - hj_)
     rd = max(1, int(round(0.4 * width)))
     score = cv2.dilate(score, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rd + 1, 2 * rd + 1)))
     sp = np.clip(cv2.GaussianBlur(score, (0, 0), max(0.6, 0.3 * width)) * 1.3, 0, 1) * mm
@@ -12408,16 +12514,21 @@ def _neck_strands(Y0: np.ndarray, m: np.ndarray, axis, wf: float) -> Optional[np
 # retouch where a pixel's colour is unlike the face's own skin (the most saturated of three colour clusters of the sure skin), feathered.
 # (hue from, to: degrees off the skin's hue towards neutral; saturation ratio from, to (a pixel's / the skin's, falling); brightness ratio from, to
 # (falling: a lit highlight that lost its colour stays skin); colour blur, feather (of the face width); share taken back). None = off.
-HAIR_GATE = None
-HAIR_GATE_ON = (4.0, 12.0, 0.95, 0.75, 1.10, 0.95, 0.006, 0.008, 1.0)   # the values MG SUNRISE (2611) renders with (the project's engine_const)
+# (12/18, ILLIT POP HOLIDAY review: hair retouched in 14 of 29 cuts) on by default with the values MG SUNRISE rendered with
+HAIR_GATE_ON = (4.0, 12.0, 0.95, 0.75, 1.10, 0.95, 0.006, 0.008, 1.0)
+HAIR_GATE = HAIR_GATE_ON   # the values MG SUNRISE (2611) renders with (the project's engine_const)
 HAIR_GATE_GROW = 0.012      # of the face width: the gate grown over the skin beside the hair before it is feathered (the smoothing bled the strands' edge
                             # into the skin beside them: 008 f110's temple kept a line along the hair's edge)
-HAIR_GATE_STRANDS = None    # of the face width: thin strands (skin._strand_map) this near the hair the gate found are given back too (a strand lying on
+HAIR_GATE_STRANDS = 0.03    # (12/18 default) of the face width: thin strands (skin._strand_map) this near the hair the gate found are given back too (a strand lying on
+# (12/18, ILLIT POP HOLIDAY c020 f35: a soft, out-of-focus lock lying over the jaw, 6..8 px wide, lightened 10 levels by the smoothing, the texture
+# levelling and the spots together: no colour gate sees it, it has the skin's hue) HAIR_GATE_JOINED: line widths, of the face width: a dark line of
+# about that width that runs into a mass of hair (CREASE_HAIR's test, the brows and eyes not counted as hair) is given back whole. () = off
+HAIR_GATE_JOINED = (0.006, 0.012)
                             # the cheek has the skin's colour round it). None = off
 HAIR_GATE_FOREHEAD = None   # (from, to) of the face width above the brows' middle (along the chin -> nose bridge axis): the face's retouch is taken back
                             # from [0] to wholly at [1] (MG SUNRISE: the fringe lies on the forehead in nearly every shot and, lit from behind, has the skin's
                             # colour; 011 f0's fringe strands were smoothed). Only with HAIR_GATE. None = off
-HAIR_GATE_EDGES = None      # (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
+HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)      # (12/18 default) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
                             # the face's outline, the eyes' and lips' edges: "굴곡이나 얼굴 선이 뭉개지고", slide 2) is given back too; never on the fold bands
                             # (naso, mouthl), which the fold stages are asked to soften. Only with HAIR_GATE. None = off
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
@@ -12955,6 +13066,19 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
             except Exception:
                 import traceback
                 traceback.print_exc()
+        gj_ = None
+        if HAIR_GATE_JOINED and CREASE_HAIR is not None and job.face is not None:
+            try:
+                wfc_ = wf * wC / wY
+                fd_ = feat_dark(job.face, (hC, wC), y_per_src * wC / wY, wfc_)
+                for sw_ in HAIR_GATE_JOINED:
+                    hj_ = _hair_joined(Ys, mC, (c0, c1, d0, d1), max(1.5, float(sw_) * wfc_), fd_)
+                    if hj_ is not None and hj_.shape == g.shape:
+                        hj_ = hj_ * (mC[c0:c1, d0:d1] > 0.05)
+                        gj_ = hj_ if gj_ is None else np.maximum(gj_, hj_)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         if HAIR_GATE_STRANDS:
             try:
                 wfc = wf * wC / wY
@@ -12971,6 +13095,8 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
             rg = max(1, int(round(float(HAIR_GATE_GROW) * wf * wC / wY)))
             g = cv2.dilate(g, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rg + 1, 2 * rg + 1)))
         g = cv2.GaussianBlur(g, (0, 0), max(1.0, fe * wf * wC / wY))
+        if gj_ is not None:
+            g = np.maximum(g, gj_)          # (a strand is thinner than the gate's feather: given back at its own soft edge)
         full = np.zeros((hC, wC), np.float32)
         full[c0:c1, d0:d1] = g
         if HAIR_GATE_FOREHEAD is not None and not parts_:
@@ -14952,7 +15078,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 except Exception:
                     pass
                 Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mfl, float(np.clip(FACE_LINES, 0, 1)), max(1.5, 0.012 * wf),
-                                         None, jaw_hold(job.face, (hY, wY), y_per_src, wf))
+                                         None, jaw_hold(job.face, (hY, wY), y_per_src, wf), feat=feat_dark(job.face, (hY, wY), y_per_src, wf), hair_check=True)
             if kchin_ > 1e-4:
                 if getattr(job, "_part_deep", None) is not None and job._part_deep.shape == skY.shape:
                     skY = skY * job._part_deep
@@ -14974,7 +15100,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     except Exception:
                         pass
                     Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mfz, float(np.clip(FROWN_LINES, 0, 1)), max(1.5, 0.014 * wf),
-                                             None, None)
+                                             None, None, feat=feat_dark(job.face, (hY, wY), y_per_src, wf), hair_check=True)
             except Exception:
                 pass
         # 2a5. (HAIR_SCALP) a bare patch of the scalp in the hair above the face (the parting): filled with the hair round it
@@ -15068,7 +15194,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         Y = _forehead_close(Y, mln_, job.face, y_per_src, wf, kfh_)
                     else:
                         Y = _forehead_level(Y, mln_, job.face, y_per_src, wf, kfh_)
-                        Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mln_, kfh_, max(1.5, FOREHEAD_SIG * wf), None, None)
+                        Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mln_, kfh_, max(1.5, FOREHEAD_SIG * wf), None, None, feat=feat_dark(job.face, (hY, wY), y_per_src, wf), hair_check=True)
                     if FOREHEAD_FEATHER is not None:
                         try:
                             Y, Cb, Cr = _feather_change(fh0_, (Y, Cb, Cr), freg_, wf, FOREHEAD_FEATHER)
@@ -15228,7 +15354,8 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     jhc_ = jaw_hold(lmj, (hY, wY), y_per_src, wf, NECK_CREASE_JAW)
                 except Exception:
                     jhc_ = jh_
-            Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mN, k, max(1.5, 0.018 * wf), None, jhc_, extra=ex_)
+            Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mN, k, max(1.5, 0.018 * wf), None, jhc_, extra=ex_,
+                                     feat=feat_dark(lmj, (hY, wY), y_per_src, wf), hair_check=True)
             Y_cr_ = Y
             if det and det.get("fold") is not None:
                 fo_ = det["fold"] if prot_ is None else det["fold"] * (1.0 - prot_)

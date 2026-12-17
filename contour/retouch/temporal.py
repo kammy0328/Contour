@@ -32,7 +32,7 @@ STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01
                              # median took; the trust is laid on softly, and this frame's retouch goes to the median only where it stands off it
                              # by more than STEADY_MIN (a few levels between frames is no blink, and a patchwork of them showed). A blink (c087 f32:
                              # +14 / -12 levels, a change the neighbours have neither there nor where the flow says) still goes. False: as before.
-STEADY_MIN = (1.0, 3.5)      # (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
+STEADY_MIN = (0.3, 1.0)      # (12/18, ILLIT: the neck shook and the brows flickered by 1..3 levels; was 1.0, 3.5) (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
 
 
 def _luma(planes, maxv: float) -> np.ndarray:
