@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
-VERSION = 8
+VERSION = 9
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -48,9 +48,9 @@ JUMP = 0.2                  # x the face width: a followed place this far from w
                             # landmarks' centre it cut beep c038's turning cheek short and left its pimples out: j3170a)
 COLOR_MAX = 0.05            # the place's colour (Cb, Cr round it) this far from the face's skin colour (the median where the skin mask is sure) is
                             # no skin (the stitching of a turquoise cap's brim in wannago c074, which the skin mask held: j3171a)
-NOSE_GAP = 0.03             # x the face width: a place this near the nose (the hull of landmarks 27..35) is no spot: a heal there takes the nose's
-                            # highlight and shade into its fill (ILLIT c027, 12/17: a pale patch beside the nose wing where the engine had already
-                            # smoothed a bump)
+NOSE_GAP = 0.0              # x the face width: a place this near the nose (the hull of landmarks 27..35) is no spot (0: none left out). (12/17: 0.03 left
+                            # out the spots beside the nose; the user: "코 옆 잡티 빠지면 안되는데". The heal beside the nose keeps off it instead:
+                            # engine.FACE_MARK_AT_NOSE; ILLIT c027's pale patch was a bright bump, which DARK_MIN leaves out)
 DARK_MIN = 0.006            # the place's centre this much darker than the skin round it (median over the frames it is seen on, a share of that skin's
                             # level, the picture's own code values): a raised bump with a highlight (ILLIT c027: brighter than its ring) is left to the
                             # bump smoothing; a heal is for what is darker (a pimple's mark, a dark dot: beep c038 and c020, sunrise c017's neck)

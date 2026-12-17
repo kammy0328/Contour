@@ -134,3 +134,30 @@ def test_the_path_says_how_much_of_a_spot_is_there_and_nothing_is_healed_where_t
         job = types.SimpleNamespace(face=L, fmarks=on or [], masks={"skin": np.ones((400, 400), np.float32)})
         Y2, _, _, d = E._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)
         assert (d is not None) == healed and (not np.array_equal(Y2, Y)) == healed
+
+
+def test_a_spot_beside_the_nose_is_healed_from_the_cheek_and_the_nose_is_left_alone(monkeypatch):
+    # (12/17, ILLIT c027 and the user: "코 옆 잡티 빠지면 안되는데") the spot by the nose wing goes; the nose's highlight is not healed into it or over
+    L = face68(200.0, 200.0, 220.0)[:, :2].astype(np.float32)
+    rng = np.random.default_rng(2)
+    yy, xx = np.mgrid[0:400, 0:400]
+    Y = (0.50 + 0.004 * rng.standard_normal((400, 400))).astype(np.float32)
+    nz = np.zeros((400, 400), np.uint8)
+    cv2.fillConvexPoly(nz, cv2.convexHull(np.round(L[27:36]).astype(np.int32)), 1)
+    Y += 0.15 * cv2.GaussianBlur(nz.astype(np.float32), (0, 0), 2.0)
+    c = L[31] + (L[31] - L[33]) * 0.55
+    Y[np.hypot(xx - c[0], yy - c[1]) < 4] -= 0.08
+    m = E.face_mark_make(L, float(c[0]), float(c[1]), 8.0, 0, "m1")
+    z = np.zeros((400, 400), np.float32)
+    r = np.hypot(xx - c[0], yy - c[1])
+
+    def go(pad):
+        monkeypatch.setattr(E, "FACE_MARK_AT_NOSE", pad)
+        job = types.SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])])], masks={"skin": np.ones((400, 400), np.float32)})
+        return E._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
+    Y0, Y1 = go(0.0), go(0.012)
+    assert float(np.abs(Y0 - Y)[nz > 0].max()) > 0.03               # before: the heal ran over the nose
+    inner = cv2.erode(nz, np.ones((5, 5), np.uint8)) > 0
+    assert float(np.abs(Y1 - Y)[inner].max()) < 0.005               # now the nose is left alone (its very rim softly, under 0.03)
+    assert float(np.abs(Y1 - Y)[nz > 0].max()) < 0.03
+    assert abs(float(Y1[(r < 3) & (nz == 0)].mean()) - 0.50) < 0.02  # and the spot is gone

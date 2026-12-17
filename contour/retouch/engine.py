@@ -4380,6 +4380,10 @@ FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised sp
 # was flat between that and the membrane: a third less fine texture than the skin round it, a smooth round patch on textured skin) the disk takes the
 # texture of the skin beside it: read FACE_MARK_AT_TEX radii of the disk aside. 0 = the grain alone, as before.
 FACE_MARK_AT_TEX = 2.4
+# (12/17, ILLIT c027 and the user: "코 옆 잡티 빠지면 안되는데") a followed mark beside the nose is healed from the cheek alone: the nose (the hull of
+# landmarks 27..35, grown by this x the face width) is no skin to the heal: the disk stops at it, the light's run is fitted to the ring of skin off it
+# and the borrowed texture is never taken from it (the nose's highlight and shade came into a disk by the nose wing as a pale patch). <= 0: as before.
+FACE_MARK_AT_NOSE = 0.012
 FACE_MARK_AT_TEX_REF = (1.8, 1.2)   # (12/16) the borrowed patch's detail against the skin's right round the disk: none stronger than [0] times it, brought
                                     # down to [1] times it (see texture() in _followed_marks_fill). None: the middle patch by strength (as before)
 # (12/14, the user on BEEP c038 f25..f36 with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": there the marked place lies in the narrow shade between the
@@ -4409,10 +4413,28 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         if nm_ in job.masks:
             a_ = M(job.masks[nm_], (hY, wY))
             skin_ = a_ if skin_ is None else np.maximum(skin_, a_)
+    nose_off = None
+    if FACE_MARK_AT_NOSE > 0 and getattr(job, "face", None) is not None:
+        try:
+            Ln = np.asarray(job.face, np.float32)[27:36, :2] * y_per_src
+            if np.isfinite(Ln).all():
+                nz = np.zeros((hY, wY), np.uint8)
+                cv2.fillConvexPoly(nz, cv2.convexHull(np.round(Ln).astype(np.int32)), 1)
+                g_ = max(1, int(round(float(FACE_MARK_AT_NOSE) * wf)))
+                # the disk stops at the nose itself (a spot right by it is healed whole on the cheek's side); the ring the light is fitted to
+                # and the texture's patches keep the grown margin off it
+                d = d * (1.0 - cv2.GaussianBlur(nz.astype(np.float32), (0, 0), 1.0))
+                nz = cv2.dilate(nz, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
+                nose_off = 1.0 - cv2.GaussianBlur(nz.astype(np.float32), (0, 0), max(1.0, 0.5 * g_))
+        except Exception:
+            import traceback
+            traceback.print_exc()
     if skin_ is not None:
         d = d * np.clip(skin_ * 1.5, 0, 1)
-        if float(d.max()) < 0.05:
-            return Y, Cb, Cr, None
+    if float(d.max()) < 0.05:
+        return Y, Cb, Cr, None
+    if nose_off is not None:
+        skin_ = nose_off if skin_ is None else skin_ * nose_off   # (for the ring's fit and the texture's patches below)
     rmax = max(float(m["r"]) for m in ms_) * wf * float(FACE_MARK_AT_GROW)
     r_ = _roi(d, int((3.0 + 2.0 * max(0.0, float(FACE_MARK_AT_TEX))) * rmax) + 6)
     if r_ is None:
@@ -4484,6 +4506,8 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         # Telea or by a membrane alone, left a lighter patch on every frame of BEEP c038 where the shade runs steeply and bent: 15..35 levels.)
         hb = hole > 0
         ring2 = (~hb) & (cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rmax) + 1, 2 * int(rmax) + 1))) > 0)
+        if FACE_MARK_AT_NOSE > 0 and sk is not None and int((ring2 & (sk > 0.6)).sum()) >= 24:
+            ring2 &= sk > 0.6                              # (FACE_MARK_AT_NOSE) the light's run from the skin's ring alone, not the nose
         yy, xx = np.mgrid[0:p.shape[0], 0:p.shape[1]].astype(np.float32)
         cy_, cx_ = float(yy[hb].mean()), float(xx[hb].mean())
         u_, v_ = (xx - cx_) / max(rmax, 1.0), (yy - cy_) / max(rmax, 1.0)
