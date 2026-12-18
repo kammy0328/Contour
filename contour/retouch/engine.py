@@ -12555,7 +12555,8 @@ HAIR_GATE_FOREHEAD = None   # (from, to) of the face width above the brows' midd
 # took the lines of the chins and under the lips back (c034 6.8 off m46, c046 3.3, prep_046 0.7). HAIR_GATE_EDGES_CHIN: of the face width, how far
 # round the lower face (the jaw from 4 to 12, the nose's base, the mouth) the rule is left out; None: everywhere (as before 12/18)
 HAIR_GATE_EDGES_CHIN = 0.04
-HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)      # (12/18 default, with HAIR_GATE_EDGES_CHIN) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
+HAIR_GATE_EDGES = None      # (12/18: not a default: even with HAIR_GATE_EDGES_CHIN it moved c034 4.9, c046 2.0, wannago_t000 1.6 off m46; a project
+                            # whose strands need it sets (2.0, 3.5, 0.35, 0.6), as ILLIT POP HOLIDAY does) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
                             # the face's outline, the eyes' and lips' edges: "굴곡이나 얼굴 선이 뭉개지고", slide 2) is given back too; never on the fold bands
                             # (naso, mouthl), which the fold stages are asked to soften. Only with HAIR_GATE. None = off
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
