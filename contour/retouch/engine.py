@@ -12563,7 +12563,7 @@ HAIR_GATE_EDGES_CHIN = 0.04
 # (12/18, root fix) the edge rule could not tell a strand from a crease: both are oriented lines far stronger than the skin's texture. A strand runs
 # into the hair (what the colour gate takes for hair, or out of the skin); a crease begins and ends in the skin. (threshold of the rule's 0..1,
 # of the face width: gaps bridged). None: every line, as before
-HAIR_GATE_EDGES_LINKED = (0.3, 0.004)
+HAIR_GATE_EDGES_LINKED = (0.3, 0.004, 0.02, 0.25)   # (.., of the face width: the spread over which outside the skin the lines are counted; their share that makes hair)
 HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)   # (12/18 root fix: a default again, with HAIR_GATE_EDGES_LINKED. Before it: not a default: even with HAIR_GATE_EDGES_CHIN it moved c034 4.9, c046 2.0, wannago_t000 1.6 off m46; a project
                             # whose strands need it sets (2.0, 3.5, 0.35, 0.6), as ILLIT POP HOLIDAY does) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
                             # the face's outline, the eyes' and lips' edges: "굴곡이나 얼굴 선이 뭉개지고", slide 2) is given back too; never on the fold bands
@@ -13064,7 +13064,9 @@ def _edges_linked(eg: np.ndarray, g: np.ndarray, skin: np.ndarray, wf: float) ->
         return eg
     kb = max(1, int(round(HAIR_GATE_EDGES_LINKED[1] * wf)))
     on = cv2.dilate(on, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kb + 1, 2 * kb + 1)))     # a strand's dashes are one
-    seed = ((g > 0.5) | (skin < 0.05)).astype(np.uint8)
+    # hair outside the skin is many lines close together; a shadow's edge running out of the face (the jaw's onto the neck, beep c034) is one
+    dens = cv2.GaussianBlur((eg > HAIR_GATE_EDGES_LINKED[0]).astype(np.float32), (0, 0), max(1.0, HAIR_GATE_EDGES_LINKED[2] * wf))
+    seed = ((g > 0.5) | ((skin < 0.05) & (dens > HAIR_GATE_EDGES_LINKED[3]))).astype(np.uint8)
     n_, lab = cv2.connectedComponents(on, connectivity=8)
     if n_ <= 1:
         return eg
