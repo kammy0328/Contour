@@ -10252,6 +10252,7 @@ TEXTURE_FINE = 0.004
 TEXTURE_CAP = 0.04
 TEXTURE_NOSE_HL = 0.04      # (12/18, ILLIT POP HOLIDAY review: the nose's highlight pressed flat, c020 c022 c025 c048; 오돌토돌 정리 70 took it, 0 did not)
                             # of the face width round the nose's landmarks (27..35): there 오돌토돌 정리 fills pits only, never lowers a highlight. None = off
+TEXTURE_EDGE_FREE = 0.04   # (12/18, ILLIT c019) inside the face's outline (eroded by this, of the face width) the light's edge does not keep the skin out of the levelling (see the stage); 0 = off
 TEXTURE_FINE_PX = 1.5      # px: the fine cut of the texture levelling is at most the grain's size (None = TEXTURE_FINE of the face width, as before)
 
 
@@ -15302,7 +15303,25 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 elif exY is not None:
                     mt_ = mt_ * (1.0 - exY)
                 if hd_ is not None:
-                    mt_ = mt_ * (1.0 - np.maximum(hd_, he_))
+                    # (TEXTURE_EDGE_FREE, ILLIT c019 f15: the shaded outer cheek by the hair kept all its bumps at 오돌토돌 정리 100) the
+                    # levelling's grey closing and opening keep a step of light and shade by themselves (wider than its bumps): the light's
+                    # edge (he_) is no ground to leave the skin out, only what is compact and dark (hd_)
+                    he2_ = he_
+                    if TEXTURE_EDGE_FREE and he_ is not None and job.face is not None:
+                        # inside the face's outline only (the jaw's points and the brows): a hat's or a collar's pattern and the outline itself
+                        # keep their hold
+                        try:
+                            Lf_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+                            if np.isfinite(Lf_[0:27]).all():
+                                fz2_ = np.zeros((hY, wY), np.uint8)
+                                cv2.fillConvexPoly(fz2_, cv2.convexHull(np.round(Lf_[0:27]).astype(np.int32)), 1)
+                                ke_ = max(3, int(round(float(TEXTURE_EDGE_FREE) * wf)) | 1)
+                                fz2_ = cv2.erode(fz2_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ke_, ke_)))
+                                fz2_ = cv2.GaussianBlur(fz2_.astype(np.float32), (0, 0), max(1.0, ke_ / 3.0))
+                                he2_ = he_ * (1.0 - fz2_)
+                        except Exception:
+                            he2_ = he_
+                    mt_ = mt_ * (1.0 - np.maximum(hd_, he2_))
                 hl_ = None
                 if TEXTURE_NOSE_HL and job.face is not None:
                     try:
