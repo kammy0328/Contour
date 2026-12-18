@@ -1886,7 +1886,7 @@ def body_regions(regions: set, kp: np.ndarray, hand: Optional[np.ndarray], shape
 
 
 NECK_SHADE = True          # the parser's neck counts where the colour model misses a broad stretch of it (shade)
-NECK_DARK = (0.55, 0.75)    # (12/18, ILLIT: thin hair over the neck was taken as neck lines; was 0.40 .. 0.58) of the face's own skin brightness: the neck mask fades out between these (hair, a black top)
+NECK_DARK = (0.40, 0.58)    # (12/18: 0.55 .. 0.75 for ILLIT took sunrise c017's chin line back, 1.7 -> 9.5; the hanging strands are NECK_STRAND's now) of the face's own skin brightness: the neck mask fades out between these (hair, a black top)
 NECK_PARSE_WIDE = 0.25   # (v2 review) of the face width: beside the neck's band, the parser's sure neck counts this far
 NECK_PROB_FLOOR = (0.35, 0.60)          # the skin colour's likeness from which (to which wholly) the neck's band takes a pixel by its colour alone
 NECK_PARSE_EAR = 0.30                    # on a turned face the jaw line (below which the parser's neck counts) runs on past its ends by this (face widths)
@@ -12538,10 +12538,10 @@ def _neck_strands(Y0: np.ndarray, m: np.ndarray, axis, wf: float) -> Optional[np
 # (falling: a lit highlight that lost its colour stays skin); colour blur, feather (of the face width); share taken back). None = off.
 # (12/18, ILLIT POP HOLIDAY review: hair retouched in 14 of 29 cuts) on by default with the values MG SUNRISE rendered with
 HAIR_GATE_ON = (4.0, 12.0, 0.95, 0.75, 1.10, 0.95, 0.006, 0.008, 1.0)
-HAIR_GATE = HAIR_GATE_ON   # the values MG SUNRISE (2611) renders with (the project's engine_const)
+HAIR_GATE = None   # (12/18: as a default it took the chin's lines back on 6 regression cases, c034 2.0 -> 6.5 off the approved; a project sets HAIR_GATE_ON)
 HAIR_GATE_GROW = 0.012      # of the face width: the gate grown over the skin beside the hair before it is feathered (the smoothing bled the strands' edge
                             # into the skin beside them: 008 f110's temple kept a line along the hair's edge)
-HAIR_GATE_STRANDS = 0.03    # (12/18 default) of the face width: thin strands (skin._strand_map) this near the hair the gate found are given back too (a strand lying on
+HAIR_GATE_STRANDS = None    # (12/18: not a default, see HAIR_GATE) of the face width: thin strands (skin._strand_map) this near the hair the gate found are given back too (a strand lying on
 # (12/18, ILLIT POP HOLIDAY c020 f35: a soft, out-of-focus lock lying over the jaw, 6..8 px wide, lightened 10 levels by the smoothing, the texture
 # levelling and the spots together: no colour gate sees it, it has the skin's hue) HAIR_GATE_JOINED: line widths, of the face width: a dark line of
 # about that width that runs into a mass of hair (CREASE_HAIR's test, the brows and eyes not counted as hair) is given back whole. () = off
@@ -12550,7 +12550,7 @@ HAIR_GATE_JOINED = (0.006, 0.012)
 HAIR_GATE_FOREHEAD = None   # (from, to) of the face width above the brows' middle (along the chin -> nose bridge axis): the face's retouch is taken back
                             # from [0] to wholly at [1] (MG SUNRISE: the fringe lies on the forehead in nearly every shot and, lit from behind, has the skin's
                             # colour; 011 f0's fringe strands were smoothed). Only with HAIR_GATE. None = off
-HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)      # (12/18 default) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
+HAIR_GATE_EDGES = None      # (12/18: not a default, see HAIR_GATE; (2.0, 3.5, 0.35, 0.6) with it) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
                             # the face's outline, the eyes' and lips' edges: "굴곡이나 얼굴 선이 뭉개지고", slide 2) is given back too; never on the fold bands
                             # (naso, mouthl), which the fold stages are asked to soften. Only with HAIR_GATE. None = off
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
