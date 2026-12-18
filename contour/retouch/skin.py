@@ -120,6 +120,12 @@ BROW_TH = 0.04        # brow band left out (0.075 left a visible unretouched ban
 EYE_RX, EYE_RY = 0.70, 0.32   # eye ellipse, of the eye's width (was 0.78 x 0.50)
 FEAT_SOFT = 0.012      # of the face width: soft edge of the features in the mask (was 0.05, times 1.6)
 FEAT_GAIN = 1.25
+# ILLIT POP HOLIDAY BTv1 review (12/18, user: pimples below the brows and over the eyes left, the skin round the eyes and between the brows not
+# retouched, c008 c014 c023 c025 c027 c034 c037): the lips' widening (0.03 of the face width, a square) was applied to the whole features mask, the
+# eyes and the brows too, so each eye and its brow became one box from the brow's top to below the eye, and the lid, the brow bone and the skin
+# between were left out of the skin mask. True: only the lips are widened (round), the eyes and the brows keep their own shapes (their hairs and
+# lashes are held by the engine's eye structure and edge holds). False: as before.
+FEAT_LIPS_ONLY = True
 PF_FEAT = 0.01         # parser fill: how far the features are widened (was 0.06)
 PF_FEAT_SOFT = 0.008   # (was 0.02)
 PF_MOUTH = 0.015       # parser fill: the lips' hull widened by this (was 0.12: chin and upper lip fell out)
@@ -244,9 +250,17 @@ def _features_mask(lm: np.ndarray, shape: Tuple[int, int]) -> np.ndarray:
         cv2.polylines(m, [np.round(b).astype(np.int32)], False, 255, th)
     lp = pts[LIPS]
     if np.isfinite(lp).all():
-        cv2.fillPoly(m, [np.round(lp).astype(np.int32)], 255)
-        d = max(1, int(0.03 * Wf)) if Wf else 1
-        m = cv2.dilate(m, np.ones((2 * d + 1, 2 * d + 1), np.uint8)) if d > 1 else m
+        if FEAT_LIPS_ONLY:
+            lm_ = np.zeros((h, w), np.uint8)
+            cv2.fillPoly(lm_, [np.round(lp).astype(np.int32)], 255)
+            d = max(1, int(0.03 * Wf)) if Wf else 1
+            if d > 1:
+                lm_ = cv2.dilate(lm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
+            m = np.maximum(m, lm_)
+        else:
+            cv2.fillPoly(m, [np.round(lp).astype(np.int32)], 255)
+            d = max(1, int(0.03 * Wf)) if Wf else 1
+            m = cv2.dilate(m, np.ones((2 * d + 1, 2 * d + 1), np.uint8)) if d > 1 else m
     ns = pts[NOSTRILS]
     if np.isfinite(ns).all():
         nw = float(np.hypot(*(ns[-1] - ns[0])))
