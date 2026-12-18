@@ -9518,6 +9518,11 @@ def _line_restore(Y: np.ndarray, Ysrc: np.ndarray, H: np.ndarray, sig: float) ->
     return out
 
 
+# (12/18, ILLIT POP HOLIDAY c025 f336: "눈 밑 주름" left: the dark circles' fold fill lifts the under-eye shade to the cheek's level, not its fine
+# lines) the thin lines inside the under-eye zone are filled as creases, by this share of the dark circles' amount; 0: off (as before).
+# UNDER_EYE_LINE_W: of the face width, the line width looked for
+UNDER_EYE_LINES = 0.0           # (off until it is made to find the under-eye arc: on c025 f336 the crease test finds no valley there, 0.25..1.5 levels)
+UNDER_EYE_LINE_W = 0.010
 FROWN_LINES = 1.0     # 0..1: thin frown lines between the brows and across the top of the nose (bunny lines)
 
 
@@ -15330,6 +15335,23 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             mC = M(job.masks["dark"], (hC, wC))
             Cb = _fold_fill(Cb, mC, exC, DARK_CHROMA * k, max(0.8, 0.008 * wf * cs), max(2.0, 0.07 * wf * cs), False)
             Cr = _fold_fill(Cr, mC, exC, DARK_CHROMA * k, max(0.8, 0.008 * wf * cs), max(2.0, 0.07 * wf * cs), False)
+            # (UNDER_EYE_LINES) the fine lines under the eyes, filled with the dark circles' amount: the fold fill lifts the shade, not a line
+            if UNDER_EYE_LINES > 1e-4 and job.face is not None:
+                try:
+                    mue_ = mY.copy()
+                    if exY is not None:
+                        mue_ = mue_ * (1.0 - exY)
+                    try:
+                        lz_ = _lash_zone(exY, job.face, (hY, wY), y_per_src, wf)
+                        if lz_ is not None:
+                            mue_ = mue_ * (1.0 - lz_)
+                    except Exception:
+                        pass
+                    Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mue_, float(np.clip(UNDER_EYE_LINES * k, 0, 1)), max(1.5, UNDER_EYE_LINE_W * wf),
+                                             None, None, feat=feat_dark(job.face, (hY, wY), y_per_src, wf), hair_check=True)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
         # 2c. shine
         if "skinx" in job.masks and v.get("shine", 0) > 1e-4:
             k = float(np.clip(v["shine"], 0, 1))

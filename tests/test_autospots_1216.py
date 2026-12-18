@@ -187,3 +187,12 @@ def test_a_crease_is_no_spot():
     assert dk > AS.DARK_MIN and ln < AS.LINE_MAX
     dk, ln = AS._darkness(lambda q: line, lambda q: face, p)
     assert dk > AS.DARK_MIN and ln > AS.LINE_MAX
+
+
+def test_a_mole_is_put_on_as_a_keep_mark_held_on_every_frame():
+    d = _scan(hair_peak=False, mole=0.9)
+    pp = SimpleNamespace(face_marks=[])
+    cut = SimpleNamespace(params_for=lambda pid: pp)
+    AS.put_marks(cut, SimpleNamespace(store=_Store()), d)
+    assert len(pp.face_marks) == 1 and pp.face_marks[0]["kind"] == "keep"
+    assert all(len(v) == 3 and v[2] == 1.0 for v in pp.face_marks[0]["path"].values())

@@ -37,6 +37,9 @@ SUPPORT_MIN = 3
 SKIN_MIN = 0.85
 SKIN_REACH = 0.03           # x the face width: the skin mask's least within this of the place
 MOLE = (3, 0.5)
+MOLE_HOLD = True            # (12/18, ILLIT c040: the cheek mole beside the nose faded on the frames where it was small and soft, f60..f72, and was held
+                            # from f78) a track taken for a mole is put on as a keep mark followed through the shot: held on every frame. False: a mole
+                            # was only not removed (each frame's own mole test still decided)
 SIZE_MAX = 0.11             # x the face width: the place's score blob (the strongest score's half-height, the median over the frames that found it) no
                             # wider than this: beep c038's pimple 0.056..0.073 (0.07 left it out: j3169a), the hollow under beep c046's lower lip 0.12
 FOLD_MAX = 0.5              # the face's own round shading (detect.fold_zone: the folds from the nose's wings past the mouth's corners, the hollow between
@@ -399,6 +402,12 @@ def keep_choices(old: Optional[dict], new: dict) -> dict:
     return new
 
 
+def kept(tr: dict) -> bool:
+    """A track left as it is: the operator's "keep", or the engine's own choice of a mole."""
+    c = tr.get("choice")
+    return c == "keep" or (c is None and bool(tr.get("mole")))
+
+
 def removed(tr: dict) -> bool:
     c = tr.get("choice")
     return c == "remove" or (c is None and not tr.get("mole"))
@@ -411,7 +420,7 @@ def put_marks(cut, tracker, data: dict) -> list:
     back = []
     by_pid: Dict[int, list] = {}
     for tr in data.get("tracks", []):
-        if removed(tr):
+        if removed(tr) or (MOLE_HOLD and kept(tr)):
             by_pid.setdefault(int(tr["pid"]), []).append(tr)
     for pid, trs in by_pid.items():
         try:
@@ -436,6 +445,11 @@ def put_marks(cut, tracker, data: dict) -> list:
             fm["t0"], fm["t1"] = 0, -1
             fm["note"] = "auto"
             fm["path"] = {q: list(v) for q, v in tr["path"].items()}
+            if not removed(tr):
+                # (MOLE_HOLD) a mole, or a spot the operator keeps: held as it is on every frame it was followed on, however faint it is there
+                # (a keep mark that turned off where the spot is faint let the blemish fill take it: ILLIT c040 f60..f72)
+                fm["kind"] = "keep"
+                fm["path"] = {q: [float(v[0]), float(v[1]), 1.0] for q, v in tr["path"].items()}
             add.append(fm)
         if add:
             back.append((pp, old))
