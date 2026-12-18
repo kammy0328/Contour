@@ -12555,7 +12555,11 @@ HAIR_GATE_FOREHEAD = None   # (from, to) of the face width above the brows' midd
 # took the lines of the chins and under the lips back (c034 6.8 off m46, c046 3.3, prep_046 0.7). HAIR_GATE_EDGES_CHIN: of the face width, how far
 # round the lower face (the jaw from 4 to 12, the nose's base, the mouth) the rule is left out; None: everywhere (as before 12/18)
 HAIR_GATE_EDGES_CHIN = 0.04
-HAIR_GATE_EDGES = None      # (12/18: not a default: even with HAIR_GATE_EDGES_CHIN it moved c034 4.9, c046 2.0, wannago_t000 1.6 off m46; a project
+# (12/18, root fix) the edge rule could not tell a strand from a crease: both are oriented lines far stronger than the skin's texture. A strand runs
+# into the hair (what the colour gate takes for hair, or out of the skin); a crease begins and ends in the skin. (threshold of the rule's 0..1,
+# of the face width: gaps bridged). None: every line, as before
+HAIR_GATE_EDGES_LINKED = (0.3, 0.004)
+HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)   # (12/18 root fix: a default again, with HAIR_GATE_EDGES_LINKED. Before it: not a default: even with HAIR_GATE_EDGES_CHIN it moved c034 4.9, c046 2.0, wannago_t000 1.6 off m46; a project
                             # whose strands need it sets (2.0, 3.5, 0.35, 0.6), as ILLIT POP HOLIDAY does) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
                             # the face's outline, the eyes' and lips' edges: "굴곡이나 얼굴 선이 뭉개지고", slide 2) is given back too; never on the fold bands
                             # (naso, mouthl), which the fold stages are asked to soften. Only with HAIR_GATE. None = off
@@ -13046,6 +13050,25 @@ def _edge_gate(Y: np.ndarray, skin: np.ndarray, wf: float, rng=None) -> Optional
     return (_ss(e0, e1, E / ref) * _ss(k0, k1, coh)).astype(np.float32)
 
 
+def _edges_linked(eg: np.ndarray, g: np.ndarray, skin: np.ndarray, wf: float) -> np.ndarray:
+    """(HAIR_GATE_EDGES_LINKED) the edge rule's structure kept only where it runs on, unbroken, into hair: into what the colour gate took for
+    hair (g) or out of the face's skin altogether. A strand comes from the hair; a crease (the chin's, under the lip, the neck's) begins and ends
+    in the skin."""
+    on = (eg > HAIR_GATE_EDGES_LINKED[0]).astype(np.uint8)
+    if not on.any():
+        return eg
+    kb = max(1, int(round(HAIR_GATE_EDGES_LINKED[1] * wf)))
+    on = cv2.dilate(on, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kb + 1, 2 * kb + 1)))     # a strand's dashes are one
+    seed = ((g > 0.5) | (skin < 0.05)).astype(np.uint8)
+    n_, lab = cv2.connectedComponents(on, connectivity=8)
+    if n_ <= 1:
+        return eg
+    hit = np.unique(lab[(seed > 0) & (on > 0)])
+    keep = np.isin(lab, hit[hit > 0]).astype(np.float32)
+    keep = cv2.GaussianBlur(keep, (0, 0), max(1.0, 0.004 * wf))
+    return (eg * np.clip(keep, 0, 1)).astype(np.float32)
+
+
 def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=None, dY0=None):
     """HAIR_GATE: every face's retouch given back where the colour is not its skin's (see the constant)."""
     hY, wY = Y.shape
@@ -13086,6 +13109,8 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                         kcz_ = max(3, int(round(2 * wcz_)) | 1)
                         cz_ = cv2.GaussianBlur(cv2.dilate(cz_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kcz_, kcz_))).astype(np.float32), (0, 0), max(1.0, 0.5 * wcz_))
                         eg_ = eg_ * (1.0 - np.clip(cz_, 0, 1))
+                if eg_ is not None and HAIR_GATE_EDGES_LINKED:
+                    eg_ = _edges_linked(eg_, g, mC[c0:c1, d0:d1], wf * wC / wY)
                 if eg_ is not None:
                     for fk_ in ("naso", "mouthl"):
                         if fk_ in job.masks:
