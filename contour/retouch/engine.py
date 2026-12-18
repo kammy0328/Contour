@@ -12551,7 +12551,11 @@ HAIR_GATE_JOINED = (0.006, 0.012)
 HAIR_GATE_FOREHEAD = None   # (from, to) of the face width above the brows' middle (along the chin -> nose bridge axis): the face's retouch is taken back
                             # from [0] to wholly at [1] (MG SUNRISE: the fringe lies on the forehead in nearly every shot and, lit from behind, has the skin's
                             # colour; 011 f0's fringe strands were smoothed). Only with HAIR_GATE. None = off
-HAIR_GATE_EDGES = None      # (12/18: not a default, see HAIR_GATE; (2.0, 3.5, 0.35, 0.6) with it) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
+# (12/18) the edge rule is what keeps ILLIT's long strands over the necks (c025 f255, c027 f23: lifted again without it); on the regression set it
+# took the lines of the chins and under the lips back (c034 6.8 off m46, c046 3.3, prep_046 0.7). HAIR_GATE_EDGES_CHIN: of the face width, how far
+# round the lower face (the jaw from 4 to 12, the nose's base, the mouth) the rule is left out; None: everywhere (as before 12/18)
+HAIR_GATE_EDGES_CHIN = 0.04
+HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)      # (12/18 default, with HAIR_GATE_EDGES_CHIN) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
                             # the face's outline, the eyes' and lips' edges: "굴곡이나 얼굴 선이 뭉개지고", slide 2) is given back too; never on the fold bands
                             # (naso, mouthl), which the fold stages are asked to soften. Only with HAIR_GATE. None = off
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
@@ -13070,6 +13074,17 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
         if HAIR_GATE_EDGES is not None:
             try:
                 eg_ = _edge_gate(Ys[c0:c1, d0:d1].astype(np.float32), mC[c0:c1, d0:d1], wf * wC / wY)
+                if eg_ is not None and HAIR_GATE_EDGES_CHIN is not None and job.face is not None:
+                    # (HAIR_GATE_EDGES_CHIN) the chin's and the mouth's lines are no strands
+                    Lc_ = np.asarray(job.face, np.float64)[:, :2] * (y_per_src * wC / wY) - [d0, c0]
+                    ix_ = list(range(4, 13)) + list(range(31, 36)) + list(range(48, 60))
+                    if Lc_.shape[0] >= 68 and np.isfinite(Lc_[ix_]).all():
+                        cz_ = np.zeros(eg_.shape, np.uint8)
+                        cv2.fillConvexPoly(cz_, np.round(cv2.convexHull(Lc_[ix_].astype(np.float32))).astype(np.int32), 1)
+                        wcz_ = float(HAIR_GATE_EDGES_CHIN) * wf * wC / wY
+                        kcz_ = max(3, int(round(2 * wcz_)) | 1)
+                        cz_ = cv2.GaussianBlur(cv2.dilate(cz_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kcz_, kcz_))).astype(np.float32), (0, 0), max(1.0, 0.5 * wcz_))
+                        eg_ = eg_ * (1.0 - np.clip(cz_, 0, 1))
                 if eg_ is not None:
                     for fk_ in ("naso", "mouthl"):
                         if fk_ in job.masks:
