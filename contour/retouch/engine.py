@@ -12538,10 +12538,11 @@ def _neck_strands(Y0: np.ndarray, m: np.ndarray, axis, wf: float) -> Optional[np
 # (falling: a lit highlight that lost its colour stays skin); colour blur, feather (of the face width); share taken back). None = off.
 # (12/18, ILLIT POP HOLIDAY review: hair retouched in 14 of 29 cuts) on by default with the values MG SUNRISE rendered with
 HAIR_GATE_ON = (4.0, 12.0, 0.95, 0.75, 1.10, 0.95, 0.006, 0.008, 1.0)
-HAIR_GATE = None   # (12/18: as a default it took the chin's lines back on 6 regression cases, c034 2.0 -> 6.5 off the approved; a project sets HAIR_GATE_ON)
+HAIR_GATE = HAIR_GATE_ON   # (12/18 default: ILLIT's long hair over the necks was lifted without it. The chin cases' lines were taken back by
+                           # HAIR_GATE_EDGES alone, which stays off: c034 vs m46 0.77 with the gate and strands, 6.8 with the edges too)
 HAIR_GATE_GROW = 0.012      # of the face width: the gate grown over the skin beside the hair before it is feathered (the smoothing bled the strands' edge
                             # into the skin beside them: 008 f110's temple kept a line along the hair's edge)
-HAIR_GATE_STRANDS = None    # (12/18: not a default, see HAIR_GATE) of the face width: thin strands (skin._strand_map) this near the hair the gate found are given back too (a strand lying on
+HAIR_GATE_STRANDS = 0.03    # (12/18 default, see HAIR_GATE) of the face width: thin strands (skin._strand_map) this near the hair the gate found are given back too (a strand lying on
 # (12/18, ILLIT POP HOLIDAY c020 f35: a soft, out-of-focus lock lying over the jaw, 6..8 px wide, lightened 10 levels by the smoothing, the texture
 # levelling and the spots together: no colour gate sees it, it has the skin's hue) HAIR_GATE_JOINED: line widths, of the face width: a dark line of
 # about that width that runs into a mass of hair (CREASE_HAIR's test, the brows and eyes not counted as hair) is given back whole. () = off
