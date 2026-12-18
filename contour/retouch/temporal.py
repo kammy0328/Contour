@@ -32,6 +32,9 @@ STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01
                              # median took; the trust is laid on softly, and this frame's retouch goes to the median only where it stands off it
                              # by more than STEADY_MIN (a few levels between frames is no blink, and a patchwork of them showed). A blink (c087 f32:
                              # +14 / -12 levels, a change the neighbours have neither there nor where the flow says) still goes. False: as before.
+# (12/18, root fix for ILLIT's shaking necks, c008 c014 c027: the neck lines' fill differs a little from frame to frame and over two or three
+# frames, which a median of three (one before, one after) does not take out) the frames steadied over: 3 (one each side, as before) or 5
+STEADY_WIN = 5
 STEADY_MIN = (0.3, 1.0)      # (12/18, ILLIT: the neck shook and the brows flickered by 1..3 levels; was 1.0, 3.5) (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
 
 
@@ -152,38 +155,133 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
     return res
 
 
-class Steadier:
-    """Frames in order -> the same frames out, each (but the first and the last) with steady() laid on it. push(t, src, out) gives back the frames
-    ready to write [(t, planes)], flush() the rest."""
+def steady_win(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv: float) -> List[np.ndarray]:
+    """steady() over any odd number of frames (the middle one's retouch taken towards the median of all of them, carried by the flow); three
+    frames go to steady() itself."""
+    n = len(src)
+    if n == 3:
+        return steady(src, out, subs, maxv)
+    m = n // 2
+    S1, O1 = src[m], out[m]
+    if not STEADY or n < 3:
+        return O1
+    eps = STEADY_EPS * float(maxv if maxv else 1.0)
+    ch = np.zeros(np.asarray(S1[0]).shape, bool)
+    for k in range(n):
+        ch |= np.abs(np.asarray(out[k][0], np.float32) - np.asarray(src[k][0], np.float32)) > eps
+    bx = _box(ch, STEADY_PAD)
+    if bx is None:
+        return O1
+    y0, y1, x0, x1 = bx
+    f = min(1.0, STEADY_FLOW_W / float(max(1, x1 - x0)))
+    hw = (max(8, int(round((x1 - x0) * f))), max(8, int(round((y1 - y0) * f))))
+    L = [_u8(cv2.GaussianBlur(cv2.resize(_luma(src[k], maxv)[y0:y1, x0:x1], hw, interpolation=cv2.INTER_AREA), (0, 0), 0.7)) for k in range(n)]
+    pulls = {}
+    for k in range(n):
+        if k == m:
+            continue
+        fw = _flow(L[m], L[k])
+        bw = _flow(L[k], L[m])
+        tr = _trust(fw, bw, STEADY_FB * (1.0 + 0.5 * (abs(k - m) - 1)))
+        tr = cv2.erode(tr, np.ones((3, 3), np.uint8))
+        tr = cv2.GaussianBlur(tr, (0, 0), 1.5) * tr
+        pulls[k] = (fw, tr)
+    res = []
+    near = {}
+    pick = wgt = None
+    for i, (P1, Q1) in enumerate(zip(S1, O1)):
+        P1 = np.asarray(P1)
+        sx, sy = subs[i] if subs and i < len(subs) else (1, 1)
+        py0, py1, px0, px1 = y0 // sy, -(-y1 // sy), x0 // sx, -(-x1 // sx)
+        pw, ph = px1 - px0, py1 - py0
+        d1 = np.asarray(Q1, np.float32)[py0:py1, px0:px1] - P1[py0:py1, px0:px1].astype(np.float32)
+        ds = []
+        for k in range(n):
+            if k == m:
+                ds.append(d1)
+                continue
+            fw, tr = pulls[k]
+            fl = cv2.resize(fw, (pw, ph), interpolation=cv2.INTER_LINEAR)
+            fl[..., 0] *= pw / float(fw.shape[1])
+            fl[..., 1] *= ph / float(fw.shape[0])
+            trp = cv2.resize(tr, (pw, ph), interpolation=cv2.INTER_LINEAR)
+            dk0 = np.asarray(out[k][i], np.float32)[py0:py1, px0:px1] - np.asarray(src[k][i], np.float32)[py0:py1, px0:px1]
+            dk = _pull(dk0, fl)
+            if i == 0 or k not in near:
+                near[k] = (np.abs(dk0 - d1) < np.abs(dk - d1)).astype(np.float32)
+            nr = near[k] if near[k].shape == d1.shape else cv2.resize(near[k], (pw, ph), interpolation=cv2.INTER_NEAREST)
+            dk = nr * dk0 + (1.0 - nr) * dk
+            ds.append(trp * dk + (1.0 - trp) * d1)
+        st = np.stack(ds, 0)
+        if i == 0 or pick is None:
+            med = np.median(st, 0)
+            pick = np.argmin(np.abs(st - med[None]), 0).astype(np.uint8)
+            lv = float(maxv if maxv else 1.0) / 255.0
+            dev = cv2.GaussianBlur(np.abs(d1 - med) / lv, (0, 0), 1.5)
+            wgt = np.clip((dev - STEADY_MIN[0]) / max(1e-6, STEADY_MIN[1] - STEADY_MIN[0]), 0.0, 1.0).astype(np.float32)
+            wgt = wgt * wgt * (3.0 - 2.0 * wgt)
+        pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
+        wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
+        sel = np.take_along_axis(st, pk[None].astype(np.int64), 0)[0]
+        med = d1 + wk * (sel - d1)
+        o = np.array(Q1, copy=True)
+        v = P1[py0:py1, px0:px1].astype(np.float32) + med
+        if np.issubdtype(o.dtype, np.integer):
+            v = np.clip(np.round(v), 0, float(maxv))
+        o[py0:py1, px0:px1] = v.astype(o.dtype)
+        res.append(o)
+    return res
 
-    def __init__(self, subs, maxv: float):
+
+class Steadier:
+    """Frames in order -> the same frames out, each steadied over STEADY_WIN frames (fewer at a run's ends: a frame k from either end takes k
+    each side). push(t, src, out) gives back the frames ready to write [(t, planes)], flush() the rest."""
+
+    def __init__(self, subs, maxv: float, win: Optional[int] = None):
         self.subs, self.maxv = subs, maxv
-        self.buf = []                                # [(t, src, out)]
-        self.first = True
+        self.half = max(1, int(win if win is not None else STEADY_WIN) // 2)
+        self.frames = []                             # [(t, src, out)] of the current run, from its position p0
+        self.p0 = 0
+        self.next = 0                                # the run's position of the next frame to give back
+
+    def _emit(self, p: int, r: int):
+        i = p - self.p0
+        t, s, o = self.frames[i]
+        if r <= 0:
+            return (t, o)
+        win = self.frames[i - r:i + r + 1]
+        try:
+            return (t, steady_win([w[1] for w in win], [w[2] for w in win], self.subs, self.maxv))
+        except Exception:
+            return (t, o)
+
+    def _trim(self):
+        keep_from = self.next - self.half
+        while self.frames and self.p0 < keep_from:
+            self.frames.pop(0)
+            self.p0 += 1
 
     def push(self, t: int, src, out) -> List[Tuple[int, list]]:
-        self.buf.append((t, src, out))
         ready = []
-        if self.first:
-            self.first = False
-            ready.append((t, out))                   # the first frame: as it came (kept for the next one's neighbour)
-            return ready
-        if len(self.buf) >= 3:
-            (ta, sa, oa), (tb, sb, ob), (tc, sc, oc) = self.buf[-3:]
-            if tb == ta + 1 and tc == tb + 1:
-                try:
-                    ready.append((tb, steady([sa, sb, sc], [oa, ob, oc], self.subs, self.maxv)))
-                except Exception:
-                    ready.append((tb, ob))
-            else:
-                ready.append((tb, ob))
-            self.buf = self.buf[-2:]
+        if self.frames and t != self.frames[-1][0] + 1:
+            ready += self.flush()
+        self.frames.append((t, src, out))
+        last = self.p0 + len(self.frames) - 1
+        while True:
+            p = self.next
+            r = min(p, self.half)
+            if p + r > last:
+                break
+            ready.append(self._emit(p, r))
+            self.next += 1
+            self._trim()
         return ready
 
     def flush(self) -> List[Tuple[int, list]]:
-        if len(self.buf) >= 2:
-            t, s, o = self.buf[-1]
-            self.buf = []
-            return [(t, o)]
-        self.buf = []
-        return []
+        ready = []
+        if self.frames:
+            last = self.p0 + len(self.frames) - 1
+            for p in range(self.next, last + 1):
+                ready.append(self._emit(p, min(p, self.half, last - p)))
+        self.frames, self.p0, self.next = [], 0, 0
+        return ready
