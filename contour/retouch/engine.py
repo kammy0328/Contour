@@ -13482,7 +13482,7 @@ _RED_DBG = None
 # darker than the lid round it (`scab` levels, over the whole zone: `scab_zone`) or redder, round and small; the lashes and the brow's hairs are
 # far darker and long (left by `far` with a small margin and by `long`); the skin there is what looks like skin (`outline`). None = off.
 LID_SPOTS = {"*": {}}
-LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, brow_dark=(0.85, 0.05), outline=True, cap_down=0.04, scab=(3.0, 6.0), reach=3.5, scab_zone=True, far_margin=0.006, lift_red=1.0, size=0.03,
+LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, brow_dark=(0.85, 0.05), outline=True, cap_down=0.08, heads=4.0, scab=(3.0, 6.0), reach=3.5, scab_zone=True, far_margin=0.006, lift_red=1.0, size=0.03,
                     blob=(0.005, 0.3, 0.8, 15.0, 0.06, 0.5, 0.012))
 
 
@@ -13819,6 +13819,25 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
                     continue                                            # (long and thin: a crease, a rim)
             keep[i] = True
         K = keep[lab]
+        hl_ = c.get("heads")
+        if hl_ and K.any():
+            # (LID_SPOTS, c023 f10, c008 f22: a whitehead: the pimple's red base was taken and its bright tip stayed, a white dot) what stands
+            # brighter than the skin right round it (an opening at the spot's size: `heads` levels) within half a spot size of a spot found
+            # is the spot's own tip
+            # (on the picture itself: the tip is a few pixels, the smoothed picture has lost it)
+            kh_ = max(2, int(round(0.25 * s_)))
+            op_ = cv2.morphologyEx(np.ascontiguousarray(Yz), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kh_ + 1, 2 * kh_ + 1)))
+            th_ = (Yz - op_) * 219.0
+            kn_ = max(1, int(round(0.5 * s_)))
+            hm_ = (th_ > float(hl_)) & (cv2.dilate(K.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kn_ + 1, 2 * kn_ + 1))) > 0)
+            if hm_.any():
+                K = K | hm_
+                hs_ = np.clip(cv2.GaussianBlur(cv2.dilate(hm_.astype(np.float32), np.ones((3, 3), np.uint8)), (0, 0), 1.0) * 1.5, 0.0, 1.0)
+                hd_down_ = hs_ * np.clip(op_ - Yz, -float(c.get("cap_down", 0.04)), 0.0)
+            else:
+                hd_down_ = None
+        else:
+            hd_down_ = None
         if Kh_ is not None:
             K = K | Kh_
         if not K.any():
@@ -13850,6 +13869,8 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
             ref_ = cv2.GaussianBlur(cv2.morphologyEx(cv2.morphologyEx(Ys, cv2.MORPH_CLOSE, se_), cv2.MORPH_OPEN, se_), (0, 0), max(1.0, 0.25 * s_))
             fY_ = np.maximum(fY_, ref_)
         dY = np.clip(fY_ - Ys, -float(c.get("cap_down", 0.0)), float(c.get("cap", 0.08))) * float(c.get("lift", 1.0))
+        if hd_down_ is not None:
+            dY = dY + hd_down_                  # (the whitehead's tip brought down to the skin, on the picture's own detail)
         if c.get("scab_zone") and rY_ is not None:
             # (c034: the skin round a brow's edge is brighter than the edge by far more than any spot's depth) a spot is lifted by no more than
             # it lies under the skin right round it (its own depth, the closing's), and a little
