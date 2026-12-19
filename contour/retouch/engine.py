@@ -10264,6 +10264,7 @@ TEXTURE_FINE = 0.004
 TEXTURE_CAP = 0.04
 TEXTURE_NOSE_HL = 0.04      # (12/18, ILLIT POP HOLIDAY review: the nose's highlight pressed flat, c020 c022 c025 c048; 오돌토돌 정리 70 took it, 0 did not)
                             # of the face width round the nose's landmarks (27..35): there 오돌토돌 정리 fills pits only, never lowers a highlight. None = off
+TEXTURE_SMOOTH_IN = True   # (12/19, ILLIT c019) the levelling's base smoothed over the skin only, not across the outline
 TEXTURE_ALONE = 0.25   # (12/19, ILLIT c019) a lone pit or knob is levelled in full, not by half: the closing's share follows the pits round a pixel (blurred over this share of the bumps' widest size); 0 = the middle, as before
 TEXTURE_REACH = (0.03, 0.25, 0.45)   # (12/19, ILLIT c019) the levelling past the skin mask's edge: (reach, of the face width; hair below this share of the skin's brightness round it; skin in full from this); None = off
 TEXTURE_EDGE_FREE = 0.04   # (12/18, ILLIT c019) inside the face's outline (eroded by this, of the face width) the light's edge does not keep the skin out of the levelling (see the stage); 0 = off
@@ -10688,7 +10689,15 @@ def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine:
         p_ = cv2.GaussianBlur(C_ - yc, (0, 0), sa_)
         q_ = cv2.GaussianBlur(yc - O_, (0, 0), sa_)
         a_ = p_ / np.maximum(p_ + q_, 1e-6)
-        B = cv2.GaussianBlur(O_ + (C_ - O_) * a_, (0, 0), max(1.0, TEXTURE_SMOOTH * wf))
+        B = O_ + (C_ - O_) * a_
+        sb_ = max(1.0, TEXTURE_SMOOTH * wf)
+        if TEXTURE_SMOOTH_IN:
+            # (TEXTURE_SMOOTH_IN, 12/19 ILLIT c019 "Fix4에서 볼 외곽쪽 밝아진 오류": the base smoothed across the face's outline took the hair's
+            # dark into the cheek's edge and the cheek's light into the hair's) the base is smoothed over the skin only (normalised by the mask)
+            w_ = np.clip(mc * 4.0, 0, 1)
+            B = np.where(w_ > 1e-3, cv2.GaussianBlur(B * w_, (0, 0), sb_) / np.maximum(cv2.GaussianBlur(w_, (0, 0), sb_), 1e-3), B)
+        else:
+            B = cv2.GaussianBlur(B, (0, 0), sb_)
     else:
         B = _bump_base(yc, D, TEXTURE_SMOOTH * wf)
     # (client's 1st PV feedback 11/28, c023 f0 ~ 2 "화장한 부분에 색이 조금 깨집니다": the made-up chin's fine streaks, 3 px on a face 880 px wide,
