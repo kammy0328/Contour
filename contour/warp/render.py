@@ -153,7 +153,14 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         except Exception:
             import traceback
             traceback.print_exc()
-        rep = _render_cut(project, cut, tracker, out, progress, cancel, ext_writer, preview)
+        auto_back, auto_note = _auto_spots(cut, tracker, out, progress, cancel)
+        try:
+            rep = _render_cut(project, cut, tracker, out, progress, cancel, ext_writer, preview)
+        finally:
+            from ..retouch import autospots as AS
+            AS.restore(auto_back)
+        if auto_note:
+            rep.warnings.append(auto_note)
         try:
             rep.accel = (rep.accel + " · " if rep.accel else "") + PF.summary()
         except Exception:
@@ -171,6 +178,53 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
             MG.restore()
         except Exception:
             pass
+
+
+def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = None, cancel: Optional[Callable[[], bool]] = None):
+    """(12/16) retouch.autospots: the spots found and followed through the shot put on the cut's people as followed face marks for this render
+    (given back after it). Returns (what to give back, a line for the report or "")."""
+    from ..retouch import autospots as AS
+    if not AS.AUTO_SPOTS or cut is None or tracker is None or getattr(tracker, "store", None) is None \
+            or not getattr(tracker.store, "has_face", False):
+        return [], ""
+    try:
+        a, b = cut.work_range
+        persons = sorted(int(p_.id) for p_ in cut.targets())
+        old = AS.load(tracker)
+        data, note = old, ""
+        if not AS.current(old, a, b, persons):
+            pf = _proc_format(cut, out)
+            from ..retouch import prepcache as PCACHE
+            w_ = []
+            pc = PCACHE.reader_for_render(cut, a, b, w_)
+
+            def prep(t_):
+                if pc is not None:
+                    ok_, rf_ = pc.get(t_)
+                    if ok_:
+                        return RE.late(rf_, tracker)
+                return RE.prepare(cut, tracker, t_)
+            rd = M.FrameReader(cut.info, a, b - a, pf, prefetch=2)
+            try:
+                data = AS.scan(cut, tracker, rd.read, pf, a, b, prep, progress, cancel)
+            finally:
+                rd.close()
+            if data is None:
+                return [], ""
+            data = AS.keep_choices(old, data)
+            note = "자동 잡티: %d곳 찾음 (%.0f초)" % (len(data["tracks"]), data.get("seconds", 0))
+            try:
+                AS.save(tracker, data)
+            except Exception as e_:          # (a read-only analysis folder: used for this render, looked for again next time)
+                note += " (저장 못 함: " + str(e_)[:60] + ")"
+        back = AS.put_marks(cut, tracker, data)
+        n_rm = sum(1 for tr in data.get("tracks", []) if AS.removed(tr))
+        n_kp = len(data.get("tracks", [])) - n_rm
+        return back, (note + " · " if note else "자동 잡티: ") + "지움 %d, 유지 %d" % (n_rm, n_kp)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return [], "자동 잡티: 찾지 못해 건너뜀 (" + str(e)[:120] + ")"
 
 
 def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progress: Progress = None,

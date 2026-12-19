@@ -48,6 +48,26 @@ SMALL_GAIN = 1.35           # how many times further above the texture a 3 px sp
 RED_SPOT_MAX = 0.07          # of the face width: a red blot up to this across is looked at as a possible pimple
 RED_THING = (0.12, 0.18)     # hue off the skin's toward red: a small blot this far off is a thing (paint, a gem), not skin
 SHADE_FROM = 0.45           # share of the largest spot size from which the face's own round shade is not a dark spot
+# a dark spot is darker than the skin on every side of it; the foot of a shade (the cheek turning away beside the
+# nose, the hollow by the eye's corner) is dark against its lighter side only, and filling it to the skin "beside
+# it" lifts the shade as a round light patch (beep c038 f52..f56, 12/14). Of ALL_ROUND_N places on a ring round the
+# spot (ALL_ROUND_RING spot sizes out), the ALL_ROUND_RANK-th darkest must still be lighter than the spot by this
+# share of the spot's depth (two darker places may be other spots beside it; a shade's darker side takes three).
+# None: no such test (as before 12/14)
+ALL_ROUND = (-0.05, 0.20)
+ALL_ROUND_N = 8
+ALL_ROUND_RANK = 3
+ALL_ROUND_RING = 1.0
+# a spot's darkness is its own: the skin just outside it (one spot size out) is as light as the skin further out. The
+# deepest place of a hollow (the shade between the nose and the cheek on a turned head, the hollow by the mouth's
+# corner) is darker than the skin all round it too, but the skin goes on getting lighter away from it: HOLLOW_RING
+# spot sizes out it is this many times further above the place than one size out (a spot: about 1; c038's hollow
+# 3.7..4.6, its spots 0.8..1.3). Looked at from HOLLOW_FROM of the largest spot size up: a smaller size's ring lies on
+# a larger spot's own skirt. None: no such test (as before 12/14)
+HOLLOW = (1.6, 2.4)
+HOLLOW_RING = 3.0
+HOLLOW_FROM = 0.45
+GATE_REACH = 0.75           # of the spot size: how far from a place's strongest score the two tests' verdict on it holds
 BUMP_SIZE_MAX = 1.0         # share of the largest spot size up to which bumps are looked for
 LINE_LEN = 0.05             # of the face width: a neck line is at least this long (shorter marks are texture)
 FOLD_LEN = 0.12
@@ -55,8 +75,8 @@ LINE_DOWN = (0.2, 0.45)      # |cos| between a line's normal and the neck's axis
 LINE_DEEP = 0.2             # a valley this much darker than the skin anywhere along its run is a thing, not a skin line
 RUN_GAP = 0.01              # of the face width: gaps this long in a valley's run are bridged
 TWO_SIDED = (0.3, 0.65)      # share of a valley's depth it must also have against its darker side (a shadow's foot has none)
-BUMP_MAX = (0.16, 0.26)     # a bright dot this much over the skin (relative) is glitter, a glint, a drop: not a bump
-NET_KEEP_RULE_BUMP = False  # True: with the learned detector (large faces) the rule detector's raised spots are kept too (the net missed a lit bump, IWALY c029 f4)
+BUMP_MAX = (0.22, 0.34)     # a bright dot this much over the skin (relative) is glitter, a glint, a drop: not a bump
+NET_KEEP_RULE_BUMP = True  # True: with the learned detector (large faces) the rule detector's raised spots are kept too (the net missed a lit bump, IWALY c029 f4)
 GLINT = (0.22, 0.40)        # a small bright dot this much over the skin (relative) is protected from every fill (a glint, glitter)
 DARK_MAX = (0.45, 0.65)     # a dot this much darker than the skin is a thing (a stud, a painted dot), not a blemish
 
@@ -137,6 +157,58 @@ def _roi(m: np.ndarray, pad: int) -> Optional[Tuple[int, int, int, int]]:
     return max(0, int(ys[0]) - pad), min(h, int(ys[-1]) + 1 + pad), max(0, int(xs[0]) - pad), min(w, int(xs[-1]) + 1 + pad)
 
 
+def _all_round(roi: np.ndarray, mm: np.ndarray, Ys: np.ndarray, D: np.ndarray, s: float) -> np.ndarray:
+    """1 where the place is darker than the skin on every side of it (see ALL_ROUND), 0 at the foot of a shade.
+    roi: the picture, mm: the skin, Ys: the picture at the spot's size, D: the depth under the local level."""
+    n = int(ALL_ROUND_N)
+    r = float(ALL_ROUND_RING) * s
+    pad = int(np.ceil(r)) + 1
+    h, w = roi.shape
+    # the sides' own level, not their grain
+    Yp = cv2.copyMakeBorder(cv2.GaussianBlur(roi, (0, 0), max(0.8, 0.35 * s)), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    Mp = cv2.copyMakeBorder(mm, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    side = np.empty((n,) + roi.shape, np.float32)
+    for k in range(n):
+        a = 2.0 * np.pi * k / n
+        dx, dy = int(round(np.cos(a) * r)), int(round(np.sin(a) * r))
+        v = Yp[pad + dy:pad + dy + h, pad + dx:pad + dx + w] - Ys
+        # no skin there: that side says nothing (the skin's own edge is `inner`'s matter)
+        side[k] = np.where(Mp[pad + dy:pad + dy + h, pad + dx:pad + dx + w] > 0.5, v, np.inf)
+    k_ = min(n, max(1, int(ALL_ROUND_RANK))) - 1
+    low = np.partition(side, k_, axis=0)[k_]
+    g = _ss(ALL_ROUND[0], ALL_ROUND[1], np.where(np.isfinite(low), low, 1.0) / np.maximum(D, 1e-4))
+    return np.where(np.isfinite(low), g, 1.0).astype(np.float32)
+
+
+def _ring(Yp: np.ndarray, Mp: np.ndarray, pad: int, shape, r: float, n: int):
+    """the skin's mean level on a ring of radius r round every pixel (n places), and the share of them on skin"""
+    h, w = shape
+    acc = np.zeros(shape, np.float32)
+    cnt = np.zeros(shape, np.float32)
+    for k in range(n):
+        a = 2.0 * np.pi * k / n
+        dx, dy = int(round(np.cos(a) * r)), int(round(np.sin(a) * r))
+        m = (Mp[pad + dy:pad + dy + h, pad + dx:pad + dx + w] > 0.5).astype(np.float32)
+        acc += Yp[pad + dy:pad + dy + h, pad + dx:pad + dx + w] * m
+        cnt += m
+    return acc / np.maximum(cnt, 1.0), cnt / n
+
+
+def _own_dark(roi: np.ndarray, mm: np.ndarray, Ys: np.ndarray, s: float) -> np.ndarray:
+    """1 where the place's darkness ends at its own size (a spot), 0 where the skin goes on getting lighter away from
+    it (the deepest place of a hollow): see HOLLOW."""
+    far = float(HOLLOW_RING) * s
+    pad = int(np.ceil(far)) + 1
+    Yp = cv2.copyMakeBorder(cv2.GaussianBlur(roi, (0, 0), max(0.8, 0.35 * s)), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    Mp = cv2.copyMakeBorder(mm, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    near, n1 = _ring(Yp, Mp, pad, roi.shape, s, 12)
+    wide, n3 = _ring(Yp, Mp, pad, roi.shape, far, 16)
+    p1 = near - Ys
+    g = 1.0 - _ss(HOLLOW[0], HOLLOW[1], (wide - Ys) / np.maximum(p1, 1e-4))
+    # not darker than the skin beside it at all (no dip: the other tests' matter), or too little skin out there to say
+    return np.where((p1 > 1e-4) & (n1 >= 0.5) & (n3 >= 0.5), g, 1.0).astype(np.float32)
+
+
 # --------------------------------------------------------------------------------------------- spots
 def spots(Y: np.ndarray, Cr: np.ndarray, skin: np.ndarray, size: float,
           sizes: Sequence[float] = SPOT_SIZES, shade: Optional[np.ndarray] = None) -> Dict[str, np.ndarray]:
@@ -215,6 +287,19 @@ def spots(Y: np.ndarray, Cr: np.ndarray, skin: np.ndarray, size: float,
                 short = cv2.GaussianBlur(ok_[lab_].astype(np.float32), (0, 0), max(0.6, 0.15 * s))
         sc = _ss(1.2 * g, 2.8 * g, D / texr) * _ss(0.012, 0.05, rel) * np.clip(np.maximum(blob * 1.6, short * 1.5), 0, 1)
         sc = sc * (1.0 - _ss(DARK_MAX[0], DARK_MAX[1], rel)) * inner
+        gate = None
+        if ALL_ROUND is not None:
+            gate = _all_round(roi, mm, Ys, D, s)
+        if HOLLOW is not None and f > HOLLOW_FROM:
+            g_ = _own_dark(roi, mm, Ys, s)
+            gate = g_ if gate is None else gate * g_
+        if gate is not None:
+            # the tests are a place's, read at its middle: a spot whose middle passes keeps its whole score (its rim
+            # has the spot's own middle on one side and would fail; with the rim gone the spot's score was narrower
+            # and the steadying through time, which wants the neighbours' scores at the same place, took a real spot
+            # down on a fast turn: c038 f58, 12/14). What stays of the strongest score within the spot's reach.
+            se_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * max(1, int(round(GATE_REACH * s))) + 1,) * 2)
+            sc = sc * np.clip(cv2.dilate(sc * gate, se_) / np.maximum(cv2.dilate(sc, se_), 1e-3), 0, 1)
         # not a piece of a fold: along a crease (beside the mouth, under the eye, on the neck) the valley has dips
         # that are round at the spot's own size; at twice that size the crease is a valley running on
         b1, b2, _ = _hessian(roi, max(1.0, 0.7 * s), direction=False)

@@ -29,6 +29,46 @@ def test_a_blink_of_one_frame_is_found_and_a_steady_retouch_is_not():
     assert 60 <= got[0]["x"] <= 100 and 20 <= got[0]["y"] <= 40 and got[0]["level"] > 4
 
 
+def test_each_flow_between_two_frames_is_made_once_and_the_findings_are_the_same(monkeypatch):
+    """(1.38.5) the check of frame t and of frame t+1 ask for the same two flows: made once, with the findings of making them every time."""
+    src = _frames(n=9)
+    out = [s + 5.0 for s in src]
+    out[3][20:40, 60:100] += 8.0
+    out[6][50:70, 20:60] -= 9.0
+    made = []
+    real = RQ._flow
+
+    def counted(a, b):
+        made.append(1)
+        return real(a, b)
+
+    monkeypatch.setattr(RQ, "_flow", counted)
+    got = RQ.one_frame_changes(src, out)
+    n_now = len(made)
+
+    # the way it was: every frame makes its four flows itself
+    from contour.retouch import temporal as TM
+    want = []
+    D = [out[i] - src[i] for i in range(len(src))]
+    for t in range(1, len(src) - 1):
+        ds = []
+        for k in (t - 1, t + 1):
+            fw, bw = real(src[t], src[k]), real(src[k], src[t])
+            tr = TM._trust(fw, bw, TM.STEADY_FB)
+            ds.append(tr * TM._pull(D[k], fw) + (1.0 - tr) * D[t])
+        a, b, c = ds[0], D[t], ds[1]
+        med = np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))
+        r = np.abs(D[t] - med)
+        m = (cv2.GaussianBlur(r, (0, 0), 1.0) > RQ.FLICK_LEVEL).astype(np.uint8)
+        k_, lab, stats, cen = cv2.connectedComponentsWithStats(m, 8)
+        for i in range(1, k_):
+            if stats[i, cv2.CC_STAT_AREA] >= RQ.FLICK_PX:
+                want.append(dict(t=int(t), px=int(stats[i, cv2.CC_STAT_AREA]), level=round(float(np.percentile(r[lab == i], 95)), 2),
+                                 x=int(cen[i][0]), y=int(cen[i][1])))
+    assert got == want and sorted({g["t"] for g in got}) == [3, 6]
+    assert n_now == 2 * (len(src) - 1)                           # one each way between neighbours (it was 4 for every checked frame: 28)
+
+
 def test_a_face_whose_retouch_falls_out_for_a_frame():
     ser = {0: [0.5, 0.52, 0.49, 0.05, 0.5, 0.51, 0.5, None, 0.48]}
     f = RQ.series_findings(ser)

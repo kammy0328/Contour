@@ -314,6 +314,27 @@ YUNET_BRIDGE_ANY = 0.2    # no donor in reach: a clean frame anywhere in the sho
 # below then draws the face from a frame where they agree).
 YUNET_CHECK = 0.35
 
+# (12/12, the user's test001: a close-up, the face 2,850 px wide and partly out of the frame; the face lost on 8 of 86 frames and drawn a
+# third to a half of its size on 14 more, both landmark models right on every frame) raw["face_yunet"] is kept in the body's order of left
+# and right: orient.fix_left_right swaps the detector's eyes with the body models' (a back view, or as here a shot with no body to tell,
+# where the body models guess: swapped on 39 of the 86 frames). The landmark models never swap theirs. With its eyes swapped the detector
+# "put the face somewhere else" (0.35 face sizes off: left out by the check on 21 frames) and the bridge drew the donor's face turned over
+# onto the swapped eyes, 575 to 980 px wide. Read here the detector's eyes are put in the face's own order, the one the landmark models
+# use: seen from the person's right eye to the left, the nose lies to the right hand (image y down; a turn of the picture keeps it).
+# False: as before.
+YUNET_EYE_ORDER = True
+
+
+def yunet_face(y: np.ndarray) -> np.ndarray:
+    """The detector's points of one frame (raw["face_yunet"][p, t]: nose, left eye, right eye first) as (left eye, right eye, nose) x, y in
+    the face's own order of left and right (YUNET_EYE_ORDER)."""
+    le, re, n = (np.asarray(y[i, :2], np.float64) for i in (1, 2, 0))
+    if YUNET_EYE_ORDER and np.isfinite(le).all() and np.isfinite(re).all() and np.isfinite(n).all():
+        v, w = le - re, n - re
+        if float(v[0] * w[1] - v[1] * w[0]) < 0.0:
+            le, re = re, le
+    return np.array([le, re, n])
+
 
 def yunet_check(store: TrackStore, src: Optional[np.ndarray]) -> Optional[np.ndarray]:
     """src (P,N,68,3) with the frames left out where its eyes and nose are far from the face detector's (YUNET_CHECK). A copy when anything
@@ -337,7 +358,7 @@ def yunet_check(store: TrackStore, src: Optional[np.ndarray]) -> Optional[np.nda
             fsz = face_size(src[p, t])
             ref = max(ey * 2.2, fsz if np.isfinite(fsz) else 0.0)      # (the face's size: eye spacing x 2.2 when turned, the landmarks' own)
             got = np.array([L[42:48].mean(0), L[36:42].mean(0), L[30]])
-            want = np.array([y[1, :2], y[2, :2], y[0, :2]])
+            want = yunet_face(y)
             off = float(np.median(np.hypot(*(got - want).T))) / max(ref, 1e-6)
             if off > YUNET_CHECK:
                 if out is None:
@@ -377,7 +398,7 @@ def yunet_bridge(store: TrackStore, raw: np.ndarray, frame_range: Tuple[int, int
                 continue
             Ld = raw[p, d, :, :2].astype(np.float64)
             got = np.array([Ld[42:48].mean(0), Ld[36:42].mean(0), Ld[30]])
-            ref = np.array([yd[1, :2], yd[2, :2], yd[0, :2]], np.float64)
+            ref = yunet_face(yd)
             u = ref[1] - ref[0]
             sp = float(np.hypot(*u))
             if sp < 4:
@@ -395,7 +416,7 @@ def yunet_bridge(store: TrackStore, raw: np.ndarray, frame_range: Tuple[int, int
             y = yn[p, t]
             if not (np.isfinite(y[:3, :2]).all() and float(np.nanmin(y[:3, 2])) >= YUNET_BRIDGE_MIN):
                 continue
-            dst = np.array([y[1, :2], y[2, :2], y[0, :2]], np.float64)               # (COCO order: nose, left eye, right eye)
+            dst = yunet_face(y)                                                       # (left eye, right eye, nose, the face's own order)
             dd = float(np.hypot(*(dst[0] - dst[1])))
             if dd < 4:
                 continue

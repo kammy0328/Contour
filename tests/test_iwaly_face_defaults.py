@@ -16,7 +16,7 @@ def test_reviewed_face_settings_are_defaults():
     assert E.FINAL_NOSE == 1.0 and E.FINAL_MOLE == 1.0 and E.FINAL_NASO_SKIN == 1.0 and E.FINAL_BUMP_LIPS == 0.1
     assert (E.CHIN_LO, E.CHIN_HI) == (0.02, 0.045)
     assert E.DARK_CHROMA == 0.3 and E.SKIN_BROW_HOLD == 0.02
-    assert tuple(E.SKIN_FS_G) == (1.35, 0.7, 0.3, 0.2, 0.2, 0.45)
+    assert tuple(E.SKIN_FS_G) == (0.95, 0.45, 0.18, 0.12, 0.14, 0.4)   # (12/12 m3: the user's local copy's values)
 
 
 def test_strength_stays_with_the_sliders():
@@ -37,7 +37,7 @@ def test_the_mac_batchs_face_settings_are_defaults():
     # (the Mac IWALY batch's reviewed face settings, missed by the first comparison: user 11/26 "배치 전용 설정이 적용 안된게 또 있을까?";
     # the LNGSHOT QA at 4K showed what they guard against)
     from contour.retouch import skin as SK
-    assert E.SKIN_EDGE_KEEP == 0.04 and E.FACE_HAIR_HOLD == 1.0 and E.FACE_NOSE_ADD == 0.8
+    assert E.SKIN_EDGE_KEEP == 0.01 and E.FACE_HAIR_HOLD == 1.0 and E.FACE_NOSE_ADD == 0.8
     assert E.FOLD_EDGE_FADE == 1.0 and E.FINAL_NASO_IN_BAND == 1.0 and E.FOLD_LEVEL_LIFT_ONLY is True
     assert tuple(SK.FS_EDGE_GRAD) == (0.03, 0.08)
     assert E.CHIN_KEEP_LIP > 0 and E.CHIN_KEEP_EDGE > 0 and E.FINAL_BUMP_EDGE > 0 and E.FACE_GAP_BRIDGE == 2 and E.CHIN_EDGE_GATE is True

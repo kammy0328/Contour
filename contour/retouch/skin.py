@@ -118,12 +118,19 @@ BROW_TH = 0.04        # brow band left out (0.075 left a visible unretouched ban
 # chin and the skin right up to the eyes and the lips): where the face parser is trusted its skin IS the skin,
 # and the features are only left out as far as they really reach
 EYE_RX, EYE_RY = 0.70, 0.32   # eye ellipse, of the eye's width (was 0.78 x 0.50)
-FEAT_SOFT = 0.022      # of the face width: soft edge of the features in the mask (was 0.05, times 1.6)
+FEAT_SOFT = 0.012      # of the face width: soft edge of the features in the mask (was 0.05, times 1.6)
 FEAT_GAIN = 1.25
-PF_FEAT = 0.02         # parser fill: how far the features are widened (was 0.06)
-PF_FEAT_SOFT = 0.012   # (was 0.02)
-PF_MOUTH = 0.035       # parser fill: the lips' hull widened by this (was 0.12: chin and upper lip fell out)
-PF_MOUTH_SOFT = 0.015  # (was 0.03)
+# ILLIT POP HOLIDAY BTv1 review (12/18, user: pimples below the brows and over the eyes left, the skin round the eyes and between the brows not
+# retouched, c008 c014 c023 c025 c027 c034 c037): the lips' widening (0.03 of the face width, a square) was applied to the whole features mask, the
+# eyes and the brows too, so each eye and its brow became one box from the brow's top to below the eye, and the lid, the brow bone and the skin
+# between were left out of the skin mask. True: only the lips are widened (round), the eyes and the brows keep their own shapes (their hairs and
+# lashes are held by the engine's eye structure and edge holds). False: as before.
+FEAT_LIPS_ONLY = True
+BROW_WIDE = (0.08, 0.05)   # (12/19, ILLIT c019) with FEAT_LIPS_ONLY: a brow's line carried this far past its ends and this thick (of the face width); None = the thin line
+PF_FEAT = 0.01         # parser fill: how far the features are widened (was 0.06)
+PF_FEAT_SOFT = 0.008   # (was 0.02)
+PF_MOUTH = 0.015       # parser fill: the lips' hull widened by this (was 0.12: chin and upper lip fell out)
+PF_MOUTH_SOFT = 0.009  # (was 0.03)
 PF_EDGE = 0.025        # parser fill: kept this far inside the face outline (was 0.04)
 PARSE_STRICT = (0.36, 0.62)   # the parser's skin + neck share from which a pixel counts as skin (None: the old, wide gate)
 PARSE_OWN = False      # inside the face outline the parser's sure skin counts even where the person's matte misses it
@@ -162,8 +169,8 @@ def _linked(wmap: np.ndarray, seed: np.ndarray, soft: float = 1.0, thr: float = 
     return cv2.GaussianBlur(keep.astype(np.float32), (0, 0), max(0.5, float(soft)))
 
 
-MATTE_HOLES = 0.5         # (v2 review) of the face's height: the matte's holes this near the face are filled (None = off)
-SIDE_REACH = (0.45, 0.85) # (v2 review) (how far round the outline, of the face width; below this share of the sure skin inside the outline) the colour model's skin counts
+MATTE_HOLES = 0.18         # (v2 review) of the face's height: the matte's holes this near the face are filled (None = off)
+SIDE_REACH = (0.22, 0.85) # (v2 review) (how far round the outline, of the face width; below this share of the sure skin inside the outline) the colour model's skin counts
 PARSE_FAR = 0.5        # (1.27.1) the parser's sure skin past the reach this much of what is inside it: the landmarks missed the face (None = off)
 SKIN_LINKED = True         # (11/28) the side's reach and the matte's open holes take the colour's skin only where it runs on from the face (False: anywhere near)
 SKIN_LINK_THR = 0.25       # how sure the skin it runs on through is (the colour model's 0.3 .. 0.6, or the parser's skin 0.4 .. 0.7 where trusted, as 0 .. 1)
@@ -180,9 +187,9 @@ PARSE_FILL_FEAT = 0.03     # of the face width: that fill keeps this far from th
 # over it), and over every cut the wider rule moved a few frames of most cuts. None = off.
 PARSE_FILL_INSIDE = (0.80, 0.95, 0.15, 0.05)
 PARSE_FILL_COVER = 0.08
-PARSE_REACH = 0.25     # of the face width: how far past the landmark outline the parser's sure skin still counts
+PARSE_REACH = 0.16     # of the face width: how far past the landmark outline the parser's sure skin still counts
 PARSE_SOFT = 0.008     # of the face width: smoothing of the parser's map before that (was 0.012)
-NOSTRIL_RX, NOSTRIL_RY = 0.60, 0.26   # nostril ellipse, of the nostrils' span (was 0.66 x 0.36)
+NOSTRIL_RX, NOSTRIL_RY = 0.52, 0.16   # nostril ellipse, of the nostrils' span (was 0.66 x 0.36)
 
 
 def parse_trust_inside(skin: np.ndarray, lm: np.ndarray, shape, rule=None) -> float:
@@ -241,12 +248,32 @@ def _features_mask(lm: np.ndarray, shape: Tuple[int, int]) -> np.ndarray:
         if not np.isfinite(b).all():
             continue
         th = max(2, int(BROW_TH * Wf)) if Wf else 3      # the brow's own hairs are also kept by the engine's edge hold
+        if FEAT_LIPS_ONLY and BROW_WIDE and Wf:
+            # (BROW_WIDE, 12/19 ILLIT c019 f15: since the lips' widening no longer runs over the whole mask (FEAT_LIPS_ONLY), the brows were
+            # left as a thin line between their points, and the sparse hairs at a brow's ends and edges were levelled away) the brow's line
+            # carried on past its end points and drawn thicker, as the lips' widening had made it before
+            b = np.asarray(b, np.float64)
+            for i0, i1 in ((0, 1), (-1, -2)):
+                v_ = b[i0] - b[i1]
+                n_ = float(np.hypot(*v_))
+                if n_ > 1e-6:
+                    ext_ = b[i0] + v_ / n_ * (BROW_WIDE[0] * Wf)
+                    b = np.vstack([ext_[None], b]) if i0 == 0 else np.vstack([b, ext_[None]])
+            th = max(th, int(round(BROW_WIDE[1] * Wf)))
         cv2.polylines(m, [np.round(b).astype(np.int32)], False, 255, th)
     lp = pts[LIPS]
     if np.isfinite(lp).all():
-        cv2.fillPoly(m, [np.round(lp).astype(np.int32)], 255)
-        d = max(1, int(0.03 * Wf)) if Wf else 1
-        m = cv2.dilate(m, np.ones((2 * d + 1, 2 * d + 1), np.uint8)) if d > 1 else m
+        if FEAT_LIPS_ONLY:
+            lm_ = np.zeros((h, w), np.uint8)
+            cv2.fillPoly(lm_, [np.round(lp).astype(np.int32)], 255)
+            d = max(1, int(0.03 * Wf)) if Wf else 1
+            if d > 1:
+                lm_ = cv2.dilate(lm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
+            m = np.maximum(m, lm_)
+        else:
+            cv2.fillPoly(m, [np.round(lp).astype(np.int32)], 255)
+            d = max(1, int(0.03 * Wf)) if Wf else 1
+            m = cv2.dilate(m, np.ones((2 * d + 1, 2 * d + 1), np.uint8)) if d > 1 else m
     ns = pts[NOSTRILS]
     if np.isfinite(ns).all():
         nw = float(np.hypot(*(ns[-1] - ns[0])))
@@ -1323,8 +1350,8 @@ TEX_SHAPE = (1.0, 0.35, 0.0)      # share of each pass left where the engine mar
 # switch a pit in or out from one frame to the next; the band widths follow the face width without steps
 TEX_FS = True
 FS_S = (0.0006, 0.0012, 0.0024, 0.0048, 0.0096, 0.0192)   # band upper edges (Gaussian sigma), of the face width
-FS_G = (1.35, 0.70, 0.36, 0.33, 0.45, 0.80)               # gain of each band at the reference strength
-FS_SHAPE = (1.0, 1.0, 1.0, 0.7, 0.42, 0.6)                # share of each band's change left where the engine marks shape (nose)
+FS_G = (0.95, 0.45, 0.18, 0.12, 0.14, 0.4)               # gain of each band at the reference strength
+FS_SHAPE = (1.0, 1.0, 1.0, 0.9, 0.65, 0.7)                # share of each band's change left where the engine marks shape (nose)
 FS_NORM = 0.0     # > 0: the bands are taken with blurs of the skin alone (normalised by the skin area's own weight, full from this value of the
                   # mask up): the background, hair or a lip beside the skin is not averaged in, so the skin along the face's outline is not darkened
                   # (or lightened) by the step to what lies beyond it (2611 IWALY 11/24: a dark band along the cheek's contour, ENDING f26, INT_c006 f90).
@@ -1335,16 +1362,24 @@ FS_NORM = 0.0     # > 0: the bands are taken with blurs of the skin alone (norma
 # width (the slope over that width, of the local level: an edge of the face's light and shade; texture has next to none at that scale),
 # the bands from FS_EDGE_BAND on are not scaled: fully from FS_EDGE_GRAD[1], not at all below FS_EDGE_GRAD[0] (soft, no step). None = off
 # (as before 1.26.2).
-FS_EDGE_GRAD = (0.03, 0.08)
+FS_EDGE_GRAD = (0.03, 0.08)   # (12/12) the local copy's (0.08, 0.18) let hard shadow edges through: lines along a hand's shadow and the jaw (beep_c087_crease f34)
 FS_EDGE_SIG = 0.008
 FS_EDGE_BAND = 2
+# (12/12, test001: the lit inner rim of the nostril and the skin beside the nose kept their bumps) at a light edge the bump-sized bands were
+# held too. On the nose (the nose hold's area, _TLS.shape) only the bands from FS_EDGE_NOSE on are held at an edge: the shading itself stays,
+# the bumps go. Off the nose nothing changes (the hard shadow edges and the face's outline keep all their bands from FS_EDGE_BAND). None = off
+FS_EDGE_NOSE = 5
+# (12/12, beep_c087_crease f34: a hand's hard shadow across the nose) released fully, those bands were smoothed across a cast shadow's edge on
+# the nose too (a line along it). So on the nose they are still held at an edge, but only at a hard one: this threshold in place of
+# FS_EDGE_GRAD there. The nostril's and the wing's own soft shading falls below it, a cast shadow's edge above. None = fully released
+FS_EDGE_NOSE_GRAD = None    # (round the nostrils only now, engine.NOSE_RIM: the strength could not tell the two apart; was (0.08, 0.18))
 FS_REF = 0.70                                              # skin slider of the reference
 # keep the picture's own grain (user 2026-11-14 22:51): in every band the part of each pixel's value up to FS_GRAIN times
 # that band's grain level is left as it is; only what stands out above the grain (pores, pits, bumps) is scaled.
 # Grain level of a band = its typical small value on the skin of this frame (25th percentile of |band| / 0.3186, which is
 # sigma for Gaussian grain). Clean footage: grain is low and nearly everything is scaled as before; noisy or dark
 # footage: the grain stays and only the skin structure above it is taken down.
-FS_GRAIN = 2.0
+FS_GRAIN = 0.85
 FS_GRAIN_PX = 2.0          # only bands up to this Gaussian width in pixels carry grain (pores and pits are wider on a big face)
 # small face (user 2026-11-15): on a face only a few hundred pixels wide the pores are as fine as the grain, so the wide
 # grain range kept the pores too and the retouch came out weaker than v3. The range narrows with the face width, without
@@ -1359,12 +1394,13 @@ FS_GRAIN_WF = (350.0, 480.0)
 FS_SQ = True
 FS_SQ_PX = 0.7
 FS_SQ_DEAD = 0.05          # a change in sharpness below this is not followed (the measure's own noise)
+# (12/14: an upper end of 1.5, tried for LNGSHOT BEEP c038 f43..f45 (sharp frames between blurred ones), changed nothing there and was taken back.)
 FS_SQ_CLIP = (0.4, 1.0)
 import threading as _threading
 _TLS = _threading.local()         # .shape: 0 on shape .. 1 elsewhere, set by the engine for the next luma smoothing of this thread
 
 
-def edge_keep(roi: np.ndarray, wf: float) -> Optional[np.ndarray]:
+def edge_keep(roi: np.ndarray, wf: float, grad=None) -> Optional[np.ndarray]:
     """0..1 (FS_EDGE_GRAD): where the light changes steeply over FS_EDGE_SIG of the face width (an edge of the face's light and shade: the
     jaw's and the cheek's outline, the shade under the chin), relative to the local level; None when off. Also used by the chin's stages."""
     if FS_EDGE_GRAD is None:
@@ -1374,7 +1410,8 @@ def edge_keep(roi: np.ndarray, wf: float) -> Optional[np.ndarray]:
     gx_ = cv2.Sobel(ge_, cv2.CV_32F, 1, 0, ksize=3) / 8.0
     gy_ = cv2.Sobel(ge_, cv2.CV_32F, 0, 1, ksize=3) / 8.0
     gn_ = np.sqrt(gx_ * gx_ + gy_ * gy_) * (2.0 * se_) / (cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.03 * wf)) + 0.02)
-    u_ = np.clip((gn_ - FS_EDGE_GRAD[0]) / max(1e-6, FS_EDGE_GRAD[1] - FS_EDGE_GRAD[0]), 0.0, 1.0)
+    g0_, g1_ = FS_EDGE_GRAD if grad is None else grad
+    u_ = np.clip((gn_ - g0_) / max(1e-6, g1_ - g0_), 0.0, 1.0)
     return cv2.GaussianBlur((u_ * u_ * (3.0 - 2.0 * u_)).astype(np.float32), (0, 0), se_)
 
 
@@ -1435,6 +1472,75 @@ def _line_hold(roi: np.ndarray, wf: float) -> Optional[np.ndarray]:
         return None
 
 
+# (12/18, ILLIT POP HOLIDAY review: "머리카락에 보정 들어가거나 미간에 있는 플리커 같은 건 진짜 심각한거야". c008 f17..19: the tips of the fringe's single
+# strands lying on the skin between the brows were lightened by the skin's band scaling, 14..18 levels at a tip, and as the strands moved that read
+# as a flicker; c020 f35 the same with a strand over the cheek. A strand is a thin dark line, long, and joined to the hair: the bands are not
+# scaled on it. A wrinkle or a pit is not joined to a dark mass of hair, so it is smoothed as before.) FS_STRAND: (contrast from, full) of the line
+# below the skin's level, as a share of it; (anisotropy from, full); least length, of the face width; share of the bands' change kept off a full
+# strand. FS_STRAND_HAIR: what counts as the hair a strand joins: darker than this share of the skin's level, at least this face width thick,
+# within this face width of the line. None = off (as before 12/18).
+FS_STRAND = None    # (tried at ((0.05, 0.12), (0.45, 0.75), 0.04, 0.95): no change on c008 or c020, where the line stages and the hair gate were the cause)
+FS_STRAND_HAIR = (0.62, 0.012, 0.03)
+
+
+def _strand_hold(roi: np.ndarray, wf: float, m: np.ndarray) -> Optional[np.ndarray]:
+    """0..1 on the thin dark lines joined to the hair (FS_STRAND), None when there is none."""
+    try:
+        sel = m > 0.6
+        if sel.sum() < 200:
+            return None
+        lvl0 = float(np.median(roi[sel]))
+        if lvl0 <= 1e-4:
+            return None
+        con, ani_r, ln_min, _ = FS_STRAND
+        hr, hthick, hnear = FS_STRAND_HAIR
+        out = np.zeros(roi.shape, np.float32)
+        for sg in (max(0.8, 0.0018 * wf), max(1.2, 0.0035 * wf)):
+            g = cv2.GaussianBlur(roi, (0, 0), sg)
+            gxx = cv2.Sobel(g, cv2.CV_32F, 2, 0, ksize=3)
+            gyy = cv2.Sobel(g, cv2.CV_32F, 0, 2, ksize=3)
+            gxy = cv2.Sobel(g, cv2.CV_32F, 1, 1, ksize=3) / 4.0
+            tr = 0.5 * (gxx + gyy)
+            dt = np.sqrt(0.25 * (gxx - gyy) ** 2 + gxy ** 2)
+            l1, l2 = tr + dt, tr - dt                   # a dark line is a valley: l1 strongly positive, l2 near 0
+            pm = np.maximum(l1, 0.0) * (sg * sg)
+            ani = 1.0 - np.clip(np.abs(l2) * (sg * sg) / np.maximum(pm, 1e-6), 0.0, 1.0)
+            lvl = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.04 * wf)) + 0.02
+            t = _sstep(con[0], con[1], pm / lvl) * _sstep(ani_r[0], ani_r[1], ani)
+            out = np.maximum(out, t.astype(np.float32))
+        line = (out > 0.3).astype(np.uint8)
+        if not line.any():
+            return None
+        # the hair: a dark mass at least hthick thick (a line alone is thinner), grown by hnear
+        dark = (cv2.GaussianBlur(roi, (0, 0), max(1.0, 0.003 * wf)) < hr * lvl0).astype(np.uint8)
+        k1 = max(1, int(round(0.5 * hthick * wf)))
+        mass = cv2.dilate(cv2.erode(dark, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k1 + 1, 2 * k1 + 1))),
+                          cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k1 + 1, 2 * k1 + 1)))
+        if not mass.any():
+            return None
+        k2 = max(1, int(round(hnear * wf)))
+        near = cv2.dilate(mass, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k2 + 1, 2 * k2 + 1)))
+        n_, lab_, st_, _ = cv2.connectedComponentsWithStats(line, connectivity=8)
+        if n_ <= 1:
+            return None
+        ln_ = np.hypot(st_[:, cv2.CC_STAT_WIDTH], st_[:, cv2.CC_STAT_HEIGHT])
+        touch = np.zeros(n_, bool)
+        hit = np.unique(lab_[(line > 0) & (near > 0)])
+        touch[hit] = True
+        keep_ = (ln_ >= ln_min * wf) & touch
+        keep_[0] = False
+        t = (out * keep_[lab_]).astype(np.float32)
+        if not t.any():
+            return None
+        kd = max(3, int(round(0.006 * wf)) | 1)
+        t = cv2.dilate(t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd)))
+        return np.clip(cv2.GaussianBlur(t, (0, 0), max(0.8, 0.003 * wf)) * 1.4, 0.0, 1.0)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return None
+
+
 def _sstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
     t = np.clip((x - e0) / max(e1 - e0, 1e-9), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
@@ -1478,10 +1584,14 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         _TLS.wf = None
         wf_ = float(wfc) if wfc else float(r) / 0.022
         shp = getattr(_TLS, "shape", None)
+        rim = getattr(_TLS, "rim", None)
         _TLS.shape = None
+        _TLS.rim = None
         _TLS.pitm = None
         if shp is not None:
             shp = shp[y0:y1, x0:x1] if shp.shape == I.shape else None
+        if rim is not None:
+            rim = rim[y0:y1, x0:x1] if getattr(rim, "shape", None) == I.shape else None
         k_ = float(strength) / FS_REF
         sq_ = getattr(_TLS, "sq", None)
         _TLS.sq = None
@@ -1495,12 +1605,16 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
             np.clip((wf_ * pxs_ - FS_GRAIN_WF[0]) / (FS_GRAIN_WF[1] - FS_GRAIN_WF[0]), 0.0, 1.0))
         gpx_ = gpx_ / pxs_                  # (pxs_: the bounds in the full size's px, engine.APPLY_SCALE_WF)
         lh_ = _line_hold(roi, wf_) if FS_LINE else None
+        sh_ = _strand_hold(roi, wf_, m) if FS_STRAND is not None else None
         prev = roi
         ps = 0.0
         acc = np.zeros_like(roi)
         wsup = np.clip(m / FS_NORM, 0.0, 1.0).astype(np.float32) if FS_NORM > 0 else None
         ekeep_ = edge_keep(roi, wf_)
         acc_w = None if ekeep_ is None else np.zeros_like(roi)
+        en_ = FS_EDGE_NOSE if (FS_EDGE_NOSE is not None and rim is not None and ekeep_ is not None and FS_EDGE_NOSE > FS_EDGE_BAND) else None
+        acc_n = None if en_ is None else np.zeros_like(roi)
+        ekn_ = edge_keep(roi, wf_, FS_EDGE_NOSE_GRAD) if (en_ is not None and FS_EDGE_NOSE_GRAD is not None) else None
         for i_, (fs_, g_) in enumerate(zip(FS_S, FS_G)):
             s_ = fs_ * wf_
             if s_ < ps + 0.15 / pxs_:
@@ -1535,13 +1649,19 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
                         b_ = b_ - b_ * np.minimum(1.0, lim_ / np.maximum(np.abs(b_), 1e-9))   # the part above the grain
             if lh_ is not None and i_ >= FS_LINE_BAND:
                 b_ = b_ * (1.0 - FS_LINE_KEEP * lh_)
+            if sh_ is not None and i_ >= 1:
+                b_ = b_ * (1.0 - float(FS_STRAND[3]) * sh_)
             tgt_ = acc_w if (acc_w is not None and i_ >= FS_EDGE_BAND) else acc
+            if acc_n is not None and FS_EDGE_BAND <= i_ < en_:
+                tgt_ = acc_n
             if shp is not None and FS_SHAPE[i_] < 1.0:
                 tgt_ += f_ * (FS_SHAPE[i_] + (1.0 - FS_SHAPE[i_]) * shp) * b_
             else:
                 tgt_ += f_ * b_
         if acc_w is not None:
             acc = acc + acc_w * (1.0 - ekeep_)        # (FS_EDGE_GRAD) the wider bands not on the face's edges of light and shade
+            if acc_n is not None:
+                acc = acc + acc_n * (1.0 - (ekeep_ * (1.0 - rim) if ekn_ is None else ekeep_ * (1.0 - rim) + ekn_ * rim))  # (FS_EDGE_NOSE) on the nose (shp 0) these bands are not held at an edge
         out = I.astype(np.float32, copy=True)
         out[y0:y1, x0:x1] = roi + m * acc
         return out
@@ -1556,6 +1676,7 @@ def smooth_channel(I: np.ndarray, mask: np.ndarray, strength: float, keep: float
         wf_ = float(r) / 0.022
         shp = getattr(_TLS, "shape", None)
         _TLS.shape = None
+        _TLS.rim = None
         if shp is not None:
             shp = shp[y0:y1, x0:x1] if shp.shape == I.shape else None
         pitm = getattr(_TLS, "pitm", None)
