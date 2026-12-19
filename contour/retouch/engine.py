@@ -13482,8 +13482,8 @@ _RED_DBG = None
 # darker than the lid round it (`scab` levels, over the whole zone: `scab_zone`) or redder, round and small; the lashes and the brow's hairs are
 # far darker and long (left by `far` with a small margin and by `long`); the skin there is what looks like skin (`outline`). None = off.
 LID_SPOTS = {"*": {}}
-LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, brow_dark=(0.85, 0.05), outline=True, cap_down=0.08, heads=4.0, scab=(3.0, 6.0), reach=3.5, scab_zone=True, far_margin=0.006, lift_red=1.0, size=0.03,
-                    blob=(0.005, 0.3, 0.8, 15.0, 0.06, 0.5, 0.012))
+LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, brow_dark=(0.85, 0.05), outline=True, outline_hi=(1.8, 2.4), cap_down=0.08, heads=6.0, heads_base=6.0, heads_red=1.15, scab=(2.0, 4.0), core=0.35, reach=3.5, scab_zone=True, far_margin=0.006, lift_red=1.0, size=0.03,
+                    blob=(0.005, 0.3, 0.8, 15.0, 0.1, 0.5, 0.012))
 
 
 def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
@@ -13581,6 +13581,11 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
             # face's outline), or one that runs out of the zone's box, is left out itself but takes no margin round it
             al_s = cbs * hb + crs * hr
             col_ = _ss(0.4, 0.7, al_s / np.maximum(Ys * nr, 1e-4))
+            oh_ = c.get("outline_hi")
+            if oh_:
+                # (LID_SPOTS, WANNA GO main c021: a red beanie's edge over the brows passed for skin, coloured "as the skin or more", and its red was
+                # taken down) far more coloured than the skin is no skin: a hat, a lip
+                col_ = col_ * (1.0 - _ss(float(oh_[0]), float(oh_[1]), al_s / np.maximum(Ys * nr, 1e-4)))
             like = (1.0 - far0) * col_
             okz = np.maximum(okz, np.clip(zc * 1.5, 0.0, 1.0) * like)
             in_ = float(0.7 if ol_ is True else ol_)
@@ -13782,7 +13787,10 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
         lg = c.get("long", (2.2, 3.0))
         amin = (float(c.get("min", 0.006)) * wf) ** 2
         keep = np.zeros(n_, bool)
+        why_ = {} if _RED_DBG is not None else None
         for i in range(1, n_):
+            if why_ is not None:
+                why_[i] = "core/area"
             if mx_[i] < hi_t or st[i, cv2.CC_STAT_AREA] < max(4.0, amin):
                 continue
             if bl_:
@@ -13790,12 +13798,16 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
                 k_ = int(np.argmax(sp[ys_, xs_]))
                 py_, px_ = int(ys_[k_]), int(xs_[k_])
                 a_, b_ = float(hl1_[py_, px_]), float(hl2_[py_, px_])
+                if why_ is not None:
+                    why_[i] = "round %.2f coh %.2f" % (b_ / max(a_, 1e-12), float(coh_[py_, px_]))
                 if a_ <= 0 or b_ < float(bl_[1]) * a_ or float(coh_[py_, px_]) > float(bl_[2]):
                     continue                                            # (a strand, a lash, a crease: not round)
                 if len(bl_) > 4:
                     # (c008: pieces of the brow's own hairs, as round once cut and as dark at the threshold) a spot here is a shallow dark, and
                     # the darkest thing right round it: what goes deeper than `blob`[3] levels is hair, and what has darker beside it (more
                     # than `blob`[4] of a ring 0.3 spot sizes wide) is a piece of something darker (a brow, a strand, the lashes' roots)
+                    if why_ is not None:
+                        why_[i] = "deep %.1f" % (float(np.percentile(rY_[ys_, xs_], 90)) if rY_ is not None else -1)
                     if rY_ is not None and float(np.percentile(rY_[ys_, xs_], 90)) > float(bl_[3]):
                         continue
                     y0c_, x0c_ = int(ys_.min()), int(xs_.min())
@@ -13806,8 +13818,12 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
                     cm_[ys_ - u0_, xs_ - v0_] = 1
                     ring_ = (cv2.dilate(cm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kq_ + 1, 2 * kq_ + 1))) > 0) & (cm_ == 0)
                     core_ = float(np.percentile(Ys[ys_, xs_], 10))
+                    if why_ is not None:
+                        why_[i] = "ring %.3f" % (float((Ys[u0_:u1_, v0_:v1_][ring_] < core_ - 0.004).mean()) if ring_.any() else 0.0)
                     if ring_.any() and float((Ys[u0_:u1_, v0_:v1_][ring_] < core_ - 0.004).mean()) > float(bl_[4]):
                         continue
+                if why_ is not None:
+                    why_[i] = "strand %.2f" % (float(sm_[ys_, xs_].max()) if sm_ is not None else -1)
                 if sm_ is not None and float(sm_[ys_, xs_].max()) > float(bl_[5]):
                     continue                                            # (on a strand or at its end)
             if st[i, cv2.CC_STAT_AREA] >= 12:
@@ -13818,6 +13834,8 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
                 if max(w2, h2) > float(lg[1]) * max(1.0, min(w2, h2)) and max(w2, h2) > 1.2 * s_:
                     continue                                            # (long and thin: a crease, a rim)
             keep[i] = True
+            if why_ is not None:
+                why_[i] = "kept"
         K = keep[lab]
         hl_ = c.get("heads")
         if hl_ and K.any():
@@ -13828,8 +13846,31 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
             kh_ = max(2, int(round(0.25 * s_)))
             op_ = cv2.morphologyEx(np.ascontiguousarray(Yz), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kh_ + 1, 2 * kh_ + 1)))
             th_ = (Yz - op_) * 219.0
-            kn_ = max(1, int(round(0.5 * s_)))
-            hm_ = (th_ > float(hl_)) & (cv2.dilate(K.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kn_ + 1, 2 * kn_ + 1))) > 0)
+            kn_ = max(1, int(round(0.45 * s_)))
+            Kd_ = K
+            if rY_ is not None and c.get("heads_base"):
+                # (c023: a shade between two strands, taken for a shallow spot, had the lit skin beside it brought down) a whitehead sits on a
+                # pimple with a body: only spots deeper than `heads_base` levels or redder than `heads_red` (90th percentiles) have tips looked for
+                Kd_ = np.zeros_like(K)
+                for i_ in np.nonzero(keep)[0]:
+                    ys_, xs_ = _comp_yx(lab, st, int(i_))
+                    if float(np.percentile(rY_[ys_, xs_], 90)) >= float(c["heads_base"]) or float(np.percentile(rq[ys_, xs_], 90)) >= float(c.get("heads_red", 9.0)):
+                        Kd_[ys_, xs_] = True
+            near_ = cv2.dilate(Kd_.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kn_ + 1, 2 * kn_ + 1))) > 0
+            # (c023: lit skin between two strands beside a piece taken for a spot was pulled down into a flat grey disc) a tip is small: a
+            # bright piece no wider than 0.012 x the face's width, touching the spot
+            nh_, lh_, sh_, _ = cv2.connectedComponentsWithStats((th_ > float(hl_)).astype(np.uint8), connectivity=8)
+            hm_ = np.zeros(K.shape, bool)
+            amax_ = (0.014 * wf) ** 2
+            for i_ in range(1, nh_):
+                if sh_[i_, cv2.CC_STAT_AREA] > amax_ or max(sh_[i_, cv2.CC_STAT_WIDTH], sh_[i_, cv2.CC_STAT_HEIGHT]) > 0.02 * wf:
+                    continue
+                y_, x_, h_, w_ = sh_[i_, cv2.CC_STAT_TOP], sh_[i_, cv2.CC_STAT_LEFT], sh_[i_, cv2.CC_STAT_HEIGHT], sh_[i_, cv2.CC_STAT_WIDTH]
+                sel_ = lh_[y_:y_ + h_, x_:x_ + w_] == i_
+                if bl_ and len(bl_) > 5 and sm_ is not None and float(sm_[y_:y_ + h_, x_:x_ + w_][sel_].max()) > float(bl_[5]):
+                    continue            # (lit skin between two strands is no tip)
+                if near_[y_:y_ + h_, x_:x_ + w_][sel_].any():
+                    hm_[y_:y_ + h_, x_:x_ + w_] |= sel_
             if hm_.any():
                 K = K | hm_
                 hs_ = np.clip(cv2.GaussianBlur(cv2.dilate(hm_.astype(np.float32), np.ones((3, 3), np.uint8)), (0, 0), 1.0) * 1.5, 0.0, 1.0)
@@ -13841,6 +13882,9 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
         if Kh_ is not None:
             K = K | Kh_
         if not K.any():
+            if _RED_DBG is not None:
+                _RED_DBG.setdefault(int(job.pid), []).append(dict(hd=hd_down_, Yz=Yz, why=why_, lab=lab, r=(a0 + y0, a0 + y1, b0 + x0, b0 + x1), sp=sp, K=K, rY=rY_, zc=zc, okz=okz,
+                                                                  piece=getattr(rf, "piece_xy", (0, 0)), n=0))
             continue
         g_ = max(1, int(round(0.3 * s_)))
         Kg = cv2.dilate(K.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
@@ -13868,7 +13912,7 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
             # darker or brighter than it at the spot's size taken away (a closing, then an opening), softened
             ref_ = cv2.GaussianBlur(cv2.morphologyEx(cv2.morphologyEx(Ys, cv2.MORPH_CLOSE, se_), cv2.MORPH_OPEN, se_), (0, 0), max(1.0, 0.25 * s_))
             fY_ = np.maximum(fY_, ref_)
-        dY = np.clip(fY_ - Ys, -float(c.get("cap_down", 0.0)), float(c.get("cap", 0.08))) * float(c.get("lift", 1.0))
+        dY = np.clip(fY_ - Ys, 0.0, float(c.get("cap", 0.08))) * float(c.get("lift", 1.0))
         if hd_down_ is not None:
             dY = dY + hd_down_                  # (the whitehead's tip brought down to the skin, on the picture's own detail)
         if c.get("scab_zone") and rY_ is not None:
@@ -13894,7 +13938,7 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
                 Cr[g0:g1, h0:h1] += cv2.resize(W * dCr, (h1 - h0, g1 - g0), interpolation=cv2.INTER_AREA)
         _keep_extra(job, (hY, wY), (a0 + y0, a0 + y1, b0 + x0, b0 + x1), W)
         if _RED_DBG is not None:
-            _RED_DBG.setdefault(int(job.pid), []).append(dict(r=(a0 + y0, a0 + y1, b0 + x0, b0 + x1), sp=sp, K=K, W=W, rq=rq, far=far, dY=dY, n=int(keep.sum()), Ys=Ys, Yb=Yb, crs=crs, zc=zc, okz=okz, far0=far0,
+            _RED_DBG.setdefault(int(job.pid), []).append(dict(hd=hd_down_, Yz=Yz, why=why_, lab=lab, r=(a0 + y0, a0 + y1, b0 + x0, b0 + x1), sp=sp, K=K, W=W, rq=rq, far=far, dY=dY, n=int(keep.sum()), Ys=Ys, Yb=Yb, crs=crs, zc=zc, okz=okz, far0=far0,
                                                               ok0=ok0_, rY=rY_, rd=rd_, piece=getattr(rf, "piece_xy", (0, 0))))
     return Y, Cb, Cr
 
