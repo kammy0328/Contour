@@ -66,13 +66,14 @@ def reason(cut) -> str:
 STILL_RES = 0.010       # body points' deviation from one rigid motion (p90, share of the body's size)
 STILL_FACE_RES = 0.004   # (12/19) a still figure whose face points move past one rigid motion by this (of the face width, p90) is a person
 STILL_BIG_FACE = 0.10    # (12/19) a still figure whose face is this wide in the frame (of its width) is a person (a close-up)
+STILL_BIG_BODY = 0.35    # (12/19) a still figure whose body is this tall (of the frame's height) is a person
 STILL_NONE_LIVE = True   # (12/19) when every figure seen long enough is still, none is taken for a picture
 STILL_ROW_TOP = 0.1      # (12/19) a faceless still figure whose body top is this near (of its height) to a person's, as tall, is in the row
 STILL_ROW = True         # (12/19) two or more still figures in a row (same size, same height, seen together) are a posing group
 STILL_FRAMES = 14       # seen at least this long before a figure can be called a picture
 
 
-def still_pictures(st, frame_w: float = 0.0) -> set:
+def still_pictures(st, frame_w: float = 0.0, frame_h: float = 0.0) -> set:
     """Ids of figures that never move on their own: people on posters, photos, screens. The person detector
     finds them like anyone else; their body points follow one rigid motion (the camera's) through the whole
     shot, within the models' own repeatability, which a living person (breathing, swaying, talking) does not."""
@@ -107,6 +108,16 @@ def still_pictures(st, frame_w: float = 0.0) -> set:
             out.add(int(pid))
     if out:
         out -= _live_peers(st, out)
+    if out and frame_h > 0 and STILL_BIG_BODY:
+        # (12/19, ZB1 KJW LIVE 007, 010, 017: players of the orchestra holding still, one a silhouette in the foreground, one half hidden: no
+        # face to tell by) a figure this tall in the frame is someone standing in the shot, not a print on its wall
+        for p, pid in enumerate(st.pids):
+            if int(pid) not in out:
+                continue
+            K = st.final[p, :, :, :2][st.present[p]]
+            K = K[np.isfinite(K).all((1, 2))] if len(K) else K
+            if len(K) and float(np.median(K[:, :, 1].max(1) - K[:, :, 1].min(1))) >= STILL_BIG_BODY * frame_h:
+                out.discard(int(pid))
     if out:
         out -= _live_faces(st, out, frame_w)
     if out and STILL_NONE_LIVE:

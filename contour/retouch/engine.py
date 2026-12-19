@@ -13408,6 +13408,19 @@ def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) ->
         hull = cv2.convexHull((pts_ - np.array([x0, y0], np.float32)).astype(np.float32))
         cv2.fillConvexPoly(n_, np.round(hull).astype(np.int32), 1.0)
         add(np.clip(cv2.GaussianBlur(_grow(n_, 0.8 * sf), (0, 0), max(1.0, 0.6 * sf)), 0.0, 1.0))
+    if "lids" in zones and L is not None and np.isfinite(L[17:48]).all():
+        # (12/19, ILLIT POP HOLIDAY c008, c023: a pimple between the brow and the upper lashes, where the skin masks are weak, the lashes and the
+        # brow's hairs being held) from each brow's line down to the upper lid's line, the eye itself (its points, grown a little) left out
+        n_ = np.zeros((y1 - y0, x1 - x0), np.float32)
+        o_ = np.array([x0, y0], np.float32)
+        for br_, up_, ey_ in ((L[17:22], L[36:40], L[36:42]), (L[22:27], L[42:46], L[42:48])):
+            pts_ = np.vstack([br_, up_[::-1]]) - o_
+            cv2.fillPoly(n_, [np.round(pts_).astype(np.int32)], 1.0)
+        ex_ = np.zeros_like(n_)
+        for ey_ in (L[36:42], L[42:48]):
+            cv2.fillConvexPoly(ex_, np.round(cv2.convexHull((ey_ - o_).astype(np.float32))).astype(np.int32), 1.0)
+        n_ = n_ * (1.0 - _grow(ex_, 0.4 * sf))
+        add(np.clip(cv2.GaussianBlur(n_, (0, 0), max(1.0, 0.4 * sf)), 0.0, 1.0))
     if "root" in zones and L is not None and np.isfinite(L[[21, 22, 28, 39, 42]]).all():
         # the nose's root and the hollows either side of it: from the brows' inner ends down to the eyes' inner corners (037, 060: a red
         # patch beside the root, "the pimple between the brows", is no spot at this size: a matter of colour)
@@ -13463,15 +13476,25 @@ RED_SPOTS_ON = dict(k=1.0, zone=("nose",), soft=0.06, size=0.035, reach=2.5, red
                     cap=0.08, far=(0.55, 0.7), far_margin=0.03, long=(2.2, 3.0), min=0.006, ref=(20.0, 80.0), dark=(0.05, 0.12), feather=0.3, min_face=0.0,
                     outline=None, at=None, at_k=0.5, at_side=None, find=True)
 _RED_DBG = None
+# (12/19, ILLIT POP HOLIDAY c008, c023 under the brow, c034 between the brows: pimples beside the brows and above the lashes, where the skin
+# masks hold back for the brow's hairs and the lashes, were left on every cut; the manual-work list carried them) LID_SPOTS: the RED_SPOTS
+# pass over the zones between each brow and its upper lid and between the brows, its own settings over RED_SPOTS_ON: a spot there is a little
+# darker than the lid round it (`scab` levels, over the whole zone: `scab_zone`) or redder, round and small; the lashes and the brow's hairs are
+# far darker and long (left by `far` with a small margin and by `long`); the skin there is what looks like skin (`outline`). None = off.
+LID_SPOTS = {"*": {}}
+LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, brow_dark=(0.85, 0.05), outline=True, cap_down=0.04, scab=(3.0, 6.0), reach=3.5, scab_zone=True, far_margin=0.006, lift_red=1.0, size=0.03,
+                    blob=(0.005, 0.3, 0.8, 15.0, 0.06, 0.5, 0.012))
 
 
-def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
-    """RED_SPOTS: see the constant."""
+def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
+    """RED_SPOTS (or LID_SPOTS: `table`, `base`): see the constants."""
     hY, wY = Y.shape
     hC, wC = Cb.shape
     same = (hC, wC) == (hY, wY)
+    table = RED_SPOTS if table is None else table
+    base = RED_SPOTS_ON if base is None else base
     for job in rf.jobs:
-        c = _person_cfg(RED_SPOTS, RED_SPOTS_ON, job.pid)
+        c = _person_cfg(table, base, job.pid)
         if c is None or float(c.get("k", 0)) <= 0 or job.wf_src <= 0:
             continue
         if float(job.wf_src) < float(c.get("min_face", 0.0) or 0.0):
@@ -13487,6 +13510,14 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
             continue
         a0, a1, b0, b1 = r0
         z0 = _skin_zone(job, c.get("zone"), L, wf, M, hY, wY, r0, float(c.get("soft", 0.06)))
+        if z0 is not None and c.get("off_brows") and L is not None and np.isfinite(L[17:27]).all():
+            # (LID_SPOTS, c023: a patch of the brow's inner end seen through the bangs was lifted) the brows' own line, `off_brows` x the face's
+            # width either side, is out of the zones
+            bw_ = np.zeros_like(z0)
+            o_ = np.array([b0, a0], np.float32)
+            for br_ in (L[17:22], L[22:27]):
+                cv2.polylines(bw_, [np.round(br_ - o_).astype(np.int32)], False, 1.0, max(1, int(round(2 * float(c["off_brows"]) * wf))))
+            z0 = z0 * (1.0 - np.clip(cv2.GaussianBlur(bw_, (0, 0), max(1.0, 0.006 * wf)) * 1.5, 0.0, 1.0))
         if z0 is None or float(z0.max()) < 0.05:
             continue
         s_ = max(2.0, float(c.get("size", 0.035)) * wf)                 # a spot's size, px
@@ -13572,6 +13603,42 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
             kr3_ = max(2, int(round(0.01 * wf)))
             fbig_ = cv2.dilate(fbig_[labf].astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr3_ + 1, 2 * kr3_ + 1))) > 0
         wv = _ss(0.3, 0.9, okz) * _ss(float(dk[0]), float(dk[1]), Ys)
+        bd_ = c.get("brow_dark")
+        if bd_ and L is not None and np.isfinite(L[17:27]).all():
+            # (LID_SPOTS, c034: the dark head of the brow's inner end, below the brow's landmark line, was lifted as a spot and the brow lost
+            # its lower edge) the brows as the picture has them: what is darker than the skin of the zone (under `brow_dark`[0] of its median)
+            # and joined to the brow's landmark line within `brow_dark`[1] x the face's width of it, grown a little, is out of the zone
+            try:
+                sel_ = okz > 0.5
+                if int(sel_.sum()) > 50:
+                    # (c023: under the bangs the whole lid is in shade: the skin's level is the local one, the skin round each place)
+                    sw_ = sel_.astype(np.float32)
+                    sgl_ = max(2.0, 0.04 * wf)
+                    lv_ = cv2.GaussianBlur(Ys * sw_, (0, 0), sgl_) / np.maximum(cv2.GaussianBlur(sw_, (0, 0), sgl_), 1e-3)
+                    dkm_ = (Ys < float(bd_[0]) * lv_).astype(np.uint8)
+                    ko_ = max(1, int(round(0.006 * wf)))       # (c023: a single strand of the bangs beside the pimple is no brow: thin, it goes)
+                    dkm_ = cv2.morphologyEx(dkm_, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ko_ + 1, 2 * ko_ + 1)))
+                    ln_ = np.zeros_like(dkm_)
+                    nr_ = np.zeros_like(dkm_)
+                    o_ = np.array([b0 + x0, a0 + y0], np.float32)
+                    for br_ in (L[17:22], L[22:27]):
+                        q_ = np.round(br_ - o_).astype(np.int32)
+                        cv2.polylines(ln_, [q_], False, 1, max(1, int(round(0.006 * wf))))
+                        cv2.polylines(nr_, [q_], False, 1, max(1, int(round(2 * float(bd_[1]) * wf))))
+                    dkm_ = dkm_ & nr_
+                    nb_, lb_ = cv2.connectedComponents(dkm_, connectivity=8)
+                    if nb_ > 1:
+                        hit_ = np.unique(lb_[(ln_ > 0) & (dkm_ > 0)])
+                        hit_ = hit_[hit_ > 0]
+                        if len(hit_):
+                            bm_ = np.isin(lb_, hit_).astype(np.float32)
+                            kg_ = max(1, int(round(0.008 * wf)))
+                            bm_ = cv2.dilate(bm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kg_ + 1, 2 * kg_ + 1)))
+                            bm_ = np.clip(cv2.GaussianBlur(bm_, (0, 0), max(1.0, 0.4 * kg_)) * 1.5, 0.0, 1.0)
+                            zc = zc * (1.0 - bm_)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         # a spot stands out of the skin round it on every side: what a closing (the dark) or an opening (the red) at the spot's size takes
         # away. The slope of a shade (the nose's dark side, 008 f0) is not that, however steep
         q = cbs * qb + crs * qr
@@ -13584,7 +13651,12 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         sc_ = c.get("scab")
         rd_ = None
         rY_ = None
-        if sc_ and rg > 0 and L is not None and np.isfinite(L[[30, 39, 42]]).all():
+        if sc_ and c.get("scab_zone"):
+            # (LID_SPOTS) the dark test over the whole zone (under the brows a pimple is a little darker than the lid, and only a little redder)
+            rd_ = np.ones_like(Ys)
+            rY_ = (cv2.morphologyEx(Ys, cv2.MORPH_CLOSE, se_) - Ys) * 219.0
+            sp = np.maximum(sp, _ss(float(sc_[0]), float(sc_[1]), rY_))
+        elif sc_ and rg > 0 and L is not None and np.isfinite(L[[30, 39, 42]]).all():
             # the ridge: from between the eyes' inner corners to the tip
             o_ = np.array([b0 + x0, a0 + y0], np.float32)
             p0_, p1_ = 0.5 * (L[39] + L[42]) - o_, L[30] - o_
@@ -13668,6 +13740,40 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                 Kh_, hold_ = None, None
         if c.get("find", True) is False:
             sp = np.zeros_like(sp)
+        bl_ = c.get("blob")
+        if bl_:
+            # (LID_SPOTS, ILLIT c008: the tips of the bangs' strands between the brows are as dark as a pimple there and as short once cut by the
+            # threshold) a spot is round: at its strongest point the picture's curvature is about as strong across as along (a strand's is
+            # strong across only: `blob`[1] the least share) and the grain round it has no one direction (a run of strands or lashes has:
+            # the structure's coherence under `blob`[2]); at the scale `blob`[0] x the face's width
+            bsg_ = max(1.0, float(bl_[0]) * wf)
+            G_ = cv2.GaussianBlur(Ys, (0, 0), bsg_)
+            hxx_ = cv2.Sobel(G_, cv2.CV_32F, 2, 0, ksize=3)
+            hyy_ = cv2.Sobel(G_, cv2.CV_32F, 0, 2, ksize=3)
+            hxy_ = cv2.Sobel(G_, cv2.CV_32F, 1, 1, ksize=3)
+            dt_ = np.sqrt((hxx_ - hyy_) ** 2 + 4 * hxy_ ** 2)
+            hl1_, hl2_ = 0.5 * (hxx_ + hyy_ + dt_), 0.5 * (hxx_ + hyy_ - dt_)
+            gx_ = cv2.GaussianBlur(cv2.Sobel(Ys, cv2.CV_32F, 1, 0, ksize=3), (0, 0), max(1.0, 0.4 * bsg_))
+            gy_ = cv2.GaussianBlur(cv2.Sobel(Ys, cv2.CV_32F, 0, 1, ksize=3), (0, 0), max(1.0, 0.4 * bsg_))
+            ja_ = cv2.GaussianBlur(gx_ * gx_, (0, 0), 2.5 * bsg_)
+            jb_ = cv2.GaussianBlur(gy_ * gy_, (0, 0), 2.5 * bsg_)
+            jc_ = cv2.GaussianBlur(gx_ * gy_, (0, 0), 2.5 * bsg_)
+            coh_ = np.sqrt((ja_ - jb_) ** 2 + 4 * jc_ ** 2) / np.maximum(ja_ + jb_, 1e-12)
+            # (c023: the pimple sat in the reddish shade under the brow, all one piece over the threshold, too long to be a spot) only what is
+            # round is a spot's piece: the shade's band is curved across only
+            rr_ = np.where(hl1_ > 0, hl2_ / np.maximum(hl1_, 1e-12), -1.0)
+            sp = sp * _ss(0.5 * float(bl_[1]), float(bl_[1]), rr_)
+            sm_ = None
+            if len(bl_) > 5:
+                # (c023: the ends of single strands of the bangs over the lid) what lies on a hair or within `blob`[6] x the face's width of
+                # one (the strand finder of the skin's hair hold, dark lines only) is no spot
+                try:
+                    lv_ = float(np.median(Yz[okz > 0.5])) if int((okz > 0.5).sum()) > 50 else float(np.median(Yz))
+                    sm_ = SK._strand_map(np.clip(Yz / max(lv_ * 1.6, 1e-3), 0.0, 1.0) * 255.0, 0.6 * wf, dark_only=True, gain=1.6)
+                    kd_ = max(1, int(round(float(bl_[6]) * wf)))
+                    sm_ = cv2.dilate(sm_.astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kd_ + 1, 2 * kd_ + 1)))
+                except Exception:
+                    sm_ = None
         n_, lab, st, _ = cv2.connectedComponentsWithStats((sp > lo_t).astype(np.uint8), connectivity=8)
         if n_ <= 1 and Kh_ is None:
             continue
@@ -13679,6 +13785,31 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         for i in range(1, n_):
             if mx_[i] < hi_t or st[i, cv2.CC_STAT_AREA] < max(4.0, amin):
                 continue
+            if bl_:
+                ys_, xs_ = _comp_yx(lab, st, i)
+                k_ = int(np.argmax(sp[ys_, xs_]))
+                py_, px_ = int(ys_[k_]), int(xs_[k_])
+                a_, b_ = float(hl1_[py_, px_]), float(hl2_[py_, px_])
+                if a_ <= 0 or b_ < float(bl_[1]) * a_ or float(coh_[py_, px_]) > float(bl_[2]):
+                    continue                                            # (a strand, a lash, a crease: not round)
+                if len(bl_) > 4:
+                    # (c008: pieces of the brow's own hairs, as round once cut and as dark at the threshold) a spot here is a shallow dark, and
+                    # the darkest thing right round it: what goes deeper than `blob`[3] levels is hair, and what has darker beside it (more
+                    # than `blob`[4] of a ring 0.3 spot sizes wide) is a piece of something darker (a brow, a strand, the lashes' roots)
+                    if rY_ is not None and float(np.percentile(rY_[ys_, xs_], 90)) > float(bl_[3]):
+                        continue
+                    y0c_, x0c_ = int(ys_.min()), int(xs_.min())
+                    kq_ = max(2, int(round(0.3 * s_)))
+                    u0_, v0_ = max(0, y0c_ - kq_ - 1), max(0, x0c_ - kq_ - 1)
+                    u1_, v1_ = min(sp.shape[0], int(ys_.max()) + kq_ + 2), min(sp.shape[1], int(xs_.max()) + kq_ + 2)
+                    cm_ = np.zeros((u1_ - u0_, v1_ - v0_), np.uint8)
+                    cm_[ys_ - u0_, xs_ - v0_] = 1
+                    ring_ = (cv2.dilate(cm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kq_ + 1, 2 * kq_ + 1))) > 0) & (cm_ == 0)
+                    core_ = float(np.percentile(Ys[ys_, xs_], 10))
+                    if ring_.any() and float((Ys[u0_:u1_, v0_:v1_][ring_] < core_ - 0.004).mean()) > float(bl_[4]):
+                        continue
+                if sm_ is not None and float(sm_[ys_, xs_].max()) > float(bl_[5]):
+                    continue                                            # (on a strand or at its end)
             if st[i, cv2.CC_STAT_AREA] >= 12:
                 ys_, xs_ = _comp_yx(lab, st, i)
                 (_, _), (w2, h2), _ = cv2.minAreaRect(np.column_stack([xs_, ys_]).astype(np.float32))
@@ -13711,7 +13842,18 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M):
         W = W * _ss(0.02, 0.1, den)
         if float(W.max()) < 0.02:
             continue
-        dY = np.clip(fill(Ys) - Ys, 0.0, float(c.get("cap", 0.08))) * float(c.get("lift", 1.0))
+        fY_ = fill(Ys)
+        if c.get("scab_zone"):
+            # (LID_SPOTS, c008: the lid's spot sits between the brow's shade and the lashes; the skin round it at the fill's reach is no brighter
+            # than it, so its colour went and its dark stayed) the level the skin itself has right round the spot: the picture with what is
+            # darker or brighter than it at the spot's size taken away (a closing, then an opening), softened
+            ref_ = cv2.GaussianBlur(cv2.morphologyEx(cv2.morphologyEx(Ys, cv2.MORPH_CLOSE, se_), cv2.MORPH_OPEN, se_), (0, 0), max(1.0, 0.25 * s_))
+            fY_ = np.maximum(fY_, ref_)
+        dY = np.clip(fY_ - Ys, -float(c.get("cap_down", 0.0)), float(c.get("cap", 0.08))) * float(c.get("lift", 1.0))
+        if c.get("scab_zone") and rY_ is not None:
+            # (c034: the skin round a brow's edge is brighter than the edge by far more than any spot's depth) a spot is lifted by no more than
+            # it lies under the skin right round it (its own depth, the closing's), and a little
+            dY = np.minimum(dY, 1.25 * np.maximum(rY_, 0.0) / 219.0 + 0.004)
         lr_ = float(np.clip(c.get("lift_red", 0.5), 0.0, 1.0))
         lf_ = (lr_ if rd_ is None else rd_ + (1.0 - rd_) * lr_)
         if hold_ is not None:
@@ -15836,8 +15978,10 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         except Exception:
             import traceback
             traceback.print_exc()
-    if TONE_MARKS is not None or SKIN_CAST is not None or SKIN_HUE is not None or RED_SPOTS is not None:
+    if TONE_MARKS is not None or SKIN_CAST is not None or SKIN_HUE is not None or RED_SPOTS is not None or LID_SPOTS is not None:
         try:
+            if LID_SPOTS is not None:
+                Y, Cb, Cr = _red_spots_pass(Y, Cb, Cr, rf, y_per_src, M, LID_SPOTS, LID_SPOTS_ON)
             if RED_SPOTS is not None:
                 Y, Cb, Cr = _red_spots_pass(Y, Cb, Cr, rf, y_per_src, M)
             if TONE_MARKS is not None:

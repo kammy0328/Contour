@@ -46,3 +46,12 @@ def test_a_still_face_that_blinks_is_a_person():
 def test_no_one_moving_in_the_shot_means_no_pictures():
     st = _store([(700, 700, 86, False, False), (2300, 1750, 101, False, False)])
     assert STT.still_pictures(st, 3240.0) == set()
+
+
+def test_a_tall_still_figure_is_a_person():
+    # (ZB1 007: a player in the foreground, a silhouette with no face seen long enough)
+    st = _store([(600, 1000, 30, False, False), (2400, 1000, 120, True, True)])
+    st.face[0] = np.nan
+    st.final[0, :, :, 1] = 300 + (st.final[0, :, :, 1] - st.final[0, :, :, 1].min()) * (1500 / max(1e-6, float(np.ptp(st.final[0, 0, :, 1]))))
+    assert 0 in STT.still_pictures(st, 3840.0)
+    assert 0 not in STT.still_pictures(st, 3840.0, 2160.0)

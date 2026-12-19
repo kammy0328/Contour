@@ -16,6 +16,7 @@ M3_OLD = {
 NEW_OFF = {
     ("engine", "TEXTURE_EDGE_FREE"): 0, ("engine", "TEXTURE_REACH"): None, ("engine", "TEXTURE_ALONE"): 0, ("engine", "TEXTURE_SMOOTH_IN"): False,
     ("engine", "TEXTURE_LINE_HOLD"): 0, ("engine", "TEXTURE_FEAT_GROW"): 0, ("engine", "BUMP_FLOOR"): None, ("engine", "HOLD_MOLE_SHADE"): 0,
+    ("engine", "LID_SPOTS"): None,
     ("skin", "FEAT_LIPS_ONLY"): False, ("skin", "BROW_WIDE"): None, ("temporal", "STEADY_WIN"): 3,
 }
 
@@ -67,6 +68,7 @@ MAIN = {
 }
 NEW_OFF2 = {
     ('engine', 'BUMP_FLOOR'): None,
+    ('engine', 'LID_SPOTS'): None,
     ('engine', 'CREASE_HAIR'): None,
     ('engine', 'HAIR_GATE_JOINED'): None,
     ('engine', 'HOLD_MOLE_SHADE'): 0,
