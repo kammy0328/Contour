@@ -8893,6 +8893,7 @@ HOLD_DEEP_K = 0.035         # of the face width: widest dark part held (0.08 too
 HOLD_EDGE = (0.35, 0.60)    # light/shade step across a twentieth of the face that is the light's edge
 HOLD_OFF = (0.1, 0.16)
 HOLD_MOLE = (0.15, 0.25)    # depth of a small dark spot that is a mole, kept
+HOLD_MOLE_SHADE = 0.6       # (12/19, ILLIT c019) a mole's depth is measured against at least this share of the face's lit skin (its 75th percentile); 0 = off
 HOLD_MOLE_ALONE = 0.10      # of the face width: spots with two or more others this near are rough skin, not moles (0 = off)
 PAINT_HUE = (40.0, 65.0)    # degrees of hue away from the skin at which colour is paint, not skin     # colour (per unit of brightness) away from the face's own skin: clothes, hair, props
 
@@ -9193,8 +9194,19 @@ def _hold_maps(Y: np.ndarray, Cb: Optional[np.ndarray], Cr: Optional[np.ndarray]
     # moles and beauty marks: small round dark spots, clearly darker than the skin (a pore is smaller and
     # fainter). Strong smoothing wiped them.
     km = max(3, int(round(0.03 * wf)) | 1)
+    mbase = base
+    if HOLD_MOLE_SHADE > 0:
+        # (HOLD_MOLE_SHADE, 12/19 ILLIT c019 f15: low bumps in the shaded outer cheek, measured against the shade's own dimness, came out as deep
+        # as a mole and were held, so they stayed in a levelled cheek) a mole's depth is measured against at least this share of the face's
+        # lit skin: a mole is dark in itself, a bump in the shade only against the shade
+        try:
+            mr_ = m[y0:y1, x0:x1] > 0.5
+            if mr_.sum() > 64:
+                mbase = np.maximum(base, float(HOLD_MOLE_SHADE) * float(np.percentile(rb[mr_], 75)))
+        except Exception:
+            mbase = base
     mole = _ss(*HOLD_MOLE, cv2.morphologyEx(rb, cv2.MORPH_BLACKHAT,
-                                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km))) / base)
+                                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km))) / mbase)
     mole = mole * (cv2.GaussianBlur(mole, (0, 0), max(1.0, 0.012 * wf)) < 0.5)   # spots, not lines or patches
     if HOLD_MOLE_ALONE > 0:
         # a mole stands alone. The pits of rough skin in hard light are as dark and as round and come many together
@@ -10252,6 +10264,8 @@ TEXTURE_FINE = 0.004
 TEXTURE_CAP = 0.04
 TEXTURE_NOSE_HL = 0.04      # (12/18, ILLIT POP HOLIDAY review: the nose's highlight pressed flat, c020 c022 c025 c048; 오돌토돌 정리 70 took it, 0 did not)
                             # of the face width round the nose's landmarks (27..35): there 오돌토돌 정리 fills pits only, never lowers a highlight. None = off
+TEXTURE_ALONE = 0.25   # (12/19, ILLIT c019) a lone pit or knob is levelled in full, not by half: the closing's share follows the pits round a pixel (blurred over this share of the bumps' widest size); 0 = the middle, as before
+TEXTURE_REACH = (0.03, 0.25, 0.45)   # (12/19, ILLIT c019) the levelling past the skin mask's edge: (reach, of the face width; hair below this share of the skin's brightness round it; skin in full from this); None = off
 TEXTURE_EDGE_FREE = 0.04   # (12/18, ILLIT c019) inside the face's outline (eroded by this, of the face width) the light's edge does not keep the skin out of the levelling (see the stage); 0 = off
 TEXTURE_FINE_PX = 1.5      # px: the fine cut of the texture levelling is at most the grain's size (None = TEXTURE_FINE of the face width, as before)
 
@@ -10621,6 +10635,37 @@ def _under_nose(Y: np.ndarray, job, shape, y_per_src: float, wf: float, k: float
     return out
 
 
+def _texture_reach(Y: np.ndarray, m: np.ndarray, L: np.ndarray, wf: float) -> np.ndarray:
+    """0..1: where the texture levelling reaches past the skin mask m (TEXTURE_REACH): within the reach of m's core, below the brows' line and
+    inside the face's outline widened by the reach, weighted by the brightness against the skin round it (hair, darker, is left)"""
+    h, w = m.shape[:2]
+    out = np.zeros((h, w), np.float32)
+    if L is None or not np.isfinite(L[0:27]).all():
+        return out
+    r = max(3, int(round(float(TEXTURE_REACH[0]) * wf)))
+    core = (m > 0.5).astype(np.uint8)
+    if not core.any():
+        return out
+    zone = np.zeros((h, w), np.uint8)
+    cv2.fillConvexPoly(zone, cv2.convexHull(np.round(L[0:27]).astype(np.int32)), 1)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    zone = cv2.dilate(zone, se)
+    up = L[27] - L[8]
+    up = up / max(1e-6, float(np.hypot(*up)))
+    bc = L[17:27].mean(axis=0)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    below = ((xx - bc[0]) * up[0] + (yy - bc[1]) * up[1]) < 0
+    zone = zone.astype(np.float32) * below
+    reach = cv2.dilate(core, se).astype(np.float32)
+    c = core.astype(np.float32)
+    sg = max(2.0, float(r))
+    ref = cv2.GaussianBlur(Y.astype(np.float32) * c, (0, 0), sg) / np.maximum(cv2.GaussianBlur(c, (0, 0), sg), 1e-3)
+    lo, hi = float(TEXTURE_REACH[1]), float(TEXTURE_REACH[2])
+    wgt = np.clip((Y.astype(np.float32) / np.maximum(ref, 1e-3) - lo) / max(1e-6, hi - lo), 0, 1)
+    out = cv2.GaussianBlur(reach * zone, (0, 0), max(1.0, r / 4.0)) * wgt
+    return np.clip(out, 0, 1).astype(np.float32)
+
+
 def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine: float, cap: float, hold_bright: Optional[np.ndarray] = None) -> np.ndarray:
     """Y with its bumps between fine and wide (of the face width) inside the mask m taken out at k (v2 review: by the grey closing and opening, not a
     blur: a blur levelled the face's own shading too and left the skin flat, c087)"""
@@ -10631,7 +10676,21 @@ def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine:
     y0, y1, x0, x1 = r
     yc = Y[y0:y1, x0:x1].astype(np.float32)
     mc = np.clip(m[y0:y1, x0:x1], 0, 1).astype(np.float32)
-    B = _bump_base(yc, D, TEXTURE_SMOOTH * wf)
+    if TEXTURE_ALONE:
+        # (TEXTURE_ALONE, 12/19 ILLIT c019 f15: single low bumps in a levelled cheek stayed at half their depth) the middle of the closing and the
+        # opening is right for rough skin, where pits and knobs come together; a pit standing alone has no knob round it, so the middle left half
+        # of it. The share of the closing follows how much of the bumps round a pixel are pits (and of the opening, knobs): 1/2 in rough skin,
+        # the closing for a lone pit, the opening for a lone knob
+        se_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (D, D))
+        C_ = cv2.morphologyEx(yc, cv2.MORPH_CLOSE, se_)
+        O_ = cv2.morphologyEx(yc, cv2.MORPH_OPEN, se_)
+        sa_ = max(1.0, float(TEXTURE_ALONE) * D)
+        p_ = cv2.GaussianBlur(C_ - yc, (0, 0), sa_)
+        q_ = cv2.GaussianBlur(yc - O_, (0, 0), sa_)
+        a_ = p_ / np.maximum(p_ + q_, 1e-6)
+        B = cv2.GaussianBlur(O_ + (C_ - O_) * a_, (0, 0), max(1.0, TEXTURE_SMOOTH * wf))
+    else:
+        B = _bump_base(yc, D, TEXTURE_SMOOTH * wf)
     # (client's 1st PV feedback 11/28, c023 f0 ~ 2 "화장한 부분에 색이 조금 깨집니다": the made-up chin's fine streaks, 3 px on a face 880 px wide,
     # were finer than the fine cut there, 0.004 of the face, and stayed) the fine cut is the film's grain, no wider than TEXTURE_FINE_PX
     fpx = fine * wf if TEXTURE_FINE_PX is None else min(fine * wf, float(TEXTURE_FINE_PX) / _pxs())     # (_pxs: the full size's px, APPLY_SCALE_WF)
@@ -15288,6 +15347,15 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 mt_ = np.zeros((hY, wY), np.float32)
                 if "skin" in job.masks:
                     mt_ = np.maximum(mt_, M(job.masks["skin"], (hY, wY)))
+                if TEXTURE_REACH and job.face is not None:
+                    # (TEXTURE_REACH, 12/19 ILLIT c019 f15 "여전히 남아있음": the skin mask's feathered edge lies inside the darkest shaded
+                    # skin by the hair, so that band kept its bumps) the levelling reaches past the skin mask's edge, up to the hair, by the
+                    # brightness: a pixel as bright as TEXTURE_REACH[2] of the skin round it is levelled in full, one as dark as [1] (hair) not
+                    # at all; only below the brows' line and inside the face's outline widened by the reach (a hat, the background)
+                    try:
+                        mt_ = np.maximum(mt_, _texture_reach(Y, mt_, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf))
+                    except Exception:
+                        pass
                 if "neck" in job.masks:
                     mt_ = np.maximum(mt_, M(job.masks["neck"], (hY, wY)))
                 # (v2 review, c027 f66, c034 f54, c046 f13: the bumps beside the mouth left) only the features themselves are kept out: the
