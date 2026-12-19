@@ -10264,6 +10264,7 @@ TEXTURE_FINE = 0.004
 TEXTURE_CAP = 0.04
 TEXTURE_NOSE_HL = 0.04      # (12/18, ILLIT POP HOLIDAY review: the nose's highlight pressed flat, c020 c022 c025 c048; 오돌토돌 정리 70 took it, 0 did not)
                             # of the face width round the nose's landmarks (27..35): there 오돌토돌 정리 fills pits only, never lowers a highlight. None = off
+TEXTURE_LINE_HOLD = 0.12   # (12/19, ILLIT c019) round the lips and the nose wings (this far, of the face width) the levelling only takes knobs down, the lines and shade are kept; 0 = off
 TEXTURE_FEAT_GROW = 0.02   # (12/19, ILLIT c019) the features (lips' line, nose wings, brows, eyes) kept out of the texture levelling this much wider (of the face width); 0 = as the other fills
 TEXTURE_SMOOTH_IN = True   # (12/19, ILLIT c019) the levelling's base smoothed over the skin only, not across the outline
 TEXTURE_ALONE = 0.25   # (12/19, ILLIT c019) a lone pit or knob is levelled in full, not by half: the closing's share follows the pits round a pixel (blurred over this share of the bumps' widest size); 0 = the middle, as before
@@ -10668,7 +10669,8 @@ def _texture_reach(Y: np.ndarray, m: np.ndarray, L: np.ndarray, wf: float) -> np
     return np.clip(out, 0, 1).astype(np.float32)
 
 
-def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine: float, cap: float, hold_bright: Optional[np.ndarray] = None) -> np.ndarray:
+def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine: float, cap: float, hold_bright: Optional[np.ndarray] = None,
+           hold_dark: Optional[np.ndarray] = None) -> np.ndarray:
     """Y with its bumps between fine and wide (of the face width) inside the mask m taken out at k (v2 review: by the grey closing and opening, not a
     blur: a blur levelled the face's own shading too and left the skin flat, c087)"""
     D = max(3, int(round(wide * wf)) | 1)
@@ -10710,6 +10712,10 @@ def _level(Y: np.ndarray, m: np.ndarray, wf: float, k: float, wide: float, fine:
         # (TEXTURE_NOSE_HL) there, only pits are filled: what stands brighter than its base (a highlight) is not taken down
         hb = np.clip(hold_bright[y0:y1, x0:x1], 0, 1).astype(np.float32)
         d = d * (1.0 - hb) + np.maximum(d, 0.0) * hb
+    if hold_dark is not None:
+        # (TEXTURE_LINE_HOLD) there, only knobs are taken down: what lies darker than its base (the lip's line, a nose wing's groove) is not filled
+        hk = np.clip(hold_dark[y0:y1, x0:x1], 0, 1).astype(np.float32)
+        d = d * (1.0 - hk) + np.minimum(d, 0.0) * hk
     out = Y.astype(np.float32, copy=True)
     out[y0:y1, x0:x1] = yc + float(k) * mc * d
     return out
@@ -15435,7 +15441,22 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             hl_ = cv2.GaussianBlur(hl_.astype(np.float32), (0, 0), max(1.0, pd_ / 2.0))
                     except Exception:
                         hl_ = None
-                Y = _level(Y, mt_, wf, float(np.clip(v["texture_level"], 0, 1)), TEXTURE_WIDE, TEXTURE_FINE, TEXTURE_CAP, hold_bright=hl_)
+                hk_ = None
+                if TEXTURE_LINE_HOLD and job.face is not None:
+                    # (TEXTURE_LINE_HOLD, 12/19 ILLIT c019 f15: at full strength the upper lip's line, the nose wings' grooves and the shade by
+                    # the mouth's corners were taken for pits and filled) round the lips and the nose wings the levelling only takes knobs down
+                    try:
+                        Lk_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+                        if np.isfinite(Lk_[[31, 32, 33, 34, 35] + list(range(48, 60))]).all():
+                            hk_ = np.zeros((hY, wY), np.uint8)
+                            cv2.fillPoly(hk_, [np.round(Lk_[48:60]).astype(np.int32)], 1)
+                            cv2.fillConvexPoly(hk_, cv2.convexHull(np.round(Lk_[31:36]).astype(np.int32)), 1)
+                            rk_ = max(3, int(round(float(TEXTURE_LINE_HOLD) * wf)) | 1)
+                            hk_ = cv2.dilate(hk_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (rk_, rk_)))
+                            hk_ = cv2.GaussianBlur(hk_.astype(np.float32), (0, 0), max(1.0, rk_ / 6.0))
+                    except Exception:
+                        hk_ = None
+                Y = _level(Y, mt_, wf, float(np.clip(v["texture_level"], 0, 1)), TEXTURE_WIDE, TEXTURE_FINE, TEXTURE_CAP, hold_bright=hl_, hold_dark=hk_)
             except Exception:
                 import traceback
                 traceback.print_exc()
