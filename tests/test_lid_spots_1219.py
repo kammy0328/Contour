@@ -23,7 +23,7 @@ def test_lids_zone_lies_between_brow_and_lid():
     assert z[1050 - 800, 1130 - 1000] < 0.05        # under the eye
 
 
-def test_lid_spots_on_by_default_with_guards():
-    assert E.LID_SPOTS is not None
-    c = E._person_cfg(E.LID_SPOTS, E.LID_SPOTS_ON, 0)
+def test_lid_spots_off_by_default_and_guarded_when_on():
+    assert E.LID_SPOTS is None
+    c = E._person_cfg({"*": {}}, E.LID_SPOTS_ON, 0)
     assert "lids" in c["zone"] and c["scab_zone"] and c["off_brows"] and c["brow_dark"] and len(c["blob"]) >= 7

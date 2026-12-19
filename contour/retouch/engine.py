@@ -13481,7 +13481,9 @@ _RED_DBG = None
 # pass over the zones between each brow and its upper lid and between the brows, its own settings over RED_SPOTS_ON: a spot there is a little
 # darker than the lid round it (`scab` levels, over the whole zone: `scab_zone`) or redder, round and small; the lashes and the brow's hairs are
 # far darker and long (left by `far` with a small margin and by `long`); the skin there is what looks like skin (`outline`). None = off.
-LID_SPOTS = {"*": {}}
+# (12/19, off by default: on twenty cases of the regression set it also lifted a finger before the eye, a hat brim's shade, an ear and hair on
+# faces in profile or seen from behind, and blurred brows; a cut's constant turns it on: {"*": {}} or {"<pid>": {...}})
+LID_SPOTS = None
 LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, brow_dark=(0.85, 0.05), outline=True, outline_hi=(1.8, 2.4), cap_down=0.08, heads=6.0, heads_base=6.0, heads_red=1.15, scab=(2.0, 4.0), core=0.35, reach=3.5, scab_zone=True, far_margin=0.006, lift_red=1.0, size=0.03,
                     blob=(0.005, 0.3, 0.8, 15.0, 0.1, 0.5, 0.012))
 
