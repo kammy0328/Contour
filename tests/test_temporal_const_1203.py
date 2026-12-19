@@ -9,13 +9,13 @@ def test_tm_prefix_sets_the_steadying_s_constants_and_gives_them_back():
     before = dict(EN.APPLIED)
     try:
         EN.use_consts({})
-        assert TM.STEADY is True and tuple(TM.STEADY_MIN) == (3.0, 7.0)
+        assert TM.STEADY is True and tuple(TM.STEADY_MIN) == (0.3, 1.0)
         EN.use_consts({"TM.STEADY": False, "TM.STEADY_MIN": [30.0, 40.0]})
         assert TM.STEADY is False
         assert TM.STEADY_MIN == (30.0, 40.0)
         # (a shot's own constants gone: as before)
         EN.use_consts({})
-        assert TM.STEADY is True and tuple(TM.STEADY_MIN) == (3.0, 7.0)
+        assert TM.STEADY is True and tuple(TM.STEADY_MIN) == (0.3, 1.0)
     finally:
         EN.use_consts(before)
 

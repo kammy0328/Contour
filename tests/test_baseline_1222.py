@@ -37,6 +37,8 @@ def _each_frame_on_its_own(monkeypatch):
     # (v2 review) the colour model's sure skin round a face whose outline misses it counts (profiles, heads thrown back): the synthetic face's sides
     # are such skin; on purpose a change of the picture
     from contour.retouch import skin as SK
+    import pins_1219
+    pins_1219.pin_old_defaults(monkeypatch, sets=(pins_1219.MAIN, pins_1219.NEW_OFF2))
     monkeypatch.setattr(SK, "SIDE_REACH", None)
     # (BTv3 QC, d11) the mouth corners' pimple pass, the neck's colour floor and its reach under a turned face's ear, the chin's levelling: stages the
     # 1222 render did not have

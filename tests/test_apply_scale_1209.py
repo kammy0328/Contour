@@ -16,8 +16,8 @@ def _job(wf, grain=0.0):
 
 
 def test_scale_choice(monkeypatch):
-    assert E.APPLY_SCALE_WF is None
-    assert E._apply_scale(_job(1589.0), 1.0, (3840, 2880), 2) is None          # off by default
+    monkeypatch.setattr(E, "APPLY_SCALE_WF", None)                              # (12/12 m3: 1200 by default, from the user's copy)
+    assert E._apply_scale(_job(1589.0), 1.0, (3840, 2880), 2) is None          # off
     monkeypatch.setattr(E, "APPLY_SCALE_WF", 800.0)
     assert E._apply_scale(_job(1589.0), 1.0, (3840, 2880), 2) == Fraction(1, 2)
     assert E._apply_scale(_job(1026.0), 1.0, (3840, 2880), 2) == Fraction(2, 3)
