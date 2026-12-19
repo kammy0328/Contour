@@ -728,7 +728,7 @@ class CutTracker:
         try:
             from .status import still_pictures
             new = getattr(self, "_new_pids", set())
-            pics = still_pictures(st) & new if new else set()
+            pics = still_pictures(st, float(getattr(self.cut.info, "width", 0) or 0)) & new if new else set()
             for q in self.cut.persons:
                 if q.id in pics:
                     q.role, q.still = "protect", True
