@@ -126,6 +126,7 @@ FEAT_GAIN = 1.25
 # between were left out of the skin mask. True: only the lips are widened (round), the eyes and the brows keep their own shapes (their hairs and
 # lashes are held by the engine's eye structure and edge holds). False: as before.
 FEAT_LIPS_ONLY = True
+BROW_WIDE = (0.08, 0.05)   # (12/19, ILLIT c019) with FEAT_LIPS_ONLY: a brow's line carried this far past its ends and this thick (of the face width); None = the thin line
 PF_FEAT = 0.01         # parser fill: how far the features are widened (was 0.06)
 PF_FEAT_SOFT = 0.008   # (was 0.02)
 PF_MOUTH = 0.015       # parser fill: the lips' hull widened by this (was 0.12: chin and upper lip fell out)
@@ -247,6 +248,18 @@ def _features_mask(lm: np.ndarray, shape: Tuple[int, int]) -> np.ndarray:
         if not np.isfinite(b).all():
             continue
         th = max(2, int(BROW_TH * Wf)) if Wf else 3      # the brow's own hairs are also kept by the engine's edge hold
+        if FEAT_LIPS_ONLY and BROW_WIDE and Wf:
+            # (BROW_WIDE, 12/19 ILLIT c019 f15: since the lips' widening no longer runs over the whole mask (FEAT_LIPS_ONLY), the brows were
+            # left as a thin line between their points, and the sparse hairs at a brow's ends and edges were levelled away) the brow's line
+            # carried on past its end points and drawn thicker, as the lips' widening had made it before
+            b = np.asarray(b, np.float64)
+            for i0, i1 in ((0, 1), (-1, -2)):
+                v_ = b[i0] - b[i1]
+                n_ = float(np.hypot(*v_))
+                if n_ > 1e-6:
+                    ext_ = b[i0] + v_ / n_ * (BROW_WIDE[0] * Wf)
+                    b = np.vstack([ext_[None], b]) if i0 == 0 else np.vstack([b, ext_[None]])
+            th = max(th, int(round(BROW_WIDE[1] * Wf)))
         cv2.polylines(m, [np.round(b).astype(np.int32)], False, 255, th)
     lp = pts[LIPS]
     if np.isfinite(lp).all():

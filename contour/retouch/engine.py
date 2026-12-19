@@ -10264,6 +10264,7 @@ TEXTURE_FINE = 0.004
 TEXTURE_CAP = 0.04
 TEXTURE_NOSE_HL = 0.04      # (12/18, ILLIT POP HOLIDAY review: the nose's highlight pressed flat, c020 c022 c025 c048; 오돌토돌 정리 70 took it, 0 did not)
                             # of the face width round the nose's landmarks (27..35): there 오돌토돌 정리 fills pits only, never lowers a highlight. None = off
+TEXTURE_FEAT_GROW = 0.02   # (12/19, ILLIT c019) the features (lips' line, nose wings, brows, eyes) kept out of the texture levelling this much wider (of the face width); 0 = as the other fills
 TEXTURE_SMOOTH_IN = True   # (12/19, ILLIT c019) the levelling's base smoothed over the skin only, not across the outline
 TEXTURE_ALONE = 0.25   # (12/19, ILLIT c019) a lone pit or knob is levelled in full, not by half: the closing's share follows the pits round a pixel (blurred over this share of the bumps' widest size); 0 = the middle, as before
 TEXTURE_REACH = (0.03, 0.25, 0.45)   # (12/19, ILLIT c019) the levelling past the skin mask's edge: (reach, of the face width; hair below this share of the skin's brightness round it; skin in full from this); None = off
@@ -15392,6 +15393,12 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     except Exception:
                         exF_ = None
                 if exF_ is not None:
+                    if TEXTURE_FEAT_GROW > 0:
+                        # (TEXTURE_FEAT_GROW, 12/19 ILLIT c019 f15: with the levelling at full strength the upper lip's line and the nose wing's
+                        # groove, just outside the features' feathered edge, were taken for pits and filled: the lips and the nose looked soft) the
+                        # features kept out of the levelling a little wider than out of the other fills
+                        kg_ = max(3, int(round(float(TEXTURE_FEAT_GROW) * wf)) | 1)
+                        exF_ = cv2.dilate(np.clip(exF_, 0, 1).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg_, kg_)))
                     mt_ = mt_ * (1.0 - np.clip(exF_, 0, 1))
                 elif exY is not None:
                     mt_ = mt_ * (1.0 - exY)
