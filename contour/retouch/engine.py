@@ -11816,6 +11816,7 @@ FINAL_WHITE_THR = 0.025 # brighter than the local level by this share
 FINAL_WHITE_BUSY = 0.06 # share of the window round a dot that may light up too (more: hair, texture, a glint row: left)
 FINAL_BUMP_NOSE = 0.0   # 0..1: the raised-spot fill kept off the nose (its bridge's highlight is no bump; ENDING: it blinked). 0 = as before
 BUMP_NOSTRIL = 0.16      # (1.27.1) of the face width: the nostrils' hull grown by this is no ground of the bump fill (0 = off)
+BUMP_FLOOR = (0.02, 0.0)   # (12/19, ILLIT c019) the bump fill darkens no further than the skin round it now (opened and closed over this share of the face width, less this luma); None = off
 BUMP_LIFT_CAP = 0.02     # (1.27.1) most the bump fill lightens a point, softly (luma 0..1; None = no cap)
 BLEMISH_JAW_BAND = (0.16, 0.30)  # of the face width under the jaw line: the dark spots held there (the jaw's cast shadow), fading out
 BLEMISH_JAW_HOLD = True  # (1.27.1, c024 f3 p2) the dark spots of the blemish removal kept off the strip of neck the jaw shades (under_jaw_hold)
@@ -14271,6 +14272,21 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                         # what the fill lightens (a bump's shade side) softly capped: a pit is a few levels deep, a dark thing it lifted far is no pit
                         cl_ = float(BUMP_LIFT_CAP)
                         dbf_ = np.where(dbf_ > 0, cl_ * np.tanh(dbf_ / cl_), dbf_)
+                    if BUMP_FLOOR is not None:
+                        # (BUMP_FLOOR, 12/19 ILLIT c019 f15 "Fix 3 texture에서 문제가 보이잖아": bumps the texture levelling had already taken out were
+                        # filled again, their shade side lifted and their top pressed, and left as pits, 7 to 10 levels deep) what the fill darkens goes
+                        # down to the skin round it as it is now, not below
+                        try:
+                            kf_ = max(3, int(round(float(BUMP_FLOOR[0]) * wf)) | 1)
+                            sf_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kf_, kf_))
+                            # the skin round it: knobs and pits narrower than kf_ taken out (opened, then closed), lightly smoothed
+                            ref_ = cv2.morphologyEx(cv2.morphologyEx(Y.astype(np.float32), cv2.MORPH_OPEN, sf_), cv2.MORPH_CLOSE, sf_)
+                            ref_ = cv2.GaussianBlur(ref_, (0, 0), max(1.0, kf_ / 6.0)) - float(BUMP_FLOOR[1])
+                            # and what it lightens (the bump's shade side) up to that skin, not above: a bump already levelled is left as it is
+                            dbf_ = np.where(dbf_ < 0, np.maximum(dbf_, np.minimum(0.0, ref_ - Y)),
+                                            np.minimum(dbf_, np.maximum(0.0, ref_ + 2.0 * float(BUMP_FLOOR[1]) - Y)))
+                        except Exception:
+                            pass
                     Y = Y + dbf_
             if FINAL_WHITE > 1e-4 and spot_reg is not None and lmY is not None and job.wf_src > 0:
                 try:
