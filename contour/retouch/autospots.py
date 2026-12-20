@@ -374,8 +374,11 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     for k, tr in enumerate(tracks):
         tr["id"] = "auto%d" % k
         tr["path"] = {q: [round(v[0], 1), round(v[1], 1)] + list(v[2:3]) for q, v in tr.pop("_p").items()}
+    lid_seen = {}
+    for (q_, t_), ps_ in lids.items():
+        lid_seen.setdefault(str(int(t_)), []).extend([[int(q_), round(p_[0], 1), round(p_[1], 1), round(p_[3], 2)] for p_ in ps_])
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
-                seconds=round(time.time() - t0_, 1), tracks=tracks, dropped=dropped)
+                seconds=round(time.time() - t0_, 1), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
 
 
 def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None) -> None:
