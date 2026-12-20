@@ -196,3 +196,17 @@ def test_a_mole_is_put_on_as_a_keep_mark_held_on_every_frame():
     AS.put_marks(cut, SimpleNamespace(store=_Store()), d)
     assert len(pp.face_marks) == 1 and pp.face_marks[0]["kind"] == "keep"
     assert all(len(v) == 3 and v[2] == 1.0 for v in pp.face_marks[0]["path"].values())
+
+
+def test_a_spot_followed_over_part_of_the_face_s_time_is_left(monkeypatch):
+    # ILLIT c040 (12/20): a neck dot followed f7..f28 of a face seen f0..f35 went away in the middle of the shot
+    from contour.retouch import marktrack as MT
+    real = MT.follow
+
+    def part(*a, **k):
+        p = real(*a, **k)
+        t0 = int(a[2])                                         # (lost after f7, 4 frames before the face goes; the frame it was found on stays)
+        return {q: v for q, v in p.items() if int(q) <= 7 or int(q) == t0}
+    monkeypatch.setattr(MT, "follow", part)
+    d = _scan(hair_peak=False)
+    assert d["tracks"] == [] and any("cover" in x["why"] for x in d["dropped"])

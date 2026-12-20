@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
-VERSION = 12
+VERSION = 13
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -59,6 +59,8 @@ DARK_MIN = 0.006            # the place's centre this much darker than the skin 
                             # bump smoothing; a heal is for what is darker (a pimple's mark, a dark dot: beep c038 and c020, sunrise c017's neck)
 LINE_MAX = 1.8              # the place's darkness this much longer than it is wide (its second moments, median over the frames) is a line, no spot:
                             # a crease (beep c020, 12/17: the crease under the eye by the nose healed into a smooth gap in it)
+COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed from within this of the face's first frame in the range to within this of
+                            # its last (else left alike on every frame: ILLIT c040's neck dot went in the middle of the shot). None: no such test
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
                             # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
@@ -66,7 +68,7 @@ WORK_WIDTH = 2000           # the score maps of wider pictures are looked at hal
 
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
-                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX)
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX)
 
 
 def path_for(tracker) -> Path:
@@ -266,6 +268,17 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                                         nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2)))
                 continue
             is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
+            if not is_mole and COVER_EDGE is not None:
+                # (12/20, ILLIT c040 p2: a dot on the neck followed f7..f28 of a face seen f0..f35 was taken out from f12 and left before: it went
+                # away in the middle of the shot) a spot is taken out only when it is followed over the whole time the face is in the range
+                # (its first and last frames within COVER_EDGE of the face's); else it is left as the picture has it, alike on every frame
+                fts_ = [q for q in range(a, b_) if lm(q) is not None]
+                pts_ = sorted(int(q) for q in path)
+                if fts_ and pts_ and (pts_[0] > fts_[0] + int(COVER_EDGE) or pts_[-1] < fts_[-1] - int(COVER_EDGE)):
+                    if len(dropped) < 40:
+                        dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=["cover"], there=round(share, 3), support=sup,
+                                            span=[pts_[0], pts_[-1]], face=[fts_[0], fts_[-1]]))
+                    continue
             tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
                                there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2), mole=is_mole, choice=None))
             mine += 1
