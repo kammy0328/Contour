@@ -178,6 +178,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     got = 0
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
+    lid_sec = [0.0]
     persons = set()
     layer = None
     maxv = 1.0
@@ -211,9 +212,16 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         if progress and (t - a) % 4 == 0:
             progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
         rf = prep(t)
-        if LID_AUTO:
+        big_ = [jj for jj in (getattr(rf, "jobs", []) or []) if float(getattr(jj, "wf_src", 0.0) or 0.0) >= 0.9 * LID_WF_MIN]
+        if LID_AUTO and big_:
+            tl0_ = time.time()
             try:
-                fl_ = RE.lid_spots_found(list(pl_), maxv, pix_fmt, rf, disp, rng or getattr(cut.info, "color_range", None) or "tv")
+                rfl_ = rf
+                if len(big_) < len(rf.jobs):
+                    import copy as _cp
+                    rfl_ = _cp.copy(rf)                  # (the finder only on faces large enough for a lid's spot: LID_WF_MIN)
+                    rfl_.jobs = big_
+                fl_ = RE.lid_spots_found(list(pl_), maxv, pix_fmt, rfl_, disp, rng or getattr(cut.info, "color_range", None) or "tv")
                 if fl_:
                     shp_ = (int(rf.proxy_wh[1]), int(rf.proxy_wh[0]))
                     sx_ = rf.proxy_wh[0] / float(rf.src_wh[0])
@@ -233,6 +241,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             except Exception:
                 import traceback
                 traceback.print_exc()
+            lid_sec[0] += time.time() - tl0_
         for j in getattr(rf, "jobs", []) or []:
             pid = int(getattr(j, "pid", -1))
             if pid < 0 or not getattr(j, "det", None):
@@ -378,7 +387,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     for (q_, t_), ps_ in lids.items():
         lid_seen.setdefault(str(int(t_)), []).extend([[int(q_), round(p_[0], 1), round(p_[1], 1), round(p_[3], 2)] for p_ in ps_])
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
-                seconds=round(time.time() - t0_, 1), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
+                seconds=round(time.time() - t0_, 1), lid_seconds=round(lid_sec[0], 1), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
 
 
 def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None) -> None:
