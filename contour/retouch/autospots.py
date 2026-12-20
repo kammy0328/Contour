@@ -76,7 +76,8 @@ LID_SUPPORT = 0.3
 LID_RED = 1.25
 LID_DEPTH = 3.5
 LID_PARSE = 0.8
-LID_RADIUS = 0.022
+LID_RADIUS = 0.026
+LID_NEAR = 0.035            # x the face width: a lid spot found this near the followed place is the same spot (c008: the brow's own red dot lies 0.06 off)
 LID_LINE = 2.5
 LID_WF_MIN = 400.0          # source px: smaller faces' lids are left (c048's 250 px faces: the nose's bridge and an eye's inner corner were taken)
 LID_EYE_GAP = (0.02, 0.06)  # x the face width: no lid spot within [0] of an eye's outline (its landmarks' hull) nor within [1] of its inner corner (39, 42: the red caruncle)
@@ -112,7 +113,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
                 skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
-                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP)])
+                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP)])
 
 
 def path_for(tracker) -> Path:
@@ -419,7 +420,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             if mine >= TRACKS_MAX or (cancel and cancel()):
                 break
             L_ = lm(t)
-            near = NEAR * (_wf(L_) or 300.0)
+            near = LID_NEAR * (_wf(L_) or 300.0)
             if any(str(t) in pth and np.hypot(pth[str(t)][0] - p[0], pth[str(t)][1] - p[1]) < near for pth in seen) or \
                     any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
                 continue
@@ -427,13 +428,14 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             seen.append(path)
             reds, deps, pss, offs = [], [], [], []
             for q, v in path.items():
-                for pk in lids_p.get(int(q), []):
-                    if np.hypot(pk[0] - v[0], pk[1] - v[1]) < near:
-                        reds.append(pk[3])
-                        deps.append(pk[2])
-                        pss.append(pk[4])
-                        offs.append((pk[0] - v[0], pk[1] - v[1]))
-                        break
+                cand_ = [(np.hypot(pk[0] - v[0], pk[1] - v[1]), pk) for pk in lids_p.get(int(q), [])]
+                cand_ = [c_ for c_ in cand_ if c_[0] < near]
+                if cand_:
+                    pk = min(cand_, key=lambda c_: c_[0])[1]             # (the nearest: the brow's spot beside it is another)
+                    reds.append(pk[3])
+                    deps.append(pk[2])
+                    pss.append(pk[4])
+                    offs.append((pk[0] - v[0], pk[1] - v[1]))
             if len(offs) >= 3:
                 # (c008: the seed, the middle of what the finder kept on f17, lay 13 px above the pimple's middle; the path went with it and the
                 # disk took the pimple at its edge) the path set on the spot: moved by the median of where the finder saw it off the path
