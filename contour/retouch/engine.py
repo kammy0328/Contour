@@ -4430,6 +4430,9 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     d = face_mark_disks(job, (hY, wY), y_per_src, wf, float(FACE_MARK_AT_GROW), ms_)
     if d is None or float(d.max()) < 0.05:
         return Y, Cb, Cr, None
+    # (12/21, retouch.autospots LID_AUTO) a spot followed on the lid: the skin masks leave the lids out, so its disk is not held to them
+    ml_ = [m for m in ms_ if m.get("lid")]
+    dl_ = face_mark_disks(job, (hY, wY), y_per_src, wf, float(FACE_MARK_AT_GROW), ml_) if ml_ else None
     skin_ = None
     for nm_ in ("skinx", "skin", "neck"):
         if nm_ in job.masks:
@@ -4461,12 +4464,18 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             full_[a0:a1, b0:b1] = fa_
             hand_ = np.clip(M(full_, (hY, wY)), 0, 1) * float(np.clip(FACE_MARK_HANDS, 0, 1))
             d = d * (1.0 - hand_)
+            if dl_ is not None:
+                dl_ = dl_ * (1.0 - hand_)
             nose_off = (1.0 - hand_) if nose_off is None else nose_off * (1.0 - hand_)
         except Exception:
             import traceback
             traceback.print_exc()
     if skin_ is not None:
         d = d * np.clip(skin_ * 1.5, 0, 1)
+    if dl_ is not None and dl_.shape == d.shape:
+        d = np.maximum(d, dl_)
+        if skin_ is not None:
+            skin_ = np.maximum(skin_, np.clip(dl_ * 4.0, 0, 1))      # (the ring the heal is fitted to, round the lid's disk)
     if float(d.max()) < 0.05:
         return Y, Cb, Cr, None
     if nose_off is not None:

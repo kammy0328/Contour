@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
-VERSION = 14
+VERSION = 15
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -62,6 +62,19 @@ LINE_MAX = 1.8              # the place's darkness this much longer than it is w
                             # a crease (beep c020, 12/17: the crease under the eye by the nose healed into a smooth gap in it)
 COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed from within this of the face's first frame in the range to within this of
                             # its last (else left alike on every frame: ILLIT c040's neck dot went in the middle of the shot). None: no such test
+# (12/21, ILLIT c008: the pimple under the brow, on the lid: the spot maps and the skin mask leave the lids out, and LID_SPOTS' finder, a frame at a
+# time, finds it on half the frames (19 of 38) and hair, brows and the lid's fold on others) LID_AUTO: the lids' red spots found by that finder
+# (engine.lid_spots_found) followed through the shot as the dark spots are, and taken out on every frame of the face's time when the spot is
+# found on LID_SUPPORT of those frames (and SUPPORT_MIN at least), is red (LID_RED: its 90th percentile redness over the skin round it, 8-bit
+# levels, the median over the frames that found it), deep (LID_DEPTH levels, the same way), on what the face parser takes for skin (LID_PARSE:
+# its skin there, the median; hair over the lid is 0.03..0.46 there, c008's pimple 0.86) and no line (LINE_MAX). The mark's radius LID_RADIUS face
+# widths (the brow is near). False: none (as before)
+LID_AUTO = True
+LID_SUPPORT = 0.3
+LID_RED = 1.25
+LID_DEPTH = 4.5
+LID_PARSE = 0.8
+LID_RADIUS = 0.022
 WORK_FREE_GB = 20.0         # (12/20) work_dir: what the temporary folder keeps free beyond what the look writes there
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
@@ -93,7 +106,8 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
-                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX)
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
+                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS])
 
 
 def path_for(tracker) -> Path:
@@ -140,7 +154,8 @@ def _luma(planes, pix_fmt: str) -> np.ndarray:
 
 
 def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, a: int, b: int, prep: Callable[[int], object],
-         progress: Optional[Callable[[float, str], None]] = None, cancel: Optional[Callable[[], bool]] = None) -> Optional[dict]:
+         progress: Optional[Callable[[float, str], None]] = None, cancel: Optional[Callable[[], bool]] = None, disp=None,
+         rng: Optional[str] = None) -> Optional[dict]:
     """Looks through frames a..b-1 (read_planes gives them in order) and returns the tracks (see the module). None: cancelled."""
     from . import engine as RE
     from . import marktrack as MT
@@ -156,7 +171,18 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     mm = np.memmap(str(tmp), dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
     got = 0
     peaks: Dict[tuple, list] = {}
+    lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
     persons = set()
+    layer = None
+    maxv = 1.0
+    if LID_AUTO:
+        try:
+            from ..track import facelayer as FL
+            from ..core import media as MD
+            layer = FL.load(tracker)
+            maxv = float(MD.plane_layout(pix_fmt, W, H).max_value)
+        except Exception:
+            layer = None
     def chroma(pl_, k):
         c = np.asarray(pl_[k], np.float32)
         return cv2.resize(c, (ws, hs), interpolation=cv2.INTER_AREA) if c.shape != (hs, ws) else c
@@ -179,6 +205,28 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         if progress and (t - a) % 4 == 0:
             progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
         rf = prep(t)
+        if LID_AUTO:
+            try:
+                fl_ = RE.lid_spots_found(list(pl_), maxv, pix_fmt, rf, disp, rng or getattr(cut.info, "color_range", None) or "tv")
+                if fl_:
+                    shp_ = (int(rf.proxy_wh[1]), int(rf.proxy_wh[0]))
+                    sx_ = rf.proxy_wh[0] / float(rf.src_wh[0])
+                    fms_ = {}
+                    for f_ in fl_:
+                        pid_ = int(f_["pid"])
+                        if pid_ not in fms_:
+                            fms_[pid_] = layer.maps(pid_, t, shp_) if layer is not None else None
+                        ps_ = -1.0
+                        if fms_[pid_] is not None:
+                            j_ = next((jj for jj in rf.jobs if int(jj.pid) == pid_), None)
+                            R_ = max(2, int(0.02 * float(getattr(j_, "wf_src", 300.0)) * sx_))
+                            xp_, yp_ = int(f_["x"] * sx_), int(f_["y"] * sx_)
+                            win_ = fms_[pid_]["skin"][max(0, yp_ - R_):yp_ + R_ + 1, max(0, xp_ - R_):xp_ + R_ + 1]
+                            ps_ = float(win_.mean()) if win_.size else -1.0
+                        lids.setdefault((pid_, t), []).append((float(f_["x"]), float(f_["y"]), float(f_["depth"]), float(f_["red"]), ps_))
+            except Exception:
+                import traceback
+                traceback.print_exc()
         for j in getattr(rf, "jobs", []) or []:
             pid = int(getattr(j, "pid", -1))
             if pid < 0 or not getattr(j, "det", None):
@@ -310,6 +358,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
                                there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2), mole=is_mole, choice=None))
             mine += 1
+    if LID_AUTO and lids:
+        _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel)
     del mm
     try:
         tmp.unlink(missing_ok=True)
@@ -320,6 +370,71 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         tr["path"] = {q: [round(v[0], 1), round(v[1], 1)] + list(v[2:3]) for q, v in tr.pop("_p").items()}
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
                 seconds=round(time.time() - t0_, 1), tracks=tracks, dropped=dropped)
+
+
+def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None) -> None:
+    """(LID_AUTO) the lids' red spots followed through the shot; those to take out added to tracks (kind "lid"), the others' reasons to
+    dropped."""
+    from . import marktrack as MT
+    for pid in sorted({q for (q, _) in lids}):
+        try:
+            i0 = st.index(pid)
+        except Exception:
+            continue
+
+        def lm(t, i0=i0):
+            try:
+                L = np.asarray(st.face[i0, t], np.float64)[:, :2]
+                return L if np.isfinite(L).all() else None
+            except Exception:
+                return None
+        fts = [q for q in range(a, b_) if lm(q) is not None]
+        if not fts:
+            continue
+        seeds = sorted(((p[2] * max(p[3], 0.0), t, p) for (q, t), ps in lids.items() if q == pid for p in ps
+                        if lm(t) is not None and p[3] >= LID_RED and p[2] >= LID_DEPTH and p[4] >= LID_PARSE), key=lambda x: -x[0])
+        mine = 0
+        for sc, t, p in seeds:
+            if mine >= TRACKS_MAX or (cancel and cancel()):
+                break
+            L_ = lm(t)
+            near = NEAR * (_wf(L_) or 300.0)
+            if any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
+                continue
+            path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
+            there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+            reds, deps, pss = [], [], []
+            for q, v in path.items():
+                for pk in lids.get((pid, int(q)), []):
+                    if np.hypot(pk[0] - v[0], pk[1] - v[1]) < near:
+                        reds.append(pk[3])
+                        deps.append(pk[2])
+                        pss.append(pk[4])
+                        break
+            sup = len(reds)
+            share = there / max(1, len(path))
+            red = float(np.median(reds)) if reds else 0.0
+            dep = float(np.median(deps)) if deps else 0.0
+            ps = float(np.median(pss)) if pss else 0.0
+            _, line = _darkness(frame_y, lm, path)
+            pts_ = sorted(int(q) for q, v in path.items() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+            gap_ = max([y_ - x_ - 1 for x_, y_ in zip(pts_, pts_[1:])] or [0])
+            cover = bool(pts_) and pts_[0] <= fts[0] + int(COVER_EDGE or 0) and pts_[-1] >= fts[-1] - int(COVER_EDGE or 0) and gap_ <= int(COVER_EDGE or 0)
+            why = [w_ for w_, bad in (("there", there < THERE_MIN or share < THERE_SHARE),
+                                       ("support", sup < max(SUPPORT_MIN, LID_SUPPORT * len(fts))), ("red", red < LID_RED),
+                                       ("depth", dep < LID_DEPTH), ("parse", ps < LID_PARSE), ("line", line > LINE_MAX),
+                                       ("cover", COVER_EDGE is not None and not cover)) if bad]
+            rec = dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], kind="lid", there=round(share, 3), support=sup, faces=len(fts),
+                       red=round(red, 2), depth=round(dep, 1), parse=round(ps, 2), line=round(line, 2))
+            if why:
+                if len(dropped) < 60:
+                    rec["why"] = why
+                    dropped.append(rec)
+                continue
+            rec.update(_p=path, frames=len(path), mole=False, choice=None)
+            rec["seed"].append(round(float(sc), 3))
+            tracks.append(rec)
+            mine += 1
 
 
 def _no_jumps(path: dict, lm, t0: int) -> dict:
@@ -478,7 +593,8 @@ def put_marks(cut, tracker, data: dict) -> list:
                 wf = _wf(L)
                 if wf <= 0:
                     continue
-                fm = RE.face_mark_make(L, float(tr["path"][q][0]), float(tr["path"][q][1]), RADIUS * wf, int(q), tr["id"])
+                fm = RE.face_mark_make(L, float(tr["path"][q][0]), float(tr["path"][q][1]), (LID_RADIUS if tr.get("kind") == "lid" else RADIUS) * wf,
+                                       int(q), tr["id"])
                 if fm is not None:
                     break
             if fm is None:
@@ -486,6 +602,8 @@ def put_marks(cut, tracker, data: dict) -> list:
             fm["t0"], fm["t1"] = 0, -1
             fm["note"] = "auto"
             fm["path"] = {q: list(v) for q, v in tr["path"].items()}
+            if tr.get("kind") == "lid":
+                fm["lid"] = True            # (LID_AUTO: healed on the lid, where the skin masks are not)
             if not removed(tr):
                 # (MOLE_HOLD) a mole, or a spot the operator keeps: held as it is on every frame it was followed on, however faint it is there
                 # (a keep mark that turned off where the spot is faint let the blemish fill take it: ILLIT c040 f60..f72)

@@ -1,0 +1,93 @@
+"""12/21 (ILLIT c008: the pimple under the brow found by LID_SPOTS' finder on half the frames, hair and brows on others): the lids' red spots
+followed through the shot (autospots LID_AUTO). A red spot on what the face parser takes for skin, found on enough of the face's frames, is a
+removed track of kind "lid" and its mark is healed off the skin masks; the same on hair (the parser's skin low), not red, or found on a few
+frames only, is not."""
+from types import SimpleNamespace
+
+import numpy as np
+
+from contour.retouch import autospots as AS, engine as RE
+import test_autospots_1216 as T
+
+
+class _Layer:
+    def __init__(self, skin):
+        self.skin = skin
+
+    def maps(self, pid, t, shape):
+        return dict(skin=np.full(shape, self.skin, np.float32), cover=np.ones(shape, np.float32), trust=1.0)
+
+
+def _scan(monkeypatch, skin=0.9, red=1.6, every=2):
+    from contour.track import facelayer as FL
+    monkeypatch.setattr(FL, "load", lambda tracker: _Layer(skin))
+    seen = {"t": 0}
+
+    def found(planes, maxv, pf, rf, disp=None, rng="tv"):
+        t = rf.t
+        if t % every:
+            return []
+        return [dict(pid=0, x=262.0 + 6 * t, y=165.0, area=20, depth=7.0, red=red, w=1.0)]
+    monkeypatch.setattr(RE, "lid_spots_found", found)
+
+    def prep(t):
+        rf = T._rf(t, hair_peak=False)
+        rf.jobs[0].det = None                     # (no dark spot maps: only the lids' finder sees the spot)
+        rf.src_wh = (T.W, T.H)
+        rf.t = t
+        return rf
+    cut = SimpleNamespace(info=SimpleNamespace(width=T.W, height=T.H, color_range="tv"))
+    import tempfile
+    d_ = tempfile.mkdtemp()
+    tracker = SimpleNamespace(store=T._Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
+    fr = iter(T._frames())
+    return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, T.N, prep)
+
+
+def test_a_red_spot_on_the_lid_found_on_half_the_frames_is_taken_out_on_all(monkeypatch):
+    d = _scan(monkeypatch)
+    lid = [tr for tr in d["tracks"] if tr.get("kind") == "lid"]
+    assert len(lid) == 1 and AS.removed(lid[0])
+    assert lid[0]["frames"] >= 10
+
+
+def test_on_hair_or_not_red_or_on_few_frames_nothing(monkeypatch):
+    for kw in (dict(skin=0.2), dict(red=0.8), dict(every=6)):
+        d = _scan(monkeypatch, **kw)
+        assert not [tr for tr in d["tracks"] if tr.get("kind") == "lid"], kw
+
+
+def test_the_lid_mark_carries_its_kind_and_a_smaller_radius(monkeypatch):
+    d = _scan(monkeypatch)
+    pp = SimpleNamespace(face_marks=[])
+    cut = SimpleNamespace(params_for=lambda pid: pp)
+    tracker = SimpleNamespace(store=T._Store())
+    back = AS.put_marks(cut, tracker, d)
+    ms = [m for m in pp.face_marks if m.get("lid")]
+    assert len(ms) == 1 and abs(ms[0]["r"] - AS.LID_RADIUS) < 1e-6
+    from contour.core.project import norm_face_marks
+    assert norm_face_marks(ms)[0].get("lid") is True
+    AS.restore(back)
+    assert pp.face_marks == []
+
+
+def test_a_lid_mark_is_healed_where_the_skin_masks_are_not():
+    from test_mark_follow_1213 import _mark
+    L, c, m = _mark()
+    rng = np.random.default_rng(1)
+    Y = (0.55 + 0.004 * rng.standard_normal((400, 400))).astype(np.float32)
+    yy, xx = np.mgrid[0:400, 0:400]
+    Y[np.hypot(xx - c[0], yy - c[1]) < 3] -= 0.08
+    Cb = np.zeros((400, 400), np.float32)
+    Cr = np.full((400, 400), 0.03, np.float32)
+    x, y = int(round(c[0])), int(round(c[1]))
+    sk = np.ones((400, 400), np.float32)
+    sk[y - 30:y + 30, x - 30:x + 30] = 0.0                          # (the lid: out of the skin masks)
+    for lid in (False, True):
+        mm = dict(m, at=[float(c[0]), float(c[1])])
+        if lid:
+            mm["lid"] = True
+        job = SimpleNamespace(face=L, fmarks=[mm], masks={"skin": sk})
+        Y2 = RE._followed_marks_fill(Y, Cb, Cr, job, 1.0, 220.0, lambda a, s: a)[0]
+        err = np.abs(Y2[y - 3:y + 4, x - 3:x + 4] - 0.55).max()
+        assert (err < 0.02) if lid else (err > 0.06)
