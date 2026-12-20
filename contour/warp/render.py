@@ -236,6 +236,10 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
         return [], ""
     try:
         a, b = cut.work_range
+        if int(b) - int(a) < int(AS.THERE_MIN):
+            # (12/20) a range shorter than a track needs frames (THERE_MIN): nothing could be found, the look is not made (the regression set's
+            # short ranges paid a whole look for none: 33.7 s a frame against 7.9 on wannago t248)
+            return [], ""
         persons = sorted(int(p_.id) for p_ in cut.targets())
         old = AS.load(tracker)
         data, note = old, ""
