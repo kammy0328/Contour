@@ -67,14 +67,17 @@ COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed fro
 # (engine.lid_spots_found) followed through the shot as the dark spots are, and taken out on every frame of the face's time when the spot is
 # found on LID_SUPPORT of those frames (and SUPPORT_MIN at least), is red (LID_RED: its 90th percentile redness over the skin round it, 8-bit
 # levels, the median over the frames that found it), deep (LID_DEPTH levels, the same way), on what the face parser takes for skin (LID_PARSE:
-# its skin there, the median; hair over the lid is 0.03..0.46 there, c008's pimple 0.86) and no line (LINE_MAX). The mark's radius LID_RADIUS face
-# widths (the brow is near). False: none (as before)
+# its skin there, the median; hair over the lid is 0.03..0.46 there, c008's pimple 0.86) and no line (LID_LINE, as LINE_MAX). Its place is
+# followed on the picture (marktrack) over the face's whole time in the range (COVER_EDGE); whether a spot is there on a frame is what the finder
+# says, not marktrack's darkness (a red pimple is hardly darker: m76 had c008's followed on 1 frame of 38), and the mark is on, alike, on every
+# frame of the path. The mark's radius LID_RADIUS face widths (the brow is near). False: none (as before)
 LID_AUTO = True
 LID_SUPPORT = 0.3
 LID_RED = 1.25
-LID_DEPTH = 4.5
+LID_DEPTH = 3.5
 LID_PARSE = 0.8
 LID_RADIUS = 0.022
+LID_LINE = 2.5
 WORK_FREE_GB = 20.0         # (12/20) work_dir: what the temporary folder keeps free beyond what the look writes there
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
@@ -107,7 +110,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
                 skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
-                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS])
+                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_LINE])
 
 
 def path_for(tracker) -> Path:
@@ -394,15 +397,17 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
         seeds = sorted(((p[2] * max(p[3], 0.0), t, p) for (q, t), ps in lids.items() if q == pid for p in ps
                         if lm(t) is not None and p[3] >= LID_RED and p[2] >= LID_DEPTH and p[4] >= LID_PARSE), key=lambda x: -x[0])
         mine = 0
+        seen = []                                   # the paths looked at (a seed on one of them is the same spot)
         for sc, t, p in seeds:
             if mine >= TRACKS_MAX or (cancel and cancel()):
                 break
             L_ = lm(t)
             near = NEAR * (_wf(L_) or 300.0)
-            if any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
+            if any(str(t) in pth and np.hypot(pth[str(t)][0] - p[0], pth[str(t)][1] - p[1]) < near for pth in seen) or \
+                    any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
                 continue
             path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
-            there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+            seen.append(path)
             reds, deps, pss = [], [], []
             for q, v in path.items():
                 for pk in lids.get((pid, int(q)), []):
@@ -412,26 +417,26 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
                         pss.append(pk[4])
                         break
             sup = len(reds)
-            share = there / max(1, len(path))
+            share = len(path) / max(1, len(fts))
             red = float(np.median(reds)) if reds else 0.0
             dep = float(np.median(deps)) if deps else 0.0
             ps = float(np.median(pss)) if pss else 0.0
-            _, line = _darkness(frame_y, lm, path)
-            pts_ = sorted(int(q) for q, v in path.items() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+            _, line = _darkness(frame_y, lm, {q: [v[0], v[1], 1.0] for q, v in path.items()})
+            pts_ = sorted(int(q) for q in path)
             gap_ = max([y_ - x_ - 1 for x_, y_ in zip(pts_, pts_[1:])] or [0])
-            cover = bool(pts_) and pts_[0] <= fts[0] + int(COVER_EDGE or 0) and pts_[-1] >= fts[-1] - int(COVER_EDGE or 0) and gap_ <= int(COVER_EDGE or 0)
-            why = [w_ for w_, bad in (("there", there < THERE_MIN or share < THERE_SHARE),
-                                       ("support", sup < max(SUPPORT_MIN, LID_SUPPORT * len(fts))), ("red", red < LID_RED),
-                                       ("depth", dep < LID_DEPTH), ("parse", ps < LID_PARSE), ("line", line > LINE_MAX),
+            ce_ = int(COVER_EDGE or 0)
+            cover = bool(pts_) and pts_[0] <= fts[0] + ce_ and pts_[-1] >= fts[-1] - ce_ and gap_ <= ce_
+            why = [w_ for w_, bad in (("support", sup < max(SUPPORT_MIN, LID_SUPPORT * len(fts))), ("red", red < LID_RED),
+                                       ("depth", dep < LID_DEPTH), ("parse", ps < LID_PARSE), ("line", line > LID_LINE),
                                        ("cover", COVER_EDGE is not None and not cover)) if bad]
             rec = dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], kind="lid", there=round(share, 3), support=sup, faces=len(fts),
-                       red=round(red, 2), depth=round(dep, 1), parse=round(ps, 2), line=round(line, 2))
+                       red=round(red, 2), depth=round(dep, 1), parse=round(ps, 2), line=round(line, 2), span=[pts_[0], pts_[-1]] if pts_ else [], gap=gap_)
             if why:
                 if len(dropped) < 60:
                     rec["why"] = why
                     dropped.append(rec)
                 continue
-            rec.update(_p=path, frames=len(path), mole=False, choice=None)
+            rec.update(_p={q: [v[0], v[1], 1.0] for q, v in path.items()}, frames=len(path), mole=False, choice=None)
             rec["seed"].append(round(float(sc), 3))
             tracks.append(rec)
             mine += 1
