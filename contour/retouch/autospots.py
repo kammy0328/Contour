@@ -408,14 +408,20 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
                 continue
             path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
             seen.append(path)
-            reds, deps, pss = [], [], []
+            reds, deps, pss, offs = [], [], [], []
             for q, v in path.items():
                 for pk in lids.get((pid, int(q)), []):
                     if np.hypot(pk[0] - v[0], pk[1] - v[1]) < near:
                         reds.append(pk[3])
                         deps.append(pk[2])
                         pss.append(pk[4])
+                        offs.append((pk[0] - v[0], pk[1] - v[1]))
                         break
+            if len(offs) >= 3:
+                # (c008: the seed, the middle of what the finder kept on f17, lay 13 px above the pimple's middle; the path went with it and the
+                # disk took the pimple at its edge) the path set on the spot: moved by the median of where the finder saw it off the path
+                ox_, oy_ = (float(np.median([o[0] for o in offs])), float(np.median([o[1] for o in offs])))
+                path = {q: [v[0] + ox_, v[1] + oy_] + list(v[2:]) for q, v in path.items()}
             sup = len(reds)
             share = len(path) / max(1, len(fts))
             red = float(np.median(reds)) if reds else 0.0

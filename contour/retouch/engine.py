@@ -4539,7 +4539,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         out[ys, xs] = v - float(v.mean())
         return out
 
-    def heal(P, dd, sk=None):
+    def heal(P, dd, sk=None, tight=None):
         p = np.ascontiguousarray(P, np.float32)
         hole = (dd > 0.2).astype(np.uint8)
         if not hole.any() or hole.all():
@@ -4579,6 +4579,10 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         ring_ = (hole == 0) & (cv2.dilate(hole, np.ones((3, 3), np.uint8), iterations=int(max(2, rmax))) > 0)
         if ring_.any():
             lim = 2.5 * float(np.std(gr[ring_])) + 1e-6
+            if tight is not None and tight.shape == gr.shape:
+                # (LID_AUTO) on a lid's disk the grain is held to the ring's own (a pimple's white tip is a few pixels: under the grain's blur it
+                # stayed, c008 f24)
+                lim = lim * (1.0 - 0.6 * np.clip(tight * 2.0, 0.0, 1.0))
             gr = np.clip(gr, -lim, lim)
         tx = None
         try:
@@ -4597,7 +4601,8 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             dl = dl - hf * (cv2.GaussianBlur(dl * hf, (0, 0), st_) / np.maximum(cv2.GaussianBlur(hf, (0, 0), st_), 1e-4))
         return (p + w_ * dl).astype(P.dtype, copy=False)
     Y = Y.astype(np.float32, copy=True)
-    Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1])
+    Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1],
+                           None if dl_ is None else dl_[y0:y1, x0:x1])
     hC, wC = Cb.shape
     if (hC, wC) == (hY, wY):
         dc, (cy0, cy1, cx0, cx1) = d, (y0, y1, x0, x1)
