@@ -374,7 +374,7 @@ def _flat(outline, pic) -> bool:
     return float(np.mean(outline * outline)) < FLAT or float(np.asarray(pic, np.float32).mean()) < DARK
 
 
-SIG_SKIP_DIRS = ("prep_cache", "qa", "renders", "logs")
+SIG_SKIP_DIRS = ("prep_cache", "qa", "renders", "logs", "autospots_prep")    # (12/20 autospots_prep: the frames the look for spots kept for the render, removed after it)
 SIG_SKIP_FILES = ("prescan.json", "batch_result.json", "matte_undo.npz")
 
 
@@ -387,7 +387,7 @@ def _cut_files(folder) -> list:
     out = []
     root = str(folder)
     for dp, dn, fn in os.walk(root):
-        dn[:] = sorted(d for d in dn if d not in SIG_SKIP_DIRS and not d.startswith("proxy") and not d.endswith((STAGE, ".old")))
+        dn[:] = sorted(d for d in dn if d not in SIG_SKIP_DIRS and not d.startswith(("proxy", "autospots_prep")) and not d.endswith((STAGE, ".old")))
         rel_ = os.path.relpath(dp, root)
         for n in sorted(fn):
             ext = os.path.splitext(n)[1].lower()

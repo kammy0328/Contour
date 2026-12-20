@@ -733,14 +733,19 @@ def _strand_map(rgb_u8: np.ndarray, Wf: float, dark_only: bool = False, gain: fl
     def hat(k, op):
         return cv2.morphologyEx(y, op, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) / base
     Rd = np.maximum(hat(k1, cv2.MORPH_BLACKHAT), hat(k2, cv2.MORPH_BLACKHAT))
-    Rl = np.maximum(hat(k1, cv2.MORPH_TOPHAT), hat(k2, cv2.MORPH_TOPHAT))
     # thin only: a hair is all there at the small scale; a shadow, a lip line, a nostril keeps growing with the
     # kernel (the wide hat sees much more of it than the narrow one)
-    Bd, Bl = hat(kb, cv2.MORPH_BLACKHAT), hat(kb, cv2.MORPH_TOPHAT)
+    Bd = hat(kb, cv2.MORPH_BLACKHAT)
     thin_d = np.clip((Rd / (Bd + 1e-4) - 0.45) / 0.3, 0, 1)
-    thin_l = np.clip((Rl / (Bl + 1e-4) - 0.45) / 0.3, 0, 1)
     if dark_only:
-        Rl = Rl * 0.0
+        # (12/20, speed: three of the six hats, the widest among them, are the light strands', which dark_only drops: not made. The same map:
+        # their share was multiplied by zero)
+        Rl = np.zeros_like(Rd)
+        thin_l = Rl
+    else:
+        Rl = np.maximum(hat(k1, cv2.MORPH_TOPHAT), hat(k2, cv2.MORPH_TOPHAT))
+        Bl = hat(kb, cv2.MORPH_TOPHAT)
+        thin_l = np.clip((Rl / (Bl + 1e-4) - 0.45) / 0.3, 0, 1)
     R = np.minimum(np.maximum(Rd * thin_d, 0.8 * Rl * thin_l), 0.25)
     # a strand that can hardly be seen (a faint hair on the shadow side of a face) is not worth a hole in the
     # retouch: there the skin is cleaned and the hair goes with it

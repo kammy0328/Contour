@@ -1,6 +1,7 @@
 """Full-resolution render: native-plane decode -> warp -> ProRes/EXR encode (+ mattes)."""
 from __future__ import annotations
 
+import json
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -159,6 +160,7 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         finally:
             from ..retouch import autospots as AS
             AS.restore(auto_back)
+            _drop_kept(tracker)
         if auto_note:
             rep.warnings.append(auto_note)
         try:
@@ -180,6 +182,51 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
             pass
 
 
+AS_REUSE = True       # (12/20) the frames the look for spots prepares are kept for the render (see _auto_spots)
+
+
+class _MarksReader:
+    """A saved-analysis reader whose frames take the marks of now (engine.marks_again), passed on to a writer when there is one."""
+
+    def __init__(self, inner, cut, tracker, writer=None):
+        self.inner, self.cut, self.tracker, self.writer = inner, cut, tracker, writer
+        self.off = False
+
+    @property
+    def hit(self):
+        return self.inner.hit
+
+    @property
+    def miss(self):
+        return self.inner.miss
+
+    def summary(self) -> str:
+        return self.inner.summary()
+
+    def get(self, t: int):
+        ok, rf = self.inner.get(t)
+        if ok:
+            rf = RE.marks_again(rf, self.cut, self.tracker)
+            if self.writer is not None and not self.off:
+                try:
+                    self.writer.put(t, rf)
+                except Exception:
+                    self.off = True
+        return ok, rf
+
+
+def _drop_kept(tracker) -> None:
+    kept_ = getattr(tracker, "_as_prep", None) if tracker is not None else None
+    if kept_ is None:
+        return
+    try:
+        del tracker._as_prep
+    except Exception:
+        pass
+    import shutil
+    shutil.rmtree(kept_[3], ignore_errors=True)
+
+
 def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = None, cancel: Optional[Callable[[], bool]] = None):
     """(12/16) retouch.autospots: the spots found and followed through the shot put on the cut's people as followed face marks for this render
     (given back after it). Returns (what to give back, a line for the report or "")."""
@@ -189,26 +236,69 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
         return [], ""
     try:
         a, b = cut.work_range
+        if int(b) - int(a) < int(AS.THERE_MIN):
+            # (12/20) a range shorter than a track needs frames (THERE_MIN): nothing could be found, the look is not made (the regression set's
+            # short ranges paid a whole look for none: 33.7 s a frame against 7.9 on wannago t248)
+            return [], ""
         persons = sorted(int(p_.id) for p_ in cut.targets())
         old = AS.load(tracker)
         data, note = old, ""
         if not AS.current(old, a, b, persons):
             pf = _proc_format(cut, out)
             from ..retouch import prepcache as PCACHE
+            from ..retouch import rawahead as RA
             w_ = []
             pc = PCACHE.reader_for_render(cut, a, b, w_)
+            # (12/20) the look prepares every frame of the range, as the render does after it (most of a render's time: c026 from a saved analysis
+            # 2.5 s a frame against 8..14): the frames it prepares are kept (AS_REUSE: a folder beside the analysis, removed after the render) and
+            # the render takes them with the marks put on since (engine.marks_again) instead of preparing them again; the raw masks made ahead
+            # meanwhile as the render makes them (retouch.rawahead)
+            keep_w, keep_d = None, ""
+            if pc is None and AS_REUSE:
+                try:
+                    keep_d = str(AS.work_dir(tracker) / ("autospots_prep_%d_%x" % (os.getpid(), id(tracker))))
+                    if PCACHE._room(str(Path(keep_d).parent)):
+                        keep_w = PCACHE.Writer(keep_d, PCACHE._meta(cut, a, b, "autospots"))
+                except Exception:
+                    keep_w = None
+            ra = None
+            if pc is None:
+                try:
+                    ra = RA.start_for_render(cut, tracker, a, b)
+                except Exception:
+                    ra = None
+            keep_off = [False]
 
             def prep(t_):
                 if pc is not None:
                     ok_, rf_ = pc.get(t_)
                     if ok_:
                         return RE.late(rf_, tracker)
-                return RE.prepare(cut, tracker, t_)
+                rf_ = RE.prepare(cut, tracker, t_)
+                if keep_w is not None and not keep_off[0]:
+                    try:
+                        keep_w.put(t_, rf_)
+                    except Exception:
+                        keep_off[0] = True
+                return rf_
             rd = M.FrameReader(cut.info, a, b - a, pf, prefetch=2)
             try:
                 data = AS.scan(cut, tracker, rd.read, pf, a, b, prep, progress, cancel)
             finally:
                 rd.close()
+                if ra is not None:
+                    try:
+                        RA.stop_for_render(tracker)
+                    except Exception:
+                        pass
+                if keep_w is not None:
+                    try:
+                        if keep_w.close(data is not None and not keep_off[0]).get("published"):
+                            with open(os.path.join(keep_d, "meta.json"), encoding="utf-8") as f_:
+                                tracker._as_prep = (PCACHE.Reader(keep_d, json.load(f_)), int(a), int(b), keep_d)
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
             if data is None:
                 return [], ""
             data = AS.keep_choices(old, data)
@@ -444,6 +534,11 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     pc_writer = PCACHE.writer_for_render(cut, a, b, rep.warnings) if pc_reader is None else None
     if pc_reader is None and pc_writer is None:            # (1.28) 설정 > 렌더할 때 분석 저장: the cut's own folder
         pc_reader, pc_writer = PCACHE.for_project_render(project, cut, a, b, rep.warnings)
+    kept_ = getattr(tracker, "_as_prep", None) if tracker is not None else None
+    if pc_reader is None and kept_ is not None and int(kept_[1]) == int(a) and int(kept_[2]) == int(b):
+        # (12/20) the frames the look for spots prepared (_auto_spots), with the marks of now: a frame not there is prepared as ever. A writer
+        # for the cut's own folder (설정 > 렌더할 때 분석 저장) is given every frame as the render takes it
+        pc_reader = _MarksReader(kept_[0], cut, tracker, pc_writer)
     # (1.28) from the saved analysis nothing is prepared in the frames' lock, so more frames go side by side: 8 on 18 cores (c026, 4 people,
     # 35 frames: 4 at once 3.16, 6 2.64, 8 2.46 s a frame, every frame the same); the gate still takes slots away when memory runs short
     if pc_reader is not None and parallel and not os.environ.get("CONTOUR_RENDER_THREADS", "").isdigit():
