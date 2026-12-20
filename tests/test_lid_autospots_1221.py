@@ -18,7 +18,16 @@ class _Layer:
         return dict(skin=np.full(shape, self.skin, np.float32), cover=np.ones(shape, np.float32), trust=1.0)
 
 
-def _scan(monkeypatch, skin=0.9, red=1.6, every=2, wf_min=150.0, eye_gap=None):
+class _Store(T._Store):
+    def __init__(self):
+        super().__init__()
+        for t in range(T.N):                        # brows straight above the eyes
+            cx = 200 + 6 * t
+            self.face[0, t, 17:22, 0], self.face[0, t, 17:22, 1] = np.linspace(cx - 62, cx - 18, 5), 100.0
+            self.face[0, t, 22:27, 0], self.face[0, t, 22:27, 1] = np.linspace(cx + 18, cx + 62, 5), 100.0
+
+
+def _scan(monkeypatch, skin=0.9, red=1.6, every=2, wf_min=150.0, eye_gap=None, at=(160.0, 112.0)):
     from contour.track import facelayer as FL
     monkeypatch.setattr(FL, "load", lambda tracker: _Layer(skin))
     monkeypatch.setattr(AS, "LID_WF_MIN", wf_min)          # (the test's face is 200 px wide)
@@ -30,7 +39,7 @@ def _scan(monkeypatch, skin=0.9, red=1.6, every=2, wf_min=150.0, eye_gap=None):
         t = rf.t
         if t % every:
             return []
-        return [dict(pid=0, x=262.0 + 6 * t, y=165.0, area=20, depth=7.0, red=red, w=1.0)]
+        return [dict(pid=0, x=at[0] + 6 * t, y=at[1], area=20, depth=7.0, red=red, w=1.0)]
     monkeypatch.setattr(RE, "lid_spots_found", found)
 
     def prep(t):
@@ -42,8 +51,13 @@ def _scan(monkeypatch, skin=0.9, red=1.6, every=2, wf_min=150.0, eye_gap=None):
     cut = SimpleNamespace(info=SimpleNamespace(width=T.W, height=T.H, color_range="tv"))
     import tempfile
     d_ = tempfile.mkdtemp()
-    tracker = SimpleNamespace(store=T._Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
-    fr = iter(T._frames())
+    tracker = SimpleNamespace(store=_Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
+    frs = T._frames()
+    yy, xx = np.mgrid[0:T.H, 0:T.W]
+    for t, f in enumerate(frs):                     # (the lid's spot on the picture too, so that it is followed there)
+        y = f[0].astype(np.float32) - 120.0 * np.exp(-((xx - (at[0] + 6 * t)) ** 2 + (yy - at[1]) ** 2) / (2 * 3.0 ** 2))
+        f[0] = y.astype(np.uint16)
+    fr = iter(frs)
     return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, T.N, prep)
 
 
@@ -64,7 +78,7 @@ def test_the_lid_mark_carries_its_kind_and_a_smaller_radius(monkeypatch):
     d = _scan(monkeypatch)
     pp = SimpleNamespace(face_marks=[])
     cut = SimpleNamespace(params_for=lambda pid: pp)
-    tracker = SimpleNamespace(store=T._Store())
+    tracker = SimpleNamespace(store=_Store())
     back = AS.put_marks(cut, tracker, d)
     ms = [m for m in pp.face_marks if m.get("lid")]
     assert len(ms) == 1 and abs(ms[0]["r"] - AS.LID_RADIUS) < 1e-6
@@ -99,8 +113,13 @@ def test_a_lid_mark_is_healed_where_the_skin_masks_are_not():
 def test_small_faces_and_an_eye_s_inner_corner_are_left(monkeypatch):
     assert [tr for tr in _scan(monkeypatch)["tracks"] if tr.get("kind") == "lid"]
     assert not [tr for tr in _scan(monkeypatch, wf_min=400.0)["tracks"] if tr.get("kind") == "lid"]
-    # (the spot lies 0.23 face widths from the inner corner 42)
-    assert not [tr for tr in _scan(monkeypatch, eye_gap=(0.02, 0.3))["tracks"] if tr.get("kind") == "lid"]
+    # (the spot lies 0.11 face widths from the inner corner 39)
+    assert not [tr for tr in _scan(monkeypatch, eye_gap=(0.02, 0.15))["tracks"] if tr.get("kind") == "lid"]
+
+
+def test_a_red_place_between_the_brows_or_on_the_cheek_is_no_lid_spot(monkeypatch):
+    for at in ((200.0, 112.0), (262.0, 165.0)):          # (between the eyes, under an eye)
+        assert not [tr for tr in _scan(monkeypatch, at=at)["tracks"] if tr.get("kind") == "lid"], at
 
 
 def test_lashes_in_a_lid_disk_are_kept():

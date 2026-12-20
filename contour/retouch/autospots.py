@@ -80,6 +80,7 @@ LID_RADIUS = 0.014
 LID_NEAR = 0.035            # x the face width: a lid spot found this near the followed place is the same spot (c008: the brow's own red dot lies 0.06 off)
 LID_LINE = 2.5
 LID_WF_MIN = 400.0          # source px: smaller faces' lids are left (c048's 250 px faces: the nose's bridge and an eye's inner corner were taken)
+LID_ON = 0.02               # x the face width: a lid's spot lies across from an eye (its corners, this beside) between its brow (this above) and the eye. 0: anywhere
 LID_EYE_GAP = (0.02, 0.06)  # x the face width: no lid spot within [0] of an eye's outline (its landmarks' hull) nor within [1] of its inner corner (39, 42: the red caruncle)
 WORK_FREE_GB = 20.0         # (12/20) work_dir: what the temporary folder keeps free beyond what the look writes there
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
@@ -113,7 +114,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
                 skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
-                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP)])
+                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON])
 
 
 def path_for(tracker) -> Path:
@@ -411,7 +412,9 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             continue
 
         def off_eyes(t, x, y):
-            """(LID_EYE_GAP) the place is clear of the eyes' outlines and their inner corners on frame t."""
+            """(LID_EYE_GAP, LID_ON) the place is on an upper lid on frame t: across from one eye (between its corners), between its brow and
+            the eye, clear of the eye's outline and its inner corner (prep_065: red-lit skin between the brows and down the nose's bridge was
+            taken: a lid's spot lies over an eye)."""
             L = lm(t)
             if L is None:
                 return False
@@ -422,7 +425,26 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
                     return False
                 if np.hypot(x - L[inner, 0], y - L[inner, 1]) < LID_EYE_GAP[1] * wf_:
                     return False
-            return True
+            if not LID_ON:
+                return True
+            ex = L[45] - L[36]
+            ex = ex / max(1e-6, float(np.hypot(*ex)))
+            ey = np.array([-ex[1], ex[0]])
+            if (L[8] - L[27]) @ ey < 0:
+                ey = -ey                                             # (ey points down the face)
+            q = np.array([x, y], np.float64)
+            for e0, e1, b0, b1 in ((36, 42, 17, 22), (42, 48, 22, 27)):
+                E_, B_ = L[e0:e1], L[b0:b1]
+                u = (q - E_.mean(0)) @ ex
+                ue = (E_ - E_.mean(0)) @ ex
+                if not (ue.min() - LID_ON * wf_ <= u <= ue.max() + LID_ON * wf_):
+                    continue
+                v = q @ ey
+                top_eye = float(min(E_ @ ey))                        # the eye's highest point (ey down)
+                brow = float(np.mean(B_ @ ey))
+                if brow - LID_ON * wf_ <= v <= top_eye:
+                    return True
+            return False
         lids_p = {t: [pk for pk in ps if off_eyes(t, pk[0], pk[1])] for (q, t), ps in lids.items() if q == pid}
         seeds = sorted(((p[2] * max(p[3], 0.0), t, p) for t, ps in lids_p.items() for p in ps
                         if p[3] >= LID_RED and p[2] >= LID_DEPTH and p[4] >= LID_PARSE), key=lambda x: -x[0])
