@@ -101,3 +101,21 @@ def test_small_faces_and_an_eye_s_inner_corner_are_left(monkeypatch):
     assert not [tr for tr in _scan(monkeypatch, wf_min=400.0)["tracks"] if tr.get("kind") == "lid"]
     # (the spot lies 0.23 face widths from the inner corner 42)
     assert not [tr for tr in _scan(monkeypatch, eye_gap=(0.02, 0.3))["tracks"] if tr.get("kind") == "lid"]
+
+
+def test_lashes_in_a_lid_disk_are_kept():
+    from test_mark_follow_1213 import _mark
+    L, c, m = _mark()
+    rng = np.random.default_rng(2)
+    Y = (0.55 + 0.004 * rng.standard_normal((400, 400))).astype(np.float32)
+    yy, xx = np.mgrid[0:400, 0:400]
+    x, y = int(round(c[0])), int(round(c[1]))
+    Y[np.hypot(xx - x, yy - y) < 3] -= 0.08                        # the pimple
+    for dx in (-8, -3, 2, 7):                                       # lashes' tips running up into the disk's lower half
+        Y[y + 6:y + 14, x + dx] = 0.15
+    z = np.zeros((400, 400), np.float32)
+    job = SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])], lid=True)], masks={"skin": z})
+    Y2 = RE._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
+    assert np.abs(Y2[y - 2:y + 3, x - 2:x + 3] - 0.55).max() < 0.03          # the pimple went
+    for dx in (-8, -3, 2, 7):
+        assert np.abs(Y2[y + 7:y + 13, x + dx] - 0.15).max() < 0.02          # the lashes stayed

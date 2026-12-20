@@ -4397,7 +4397,9 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
 
 
 FACE_MARK_AT_FILL = 1.0      # 0..1: a mark followed on the picture (it carries "at") has its own disk healed whole from the skin round it
-FACE_MARK_LID_LASH = 0.04     # (12/21, autospots LID_AUTO) x the face width: a lid's disk stays this far off the eyes' outlines (the lashes)
+FACE_MARK_LID_LASH = 0.0      # (12/21, autospots LID_AUTO) x the face width: a lid's disk stays this far off the eyes' outlines (0: not; 0.04 kept c008's pimple
+                             # itself, 0.052 off the eye: the lashes are kept by FACE_MARK_LID_DARK instead)
+FACE_MARK_LID_DARK = 0.7      # a lid's disk keeps, as it is, what is darker than this share of the skin round it (a lash)
 FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
 # (12/14, the user on BEEP c038's crops with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": the healed disk kept the grain alone (under a pixel or two) and
 # was flat between that and the membrane: a third less fine texture than the skin round it, a smooth round patch on textured skin) the disk takes the
@@ -4555,7 +4557,9 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         out[ys, xs] = v - float(v.mean())
         return out
 
-    def heal(P, dd, sk=None, tight=None):
+    lash_hold = {}
+
+    def heal(P, dd, sk=None, tight=None, lashw=None):
         p = np.ascontiguousarray(P, np.float32)
         hole = (dd > 0.2).astype(np.uint8)
         if not hole.any() or hole.all():
@@ -4569,6 +4573,16 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         ring2 = (~hb) & (cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rmax) + 1, 2 * int(rmax) + 1))) > 0)
         if FACE_MARK_AT_NOSE > 0 and sk is not None and int((ring2 & (sk > 0.6)).sum()) >= 24:
             ring2 &= sk > 0.6                              # (FACE_MARK_AT_NOSE) the light's run from the skin's ring alone, not the nose
+        lash_ = None
+        if tight is not None and tight.shape == p.shape and float(tight.max()) > 0.05 and int(ring2.sum()) >= 24:
+            # (LID_AUTO, c008 m80: the disk of the pimple above the lashes took their tips and smeared them grey) on a lid's disk what is far
+            # darker than the skin round it (a lash: FACE_MARK_LID_DARK of the ring's median) is kept as it is and left out of the fill's ring
+            near_ = cv2.dilate((tight > 0.05).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rmax) + 1, 2 * int(rmax) + 1))) > 0
+            lb_ = ((p < float(FACE_MARK_LID_DARK) * float(np.median(p[ring2]))) & near_).astype(np.uint8)
+            if lb_.any():
+                lash_ = np.clip(cv2.GaussianBlur(cv2.dilate(lb_, np.ones((3, 3), np.uint8)).astype(np.float32), (0, 0), 0.8) * 1.5, 0.0, 1.0)
+                ring2 &= lash_ < 0.05
+                lash_hold["m"] = lash_
         yy, xx = np.mgrid[0:p.shape[0], 0:p.shape[1]].astype(np.float32)
         cy_, cx_ = float(yy[hb].mean()), float(xx[hb].mean())
         u_, v_ = (xx - cx_) / max(rmax, 1.0), (yy - cy_) / max(rmax, 1.0)
@@ -4584,6 +4598,9 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             low = cv2.GaussianBlur(pb, (0, 0), max(2.0, rmax))
         det_ = pb - low
         valid = (~hb).astype(np.float32)
+        if lash_ is not None:
+            det_ = det_ * (1.0 - lash_)                    # (the lashes' dark is not stretched into the disk)
+            valid = valid * (1.0 - lash_)
         sgm = max(1.5, 0.7 * rmax)
         fd = np.where(hb, cv2.GaussianBlur(det_ * valid, (0, 0), sgm) / np.maximum(cv2.GaussianBlur(valid, (0, 0), sgm), 1e-4), det_)
         for _ in range(int(max(40, 4 * rmax))):
@@ -4591,6 +4608,10 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         fill = low + fd
         w_ = cv2.GaussianBlur(dd, (0, 0), max(0.8, 0.15 * rmax))
         w_ = k * np.clip(np.maximum(w_, dd), 0, 1)
+        if lash_ is not None:
+            w_ = w_ * (1.0 - lash_)
+        elif lashw is not None and lashw.shape == w_.shape:
+            w_ = w_ * (1.0 - lashw)
         gr = p - pb                                       # the grain kept: no stronger in the disk than the skin round it has it
         ring_ = (hole == 0) & (cv2.dilate(hole, np.ones((3, 3), np.uint8), iterations=int(max(2, rmax))) > 0)
         if ring_.any():
@@ -4628,8 +4649,11 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         cy0, cy1, cx0, cx1 = int(y0 * fy), max(int(y0 * fy) + 1, int(np.ceil(y1 * fy))), int(x0 * fx), max(int(x0 * fx) + 1, int(np.ceil(x1 * fx)))
     Cb = Cb.astype(np.float32, copy=True)
     Cr = Cr.astype(np.float32, copy=True)
-    Cb[cy0:cy1, cx0:cx1] = heal(Cb[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1])
-    Cr[cy0:cy1, cx0:cx1] = heal(Cr[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1])
+    lw_ = lash_hold.get("m")
+    if lw_ is not None and lw_.shape != (cy1 - cy0, cx1 - cx0):
+        lw_ = cv2.resize(lw_, (cx1 - cx0, cy1 - cy0), interpolation=cv2.INTER_AREA)
+    Cb[cy0:cy1, cx0:cx1] = heal(Cb[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_)
+    Cr[cy0:cy1, cx0:cx1] = heal(Cr[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_)
     return Y, Cb, Cr, d
 
 
