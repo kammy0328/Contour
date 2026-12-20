@@ -138,3 +138,25 @@ def test_lashes_in_a_lid_disk_are_kept():
     assert np.abs(Y2[y - 2:y + 3, x - 2:x + 3] - 0.55).max() < 0.03          # the pimple went
     for dx in (-8, -3, 2, 7):
         assert np.abs(Y2[y + 7:y + 13, x + dx] - 0.15).max() < 0.02          # the lashes stayed
+
+
+def test_the_line_under_the_bag_is_lifted_and_a_mole_and_a_strand_are_kept():
+    from baseline_util import face68
+    L = face68(400.0, 400.0, 600.0)[:, :2].astype(np.float32)
+    for i0, cx in ((36, 243.0), (42, 557.0)):                       # the eyes as dlib numbers them: corners 36/39, 37 38 above, 40 41 below
+        L[i0:i0 + 6] = [(cx - 47, 465), (cx - 23, 449), (cx + 23, 449), (cx + 47, 465), (cx + 23, 481), (cx - 23, 481)]
+    rng = np.random.default_rng(3)
+    Y = (0.6 + 0.003 * rng.standard_normal((800, 800))).astype(np.float32)
+    lo = L[[41, 40]].mean(0)
+    yy, xx = np.mgrid[0:800, 0:800]
+    yl = lo[1] + 0.05 * 600
+    Y -= 0.06 * np.exp(-((yy - yl) ** 2) / (2 * 9.0 ** 2)) * (np.abs(xx - lo[0]) < 50)          # the line under the bag
+    mx, my = int(lo[0]) + 20, int(yl) + 18
+    Y[np.hypot(xx - mx, yy - my) < 4] = 0.35                                                       # a mole
+    sx = int(lo[0]) - 30
+    Y[int(yl) - 30:int(yl) + 30, sx] -= 0.15                                                       # a strand across it
+    Y2 = RE._bag_line(Y, L, 600.0, 1.0)
+    x0 = int(lo[0])
+    assert (0.6 - Y[int(yl), x0]) > 0.05 and (0.6 - Y2[int(yl), x0]) < 0.025       # the line went
+    assert abs(Y2[my, mx] - Y[my, mx]) < 0.02                                          # the mole stayed
+    assert abs(Y2[int(yl) - 20, sx] - Y[int(yl) - 20, sx]) < 0.02                      # the strand stayed

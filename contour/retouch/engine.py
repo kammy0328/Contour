@@ -9724,6 +9724,75 @@ def _lower_lid(Y: np.ndarray, z: np.ndarray, k: float, wf: float, feat: Optional
     return out
 
 
+# (12/21, the user on c025 f336, the curve under the eye bag circled: "이것도 주름이잖아") BAG_LINE: the line under the lower lid's bag (the valley
+# between the bag and the cheek, a few hundredths of the face wide, along the lid) lifted towards the skin either side of it, by this share of
+# the dark circles' amount (0: off, as before). In each eye's own frame (turned with the eye's corners): a closing across the lid
+# (BAG_LINE_CLOSE face widths tall) over the band BAG_LINE_BAND face widths under the lower lid's landmarks, softened; only what runs along the
+# lid (smoothed along it over BAG_LINE_ALONG face widths: a mole or a spot is round and keeps), never what is thin (a strand, a lash: what a
+# closing BAG_LINE_THIN tall already takes), never what is far darker than the band (BAG_LINE_DARK of its median: eyeliner, lashes), at most
+# BAG_LINE_CAP 8-bit levels. Faces as LOWER_LID_WF.
+BAG_LINE = 1.5
+BAG_LINE_BAND = (0.025, 0.10)
+BAG_LINE_CLOSE = 0.06
+BAG_LINE_THIN = 0.015
+BAG_LINE_ALONG = 0.025
+BAG_LINE_DARK = 0.65
+BAG_LINE_CAP = 22.0
+
+
+def _bag_line(Y: np.ndarray, L: np.ndarray, wf: float, k: float) -> np.ndarray:
+    """Y (0..1) with the line under each lower lid's bag lifted (BAG_LINE); L the landmarks at Y's px, wf the face width there."""
+    if k <= 1e-4 or L is None or not np.isfinite(L[36:48]).all() or wf < 20:
+        return Y
+    out = Y.astype(np.float32, copy=True)
+    H, W = Y.shape
+    for lo, (c0, c1) in (([36, 41, 40, 39], (36, 39)), ([42, 47, 46, 45], (42, 45))):
+        P = L[lo].astype(np.float64)
+        ax = L[c1] - L[c0]
+        ang = float(np.degrees(np.arctan2(ax[1], ax[0])))
+        cx, cy = P.mean(0)
+        cy += 0.06 * wf
+        hw, hh = int(0.32 * wf), int(0.16 * wf)
+        if not (0 <= cx < W and 0 <= cy < H):
+            continue
+        Mr = cv2.getRotationMatrix2D((float(cx), float(cy)), ang, 1.0)
+        Mr[0, 2] += hw - cx
+        Mr[1, 2] += hh - cy
+        R = cv2.warpAffine(Y.astype(np.float32), Mr, (2 * hw, 2 * hh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        Pr = np.c_[P, np.ones(len(P))] @ Mr.T
+        z = np.zeros(R.shape, np.float32)
+        top = Pr.copy()
+        top[:, 1] += float(BAG_LINE_BAND[0]) * wf
+        bot = Pr[::-1].copy()
+        bot[:, 1] += float(BAG_LINE_BAND[1]) * wf
+        cv2.fillPoly(z, [np.round(np.vstack([top, bot])).astype(np.int32)], 1.0)
+        if not z.any():
+            continue
+        z = cv2.GaussianBlur(z, (0, 0), max(1.0, 0.012 * wf))
+        Rs = cv2.GaussianBlur(R, (0, 0), 1.0)
+        kh = max(3, int(float(BAG_LINE_CLOSE) * wf) | 1)
+        C = cv2.morphologyEx(Rs, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kh)))
+        C = cv2.GaussianBlur(C, (0, 0), max(1.0, 0.006 * wf))
+        lift = np.clip(C - Rs, 0.0, float(BAG_LINE_CAP) / 255.0)
+        kt = max(3, int(float(BAG_LINE_THIN) * wf) | 1)
+        thin = np.clip(cv2.morphologyEx(Rs, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kt))) - Rs, 0.0, None)
+        lift = lift * (1.0 - _ss(0.45, 0.75, cv2.GaussianBlur(thin, (0, 0), 1.0) / np.maximum(lift, 1e-4)))
+        sm = cv2.GaussianBlur(lift, (0, 0), sigmaX=max(1.0, float(BAG_LINE_ALONG) * wf), sigmaY=0.5)
+        lift = np.minimum(lift, 1.3 * sm)
+        sel = z > 0.5
+        if int(sel.sum()) > 50:
+            med = float(np.median(Rs[sel]))
+            dk = (Rs < float(BAG_LINE_DARK) * med).astype(np.uint8)
+            if dk.any():
+                g_ = max(1, int(round(0.01 * wf)))
+                dk = cv2.dilate(dk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
+                lift = lift * (1.0 - np.clip(cv2.GaussianBlur(dk.astype(np.float32), (0, 0), max(1.0, 0.5 * g_)) * 1.3, 0.0, 1.0))
+        lift = cv2.GaussianBlur(lift, (0, 0), 1.0) * z * float(k)
+        back = cv2.warpAffine(lift, cv2.invertAffineTransform(Mr), (W, H), flags=cv2.INTER_LINEAR, borderValue=0)
+        out += back
+    return out
+
+
 FROWN_LINES = 1.0     # 0..1: thin frown lines between the brows and across the top of the nose (bunny lines)
 
 
@@ -15910,6 +15979,16 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         zl_ = lower_lid_zone(job.face, (hY, wY), y_per_src, wf)
                         if zl_ is not None:
                             Y = _lower_lid(Y, zl_, kl_, wf, feat_dark(job.face, (hY, wY), y_per_src, wf))
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        # 2b''. the line under the lower lid's bag (BAG_LINE)
+        if BAG_LINE > 1e-4 and job.face is not None and v.get("dark_circle", 0) > 1e-4:
+            try:
+                kb_ = float(np.clip(BAG_LINE * v["dark_circle"], 0, 1)) * float(_ss(float(LOWER_LID_WF[0]), float(LOWER_LID_WF[1]), float(job.wf_src)))
+                if kb_ > 1e-4:
+                    with _tm("apply.bag_line"):
+                        Y = _bag_line(Y, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, kb_)
             except Exception:
                 import traceback
                 traceback.print_exc()
