@@ -64,10 +64,16 @@ def reason(cut) -> str:
 
 
 STILL_RES = 0.010       # body points' deviation from one rigid motion (p90, share of the body's size)
+STILL_FACE_RES = 0.004   # (12/19) a still figure whose face points move past one rigid motion by this (of the face width, p90) is a person
+STILL_BIG_FACE = 0.10    # (12/19) a still figure whose face is this wide in the frame (of its width) is a person (a close-up)
+STILL_BIG_BODY = 0.35    # (12/19) a still figure whose body is this tall (of the frame's height) is a person
+STILL_NONE_LIVE = True   # (12/19) when every figure seen long enough is still, none is taken for a picture
+STILL_ROW_TOP = 0.1      # (12/19) a faceless still figure whose body top is this near (of its height) to a person's, as tall, is in the row
+STILL_ROW = True         # (12/19) two or more still figures in a row (same size, same height, seen together) are a posing group
 STILL_FRAMES = 14       # seen at least this long before a figure can be called a picture
 
 
-def still_pictures(st) -> set:
+def still_pictures(st, frame_w: float = 0.0, frame_h: float = 0.0) -> set:
     """Ids of figures that never move on their own: people on posters, photos, screens. The person detector
     finds them like anyone else; their body points follow one rigid motion (the camera's) through the whole
     shot, within the models' own repeatability, which a living person (breathing, swaying, talking) does not."""
@@ -102,7 +108,93 @@ def still_pictures(st) -> set:
             out.add(int(pid))
     if out:
         out -= _live_peers(st, out)
+    if out and frame_h > 0 and STILL_BIG_BODY:
+        # (12/19, ZB1 KJW LIVE 007, 010, 017: players of the orchestra holding still, one a silhouette in the foreground, one half hidden: no
+        # face to tell by) a figure this tall in the frame is someone standing in the shot, not a print on its wall
+        for p, pid in enumerate(st.pids):
+            if int(pid) not in out:
+                continue
+            K = st.final[p, :, :, :2][st.present[p]]
+            K = K[np.isfinite(K).all((1, 2))] if len(K) else K
+            if len(K) and float(np.median(K[:, :, 1].max(1) - K[:, :, 1].min(1))) >= STILL_BIG_BODY * frame_h:
+                out.discard(int(pid))
+    if out:
+        out -= _live_faces(st, out, frame_w)
+    if out and STILL_NONE_LIVE:
+        # (12/19, ILLIT c028: four members holding a pose through a whole wide shot) a picture is told from the people round it; when no one in
+        # the shot moves at all there is no one to tell it from, and a shot of nothing but prints is rarer than a group holding still
+        seen = {int(pid) for p, pid in enumerate(st.pids) if int(np.count_nonzero(st.present[p])) + 1 >= STILL_FRAMES}
+        if seen and seen <= out:
+            out = set()
     return out
+
+
+def _live_faces(st, cand: set, frame_w: float) -> set:
+    """(12/19, ILLIT POP HOLIDAY c007 c011 c028 c033 c049: members posing still for a second or two were called pictures and left out of the
+    retouch, five cuts) of the figures that kept still, those whose own face says they are people: the face's points move on their own (a blink,
+    the lips: STILL_FACE_RES of the face width past one rigid motion, p90), the face is big in the frame (STILL_BIG_FACE of its width: a
+    close-up), or two or more of them stand in a row (the same size, the same height, seen together: a posing group; posters are rarely hung as
+    a row of faces at people's height, and taking a person for a picture costs far more than the reverse)"""
+    keep = set()
+    geo = {}
+    for p, pid in enumerate(st.pids):
+        pid = int(pid)
+        if pid not in cand:
+            continue
+        F = st.face[p, :, :, :2]
+        ts = [int(t) for t in np.nonzero(st.present[p])[0] if np.isfinite(F[t]).all()]
+        if not ts:
+            continue
+        ws = [float(np.hypot(*(F[t, 16] - F[t, 0]))) for t in ts]
+        wf = float(np.median(ws))
+        tops = [float(np.min(F[t, :, 1])) for t in ts]
+        geo[pid] = (float(np.median(tops)), wf, set(ts))
+        if frame_w > 0 and STILL_BIG_FACE and wf >= STILL_BIG_FACE * frame_w:
+            keep.add(pid)
+            continue
+        if STILL_FACE_RES and len(ts) >= STILL_FRAMES:
+            ref, res = F[ts[0]], []
+            for t in ts[1:]:
+                A, _ = cv2.estimateAffinePartial2D(ref.astype(np.float32), F[t].astype(np.float32))
+                if A is None:
+                    continue
+                q = ref @ A[:, :2].T + A[:, 2]
+                res.append(float(np.median(np.linalg.norm(q - F[t], axis=1))) / max(wf, 1.0))
+            if res and float(np.quantile(res, 0.9)) > STILL_FACE_RES:
+                keep.add(pid)
+                continue
+    if STILL_ROW:
+        # (12/19, ILLIT c049 p2: a member with her back half turned, no face found, standing in the row) a figure with no face is judged by its
+        # body: as tall as a figure taken for a person and standing on the same line
+        body = {}
+        for p, pid in enumerate(st.pids):
+            K = st.final[p, :, :, :2][st.present[p]]
+            K = K[np.isfinite(K).all((1, 2))] if len(K) else K
+            if len(K):
+                y0 = np.nanmin(K[:, :, 1], 1)
+                y1 = np.nanmax(K[:, :, 1], 1)
+                body[int(pid)] = (float(np.median(y0)), float(np.median(y1 - y0)), set(int(t) for t in np.nonzero(st.present[p])[0]))
+        for c in cand:
+            if c in geo or c in keep or c not in body:
+                continue
+            tc, hc, sc = body[c]
+            for pid, (tp, hp, sp) in body.items():
+                if pid == c or (pid in cand and pid not in keep) or hc <= 0 or hp <= 0 or len(sc & sp) < 3:
+                    continue
+                if max(hc, hp) / min(hc, hp) <= PEER_FACE and abs(tc - tp) <= STILL_ROW_TOP * max(hc, hp):
+                    keep.add(c)
+                    break
+        for c in list(geo):
+            if c in keep:
+                continue
+            tc, wc, sc = geo[c]
+            for pid, (tp, wp, sp) in geo.items():
+                if pid == c or len(sc & sp) < 3 or wc <= 0 or wp <= 0:
+                    continue
+                if max(wc, wp) / min(wc, wp) <= PEER_FACE and abs(tc - tp) <= PEER_TOP * max(wc, wp):
+                    keep.add(c)
+                    break
+    return keep
 
 
 PEER_FACE = 1.33        # face width ratio of two people standing in one row
