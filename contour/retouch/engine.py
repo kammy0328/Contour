@@ -4399,6 +4399,8 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
 FACE_MARK_AT_FILL = 1.0      # 0..1: a mark followed on the picture (it carries "at") has its own disk healed whole from the skin round it
 FACE_MARK_LID_LASH = 0.0      # (12/21, autospots LID_AUTO) x the face width: a lid's disk stays this far off the eyes' outlines (0: not; 0.04 kept c008's pimple
                              # itself, 0.052 off the eye: the lashes are kept by FACE_MARK_LID_DARK instead)
+FACE_MARK_LID_GRAIN = 0.6     # a lid disk's grain is held to (1 - this) of what other disks keep (a whitehead's tip is grain-sized)
+FACE_MARK_LID_TONE = 0.5      # a lid disk's brightness keeps (1 - this) of FACE_MARK_AT_TONE's hold (its colour none: a lid's pimple is small in its disk)
 FACE_MARK_LID_DARK = 0.7      # a lid's disk keeps, as it is, what is darker than this share of the skin round it (a lash)
 FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
 # (12/14, the user on BEEP c038's crops with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": the healed disk kept the grain alone (under a pixel or two) and
@@ -4559,7 +4561,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
 
     lash_hold = {}
 
-    def heal(P, dd, sk=None, tight=None, lashw=None):
+    def heal(P, dd, sk=None, tight=None, lashw=None, tone_off=None):
         p = np.ascontiguousarray(P, np.float32)
         hole = (dd > 0.2).astype(np.uint8)
         if not hole.any() or hole.all():
@@ -4616,10 +4618,14 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         ring_ = (hole == 0) & (cv2.dilate(hole, np.ones((3, 3), np.uint8), iterations=int(max(2, rmax))) > 0)
         if ring_.any():
             lim = 2.5 * float(np.std(gr[ring_])) + 1e-6
+            if lash_ is not None and int((ring_ & (lash_ < 0.05)).sum()) >= 24:
+                # (a lid's ring holds lashes and the brow: their contrast is no grain of the skin; the ring's own, robustly)
+                g_r = gr[ring_ & (lash_ < 0.05)]
+                lim = 2.5 * 1.4826 * float(np.median(np.abs(g_r - np.median(g_r)))) + 1e-6
             if tight is not None and tight.shape == gr.shape:
                 # (LID_AUTO) on a lid's disk the grain is held to the ring's own (a pimple's white tip is a few pixels: under the grain's blur it
                 # stayed, c008 f24)
-                lim = lim * (1.0 - 0.6 * np.clip(tight * 2.0, 0.0, 1.0))
+                lim = lim * (1.0 - float(FACE_MARK_LID_GRAIN) * np.clip(tight * 2.0, 0.0, 1.0))
             gr = np.clip(gr, -lim, lim)
         tx = None
         try:
@@ -4635,11 +4641,13 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             # smaller than the disk (the spot, its light top and shaded side) goes
             hf = hb.astype(np.float32)
             st_ = max(1.5, float(FACE_MARK_AT_TONE) * float(np.sqrt(max(1.0, float(hf.sum())) / np.pi)))
-            dl = dl - hf * (cv2.GaussianBlur(dl * hf, (0, 0), st_) / np.maximum(cv2.GaussianBlur(hf, (0, 0), st_), 1e-4))
+            tw_ = hf if tone_off is None or tone_off.shape != hf.shape else hf * (1.0 - tone_off)
+            dl = dl - tw_ * (cv2.GaussianBlur(dl * hf, (0, 0), st_) / np.maximum(cv2.GaussianBlur(hf, (0, 0), st_), 1e-4))
         return (p + w_ * dl).astype(P.dtype, copy=False)
     Y = Y.astype(np.float32, copy=True)
     Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1],
-                           None if dl_ is None else dl_[y0:y1, x0:x1])
+                           None if dl_ is None else dl_[y0:y1, x0:x1],
+                           tone_off=None if dl_ is None else float(FACE_MARK_LID_TONE) * np.clip(dl_[y0:y1, x0:x1] * 2.0, 0.0, 1.0))
     hC, wC = Cb.shape
     if (hC, wC) == (hY, wY):
         dc, (cy0, cy1, cx0, cx1) = d, (y0, y1, x0, x1)
@@ -4652,8 +4660,15 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     lw_ = lash_hold.get("m")
     if lw_ is not None and lw_.shape != (cy1 - cy0, cx1 - cx0):
         lw_ = cv2.resize(lw_, (cx1 - cx0, cy1 - cy0), interpolation=cv2.INTER_AREA)
-    Cb[cy0:cy1, cx0:cx1] = heal(Cb[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_)
-    Cr[cy0:cy1, cx0:cx1] = heal(Cr[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_)
+    to_ = None
+    if dl_ is not None:
+        # (LID_AUTO, c008 f24: a pimple's red ring is half the disk wide, and what the heal changes over the whole disk is kept back by
+        # FACE_MARK_AT_TONE: its redness stayed at half) a lid's disk has its colour healed whole (its brightness keeps the disk's own shade)
+        to_ = np.clip(dl_[y0:y1, x0:x1] * 2.0, 0.0, 1.0)
+        if to_.shape != (cy1 - cy0, cx1 - cx0):
+            to_ = cv2.resize(to_, (cx1 - cx0, cy1 - cy0), interpolation=cv2.INTER_AREA)
+    Cb[cy0:cy1, cx0:cx1] = heal(Cb[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_, tone_off=to_)
+    Cr[cy0:cy1, cx0:cx1] = heal(Cr[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_, tone_off=to_)
     return Y, Cb, Cr, d
 
 
