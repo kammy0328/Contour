@@ -387,7 +387,7 @@ def _cut_files(folder) -> list:
     out = []
     root = str(folder)
     for dp, dn, fn in os.walk(root):
-        dn[:] = sorted(d for d in dn if d not in SIG_SKIP_DIRS and not d.startswith("proxy") and not d.endswith((STAGE, ".old")))
+        dn[:] = sorted(d for d in dn if d not in SIG_SKIP_DIRS and not d.startswith(("proxy", "autospots_prep")) and not d.endswith((STAGE, ".old")))
         rel_ = os.path.relpath(dp, root)
         for n in sorted(fn):
             ext = os.path.splitext(n)[1].lower()

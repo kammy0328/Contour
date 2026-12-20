@@ -252,7 +252,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
             keep_w, keep_d = None, ""
             if pc is None and AS_REUSE:
                 try:
-                    keep_d = str(Path(tracker.project.cache_dir(tracker.cut)) / "autospots_prep")
+                    keep_d = str(AS.work_dir(tracker) / ("autospots_prep_%d_%x" % (os.getpid(), id(tracker))))
                     if PCACHE._room(str(Path(keep_d).parent)):
                         keep_w = PCACHE.Writer(keep_d, PCACHE._meta(cut, a, b, "autospots"))
                 except Exception:

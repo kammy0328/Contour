@@ -18,6 +18,7 @@ Trial (j3163a, 12/15): beep c038 3 spots of 3, sunrise c017 2 of 2 (the shadow e
 sunrise c008's mole untouched. On by default since 12/20 (AUTO_SPOTS); the frames its look prepares are taken by the render (warp.render AS_REUSE).
 """
 import json
+import os
 import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -26,7 +27,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
-VERSION = 13
+VERSION = 14
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -61,9 +62,33 @@ LINE_MAX = 1.8              # the place's darkness this much longer than it is w
                             # a crease (beep c020, 12/17: the crease under the eye by the nose healed into a smooth gap in it)
 COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed from within this of the face's first frame in the range to within this of
                             # its last (else left alike on every frame: ILLIT c040's neck dot went in the middle of the shot). None: no such test
+WORK_FREE_GB = 20.0         # (12/20) work_dir: what the temporary folder keeps free beyond what the look writes there
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
                             # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
+
+
+def work_dir(tracker, need_bytes: int = 0) -> Path:
+    """(12/20) Where the look keeps what it writes while it runs (the frames' brightness, the frames it prepares for the render): the computer's
+    own temporary folder when it has room for it and a margin (a project on the NAS: 17 MB a 4K frame written over the network and read back),
+    else beside the cut's analysis as before."""
+    import shutil
+    import tempfile
+    try:
+        d = Path(tempfile.gettempdir()) / "diap_autospots"
+        d.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        for f in d.iterdir():                  # (what a render that stopped halfway left there, a day on)
+            try:
+                if now - f.stat().st_mtime > 86400:
+                    shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink()
+            except Exception:
+                pass
+        if shutil.disk_usage(str(d)).free >= int(need_bytes) + WORK_FREE_GB * 2 ** 30:
+            return d
+    except Exception:
+        pass
+    return Path(tracker.project.cache_dir(tracker.cut))
 
 
 def settings() -> dict:
@@ -127,7 +152,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     # the frames' brightness at their own size, kept in a file beside the analysis while the spots are followed (a long 4K cut does not fit
     # in memory) and removed after
     n = b - a
-    tmp = Path(tracker.project.cache_dir(tracker.cut)) / "autospots_y.tmp"
+    tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%d_%x.tmp" % (os.getpid(), id(tracker)))
     mm = np.memmap(str(tmp), dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
     got = 0
     peaks: Dict[tuple, list] = {}
@@ -272,12 +297,15 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 # (12/20, ILLIT c040 p2: a dot on the neck followed f7..f28 of a face seen f0..f35 was taken out from f12 and left before: it went
                 # away in the middle of the shot) a spot is taken out only when it is followed over the whole time the face is in the range
                 # (its first and last frames within COVER_EDGE of the face's); else it is left as the picture has it, alike on every frame
+                # (m72 on c040: the path was followed f0..f28 but seen at its place f10..f24 only, and taken out from f12, 19 px off the dot on
+                # f10, f11: the frames that count are those the spot is seen at its place on, with no gap among them longer than COVER_EDGE)
                 fts_ = [q for q in range(a, b_) if lm(q) is not None]
-                pts_ = sorted(int(q) for q in path)
-                if fts_ and pts_ and (pts_[0] > fts_[0] + int(COVER_EDGE) or pts_[-1] < fts_[-1] - int(COVER_EDGE)):
+                pts_ = sorted(int(q) for q, v in path.items() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+                gap_ = max([y_ - x_ - 1 for x_, y_ in zip(pts_, pts_[1:])] or [0])
+                if fts_ and (not pts_ or pts_[0] > fts_[0] + int(COVER_EDGE) or pts_[-1] < fts_[-1] - int(COVER_EDGE) or gap_ > int(COVER_EDGE)):
                     if len(dropped) < 40:
                         dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=["cover"], there=round(share, 3), support=sup,
-                                            span=[pts_[0], pts_[-1]], face=[fts_[0], fts_[-1]]))
+                                            span=[pts_[0], pts_[-1]] if pts_ else [], gap=gap_, face=[fts_[0], fts_[-1]]))
                     continue
             tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
                                there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2), mole=is_mole, choice=None))
