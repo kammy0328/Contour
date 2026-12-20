@@ -3255,6 +3255,40 @@ def prewarm_models(cut, tracker, workers: Optional[int] = None) -> dict:
     return dict(frames=len(todo), seconds=round(_time.perf_counter() - t0, 1), errors=errs[:3])
 
 
+def _marks_now(jj, pp, st, t: int, tracker, rf) -> None:
+    """The operator's marks (and the spots found through the shot, put on as marks) as they lie on frame t, set on a prepared job: what
+    prepare() reads from the person's values when it is asked, not from the frame's masks."""
+    jj.bmarks = _body_marks(st, jj.p, t, pp, jj.v)
+    jj.fmarks = _face_marks_on(pp, t)
+    jj.fkeeps = _face_marks_on(pp, t, "keep")
+    jj.fhands = None
+    if jj.fmarks and FACE_MARK_HANDS > 0 and jj.face is not None:
+        try:
+            px_ = tracker.proxy
+            Lf_ = np.asarray(jj.face, np.float32)[:, :2]
+            wfp_ = float(np.hypot(*(Lf_[16] - Lf_[0]))) * float(px_.sx)
+            pw_, ph_ = rf.proxy_wh
+            fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_, arms=bool(FACE_MARK_ARMS), raw_sure=float(HAND_RAW_SURE)) if np.isfinite(wfp_) else None
+            jj.fhands = None if fh_ is None else ((int(ph_), int(pw_)),) + tuple(fh_)
+        except Exception:
+            jj.fhands = None
+
+
+def marks_again(rf, cut, tracker):
+    """(12/20) A frame prepared before marks were put on (the look for spots through the shot prepares every frame first: retouch.autospots) with
+    the marks of now, for the render to take it as it is instead of preparing it again: only the marks are read from the values at prepare's end."""
+    st = getattr(tracker, "store", None)
+    if rf is None or st is None:
+        return rf
+    for jj in getattr(rf, "jobs", []) or []:
+        try:
+            _marks_now(jj, cut.params_for(jj.pid), st, int(rf.t), tracker, rf)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    return rf
+
+
 def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = True, quick: bool = False) -> Optional[RetouchFrame]:
     """Values and masks for frame t, held steady through time.
 
@@ -3293,19 +3327,7 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
             jj.blemish_size = float(np.clip(getattr(pp, "blemish_size", 50.0) / 100.0, 0, 1))
             jj.body_keep = float(np.clip(getattr(pp, "body_detail", 60.0) / 100.0, 0, 1))
             jj.body_size = float(np.clip(getattr(pp, "body_blemish_size", 40.0) / 100.0, 0, 1))
-            jj.bmarks = _body_marks(st, j.p, t, pp, jj.v)
-            jj.fmarks = _face_marks_on(pp, t)
-            jj.fkeeps = _face_marks_on(pp, t, "keep")
-            if jj.fmarks and FACE_MARK_HANDS > 0 and jj.face is not None:
-                try:
-                    px_ = tracker.proxy
-                    Lf_ = np.asarray(jj.face, np.float32)[:, :2]
-                    wfp_ = float(np.hypot(*(Lf_[16] - Lf_[0]))) * float(px_.sx)
-                    pw_, ph_ = rf.proxy_wh
-                    fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_, arms=bool(FACE_MARK_ARMS), raw_sure=float(HAND_RAW_SURE)) if np.isfinite(wfp_) else None
-                    jj.fhands = None if fh_ is None else ((int(ph_), int(pw_)),) + tuple(fh_)
-                except Exception:
-                    jj.fhands = None
+            _marks_now(jj, pp, st, t, tracker, rf)
             if j.skin is not None:
                 jj.skin = _copy.copy(j.skin)
                 jj.skin.strength = float(np.clip(jj.v["skin"], 0, 1))
