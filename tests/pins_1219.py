@@ -67,6 +67,7 @@ MAIN = {
     ('temporal', 'STEADY_MIN'): (3.0, 7.0),
 }
 NEW_OFF2 = {
+    ('autospots', 'AUTO_SPOTS'): False,          # (12/20 on by default: the 1.22.2 render had no spots looked for through the shot)
     ('engine', 'BUMP_FLOOR'): None,
     ('engine', 'LID_SPOTS'): None,
     ('engine', 'CREASE_HAIR'): None,

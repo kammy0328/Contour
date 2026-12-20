@@ -15,7 +15,7 @@ What was found is kept beside the cut's analysis (path_for: autospots.json), wit
 the people or this module's settings changed. The project is not written.
 
 Trial (j3163a, 12/15): beep c038 3 spots of 3, sunrise c017 2 of 2 (the shadow edge on the nose left out), beep c020 1 (the hairline left out),
-sunrise c008's mole untouched. Off by default (AUTO_SPOTS) until the regression set and a mole kept by it have been looked at.
+sunrise c008's mole untouched. On by default since 12/20 (AUTO_SPOTS); the frames its look prepares are taken by the render (warp.render AS_REUSE).
 """
 import json
 import time
@@ -25,7 +25,7 @@ from typing import Callable, Dict, List, Optional
 import cv2
 import numpy as np
 
-AUTO_SPOTS = False          # look for and follow the spots before a render (False: as before)
+AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
 VERSION = 12
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame

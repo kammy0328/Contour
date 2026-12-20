@@ -158,8 +158,8 @@ def test_a_place_not_of_the_skin_s_colour_is_no_spot():
     assert d["tracks"] == [] and any("colour" in x["why"] for x in d["dropped"])
 
 
-def test_off_by_default():
-    assert AS.AUTO_SPOTS is False
+def test_on_by_default():
+    assert AS.AUTO_SPOTS is True
 
 
 def test_a_bright_bump_or_a_place_by_the_nose_is_no_spot_to_heal(monkeypatch):

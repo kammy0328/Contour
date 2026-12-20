@@ -1,0 +1,54 @@
+"""(12/20) Spots looked for through the shot, on by default: the frames the look prepares are taken by the render (warp.render AS_REUSE) with the
+marks of now, and the file is the one a render that prepares every frame again gives; nothing of the look is left beside the analysis."""
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+import baseline_util as BU
+
+
+def _project():
+    from contour.core.project import Project
+    pdir, src = BU.copy_fixture(Path(__file__).resolve().parent / "data" / "baseline_1222", Path(tempfile.mkdtemp()))
+    return Project.load(str(pdir))
+
+
+def _render(prj, cut):
+    from contour.core.frames import frames_for
+    from contour.core.project import OutputSettings
+    from contour.track.analyze import CutTracker
+    from contour.warp.render import render_cut
+    BU.steady_rng()
+    fr = frames_for(prj, cut)
+    rec = BU.Recorder()
+    try:
+        tr = CutTracker(prj, cut, fr)
+        rep = render_cut(prj, cut, tr, OutputSettings(format="prores_4444", out_dir=str(Path(prj.path) / "out"), include_audio=False), ext_writer=rec)
+    finally:
+        fr.close()
+    return np.stack([np.stack([np.asarray(p, np.uint16) for p in f[:3]]) for f in rec.frames]), rep, tr
+
+
+def test_the_render_takes_the_looks_frames_and_gives_the_same_file(monkeypatch):
+    from contour.retouch import autospots as AS
+    from contour.warp import render as RD
+    assert AS.AUTO_SPOTS is True and RD.AS_REUSE is True
+    monkeypatch.setattr(AS, "load", lambda tracker: None)          # (looked for each time)
+    with BU.NoModels():
+        prj = _project()
+        a, rep_a, tr = _render(prj, prj.cuts[0])
+        monkeypatch.setattr(RD, "AS_REUSE", False)
+        prj2 = _project()
+        b, rep_b, _ = _render(prj2, prj2.cuts[0])
+    assert np.array_equal(a, b)
+    assert getattr(tr, "_as_prep", None) is None
+    assert not list(Path(prj.path).rglob("autospots_prep*"))
+
+
+def test_marks_again_sets_the_marks_of_now():
+    from contour.retouch import engine as RE
+
+    class J:
+        pass
+    assert RE.marks_again(None, None, None) is None

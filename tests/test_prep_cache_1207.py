@@ -142,6 +142,8 @@ def test_the_models_pictures_are_read_after_the_saved_analysis_is_looked_for(kee
     """(지시서 §4-3) the skin colour models' pictures are read ahead after the saved analysis is looked for, and not at all when it is complete;
     the file is the same either way."""
     from contour.retouch import engine as RE
+    from contour.retouch import autospots as AS
+    monkeypatch.setattr(AS, "AUTO_SPOTS", False)     # (12/20: with it on, the frames its look prepared are taken and nothing is read ahead)
     prj = _project()
     cut = prj.cuts[0]
     order = []
