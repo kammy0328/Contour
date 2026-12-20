@@ -18,9 +18,12 @@ class _Layer:
         return dict(skin=np.full(shape, self.skin, np.float32), cover=np.ones(shape, np.float32), trust=1.0)
 
 
-def _scan(monkeypatch, skin=0.9, red=1.6, every=2):
+def _scan(monkeypatch, skin=0.9, red=1.6, every=2, wf_min=150.0, eye_gap=None):
     from contour.track import facelayer as FL
     monkeypatch.setattr(FL, "load", lambda tracker: _Layer(skin))
+    monkeypatch.setattr(AS, "LID_WF_MIN", wf_min)          # (the test's face is 200 px wide)
+    if eye_gap is not None:
+        monkeypatch.setattr(AS, "LID_EYE_GAP", eye_gap)
     seen = {"t": 0}
 
     def found(planes, maxv, pf, rf, disp=None, rng="tv"):
@@ -91,3 +94,10 @@ def test_a_lid_mark_is_healed_where_the_skin_masks_are_not():
         Y2 = RE._followed_marks_fill(Y, Cb, Cr, job, 1.0, 220.0, lambda a, s: a)[0]
         err = np.abs(Y2[y - 3:y + 4, x - 3:x + 4] - 0.55).max()
         assert (err < 0.02) if lid else (err > 0.06)
+
+
+def test_small_faces_and_an_eye_s_inner_corner_are_left(monkeypatch):
+    assert [tr for tr in _scan(monkeypatch)["tracks"] if tr.get("kind") == "lid"]
+    assert not [tr for tr in _scan(monkeypatch, wf_min=400.0)["tracks"] if tr.get("kind") == "lid"]
+    # (the spot lies 0.23 face widths from the inner corner 42)
+    assert not [tr for tr in _scan(monkeypatch, eye_gap=(0.02, 0.3))["tracks"] if tr.get("kind") == "lid"]

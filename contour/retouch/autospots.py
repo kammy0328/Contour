@@ -78,6 +78,8 @@ LID_DEPTH = 3.5
 LID_PARSE = 0.8
 LID_RADIUS = 0.022
 LID_LINE = 2.5
+LID_WF_MIN = 400.0          # source px: smaller faces' lids are left (c048's 250 px faces: the nose's bridge and an eye's inner corner were taken)
+LID_EYE_GAP = (0.02, 0.06)  # x the face width: no lid spot within [0] of an eye's outline (its landmarks' hull) nor within [1] of its inner corner (39, 42: the red caruncle)
 WORK_FREE_GB = 20.0         # (12/20) work_dir: what the temporary folder keeps free beyond what the look writes there
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
 WORK_WIDTH = 2000           # the score maps of wider pictures are looked at half size; the spots are always followed on the picture at its own size
@@ -110,7 +112,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
                 skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
-                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_LINE])
+                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP)])
 
 
 def path_for(tracker) -> Path:
@@ -392,10 +394,25 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             except Exception:
                 return None
         fts = [q for q in range(a, b_) if lm(q) is not None]
-        if not fts:
+        if not fts or float(np.median([_wf(lm(q)) for q in fts])) < LID_WF_MIN:
             continue
-        seeds = sorted(((p[2] * max(p[3], 0.0), t, p) for (q, t), ps in lids.items() if q == pid for p in ps
-                        if lm(t) is not None and p[3] >= LID_RED and p[2] >= LID_DEPTH and p[4] >= LID_PARSE), key=lambda x: -x[0])
+
+        def off_eyes(t, x, y):
+            """(LID_EYE_GAP) the place is clear of the eyes' outlines and their inner corners on frame t."""
+            L = lm(t)
+            if L is None:
+                return False
+            wf_ = _wf(L) or 300.0
+            for e0, e1, inner in ((36, 42, 39), (42, 48, 42)):
+                hull = cv2.convexHull(L[e0:e1].astype(np.float32))
+                if cv2.pointPolygonTest(hull, (float(x), float(y)), True) > -LID_EYE_GAP[0] * wf_:
+                    return False
+                if np.hypot(x - L[inner, 0], y - L[inner, 1]) < LID_EYE_GAP[1] * wf_:
+                    return False
+            return True
+        lids_p = {t: [pk for pk in ps if off_eyes(t, pk[0], pk[1])] for (q, t), ps in lids.items() if q == pid}
+        seeds = sorted(((p[2] * max(p[3], 0.0), t, p) for t, ps in lids_p.items() for p in ps
+                        if p[3] >= LID_RED and p[2] >= LID_DEPTH and p[4] >= LID_PARSE), key=lambda x: -x[0])
         mine = 0
         seen = []                                   # the paths looked at (a seed on one of them is the same spot)
         for sc, t, p in seeds:
@@ -410,7 +427,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             seen.append(path)
             reds, deps, pss, offs = [], [], [], []
             for q, v in path.items():
-                for pk in lids.get((pid, int(q)), []):
+                for pk in lids_p.get(int(q), []):
                     if np.hypot(pk[0] - v[0], pk[1] - v[1]) < near:
                         reds.append(pk[3])
                         deps.append(pk[2])
