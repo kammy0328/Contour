@@ -4397,6 +4397,7 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
 
 
 FACE_MARK_AT_FILL = 1.0      # 0..1: a mark followed on the picture (it carries "at") has its own disk healed whole from the skin round it
+FACE_MARK_LID_LASH = 0.04     # (12/21, autospots LID_AUTO) x the face width: a lid's disk stays this far off the eyes' outlines (the lashes)
 FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
 # (12/14, the user on BEEP c038's crops with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": the healed disk kept the grain alone (under a pixel or two) and
 # was flat between that and the membrane: a third less fine texture than the skin round it, a smooth round patch on textured skin) the disk takes the
@@ -4433,6 +4434,21 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     # (12/21, retouch.autospots LID_AUTO) a spot followed on the lid: the skin masks leave the lids out, so its disk is not held to them
     ml_ = [m for m in ms_ if m.get("lid")]
     dl_ = face_mark_disks(job, (hY, wY), y_per_src, wf, float(FACE_MARK_AT_GROW), ml_) if ml_ else None
+    if dl_ is not None and FACE_MARK_LID_LASH > 0 and getattr(job, "face", None) is not None:
+        # (c008, m80: the disk of the pimple above the lashes took their tips and smeared them grey) the eyes' outlines grown by
+        # FACE_MARK_LID_LASH face widths (the lashes) are left out of a lid's disk
+        try:
+            Le_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+            if np.isfinite(Le_[36:48]).all():
+                ey_ = np.zeros((hY, wY), np.uint8)
+                for e0_, e1_ in ((36, 42), (42, 48)):
+                    cv2.fillConvexPoly(ey_, cv2.convexHull(np.round(Le_[e0_:e1_]).astype(np.int32)), 1)
+                g_ = max(1, int(round(float(FACE_MARK_LID_LASH) * wf)))
+                ey_ = cv2.dilate(ey_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
+                dl_ = dl_ * (1.0 - np.clip(cv2.GaussianBlur(ey_.astype(np.float32), (0, 0), max(1.0, 0.006 * wf)) * 1.3, 0.0, 1.0))
+        except Exception:
+            import traceback
+            traceback.print_exc()
     skin_ = None
     for nm_ in ("skinx", "skin", "neck"):
         if nm_ in job.masks:
