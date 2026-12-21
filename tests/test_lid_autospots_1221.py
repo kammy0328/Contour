@@ -130,8 +130,8 @@ def test_lashes_in_a_lid_disk_are_kept():
     yy, xx = np.mgrid[0:400, 0:400]
     x, y = int(round(c[0])), int(round(c[1]))
     Y[np.hypot(xx - x, yy - y) < 3] -= 0.08                        # the pimple
-    for dx in (-8, -3, 2, 7):                                       # lashes' tips running up into the disk's lower half
-        Y[y + 6:y + 14, x + dx] = 0.15
+    for dx in (-8, -3, 2, 7):                                       # lashes running up from the lid's edge into the disk's lower half
+        Y[y + 6:y + 40, x + dx] = 0.15
     z = np.zeros((400, 400), np.float32)
     job = SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])], lid=True)], masks={"skin": z})
     Y2 = RE._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
@@ -220,3 +220,19 @@ def test_a_mole_is_no_mass_of_hair_for_the_joined_strand_test():
     Y[148:152, 144:200] -= 0.05
     hj2 = RE._hair_joined(Y, m, (100, 200, 60, 240), 4.0)
     assert hj2 is not None and float(hj2[48:52, 30:80].max()) > 0.5
+
+
+def test_a_dark_pimple_wholly_inside_a_lid_disk_is_no_lash():
+    # (12/21, WANNA GO c094: in a shaded lid the pimple was as dark as the lash rule's share of the ring and was kept as a lash)
+    from test_mark_follow_1213 import _mark
+    L, c, m = _mark()
+    rng = np.random.default_rng(6)
+    Y = (0.55 + 0.004 * rng.standard_normal((400, 400))).astype(np.float32)
+    yy, xx = np.mgrid[0:400, 0:400]
+    x, y = int(round(c[0])), int(round(c[1]))
+    Y[np.hypot(xx - x, yy - y) < 3] = 0.3                          # a dark pimple
+    Y[y + 20:y + 40, x - 20:x + 20] = 0.15                          # the eye's dark below, near the disk (the lash rule looks)
+    z = np.zeros((400, 400), np.float32)
+    job = SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])], lid=True)], masks={"skin": z})
+    Y2 = RE._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
+    assert np.abs(Y2[y - 1:y + 2, x - 1:x + 2] - 0.55).max() < 0.05

@@ -4402,6 +4402,7 @@ FACE_MARK_LID_LASH = 0.0      # (12/21, autospots LID_AUTO) x the face width: a 
 FACE_MARK_LID_GRAIN = 0.6     # a lid disk's grain is held to (1 - this) of what other disks keep (a whitehead's tip is grain-sized)
 FACE_MARK_LID_TIP = 2.0      # (12/21) x the ring's grain (robust): on and just round a lid's disk nothing stays brighter than the healed skin by more. 0 = off
 FACE_MARK_LID_TONE = 0.5      # a lid disk's brightness keeps (1 - this) of FACE_MARK_AT_TONE's hold (its colour none: a lid's pimple is small in its disk)
+FACE_MARK_LID_LASH_OUT = True   # (12/21) only what reaches outside the disk is a lash (False: whatever dark is near, as before)
 FACE_MARK_LID_DARK = 0.7      # a lid's disk keeps, as it is, what is darker than this share of the skin round it (a lash)
 FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
 # (12/14, the user on BEEP c038's crops with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": the healed disk kept the grain alone (under a pixel or two) and
@@ -4582,6 +4583,14 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             # darker than the skin round it (a lash: FACE_MARK_LID_DARK of the ring's median) is kept as it is and left out of the fill's ring
             near_ = cv2.dilate((tight > 0.05).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rmax) + 1, 2 * int(rmax) + 1))) > 0
             lb_ = ((p < float(FACE_MARK_LID_DARK) * float(np.median(p[ring2]))) & near_).astype(np.uint8)
+            if lb_.any() and FACE_MARK_LID_LASH_OUT:
+                # (12/21, WANNA GO c094: the pimple itself, dark in a shaded lid, was taken for a lash and kept) a lash runs into the disk from
+                # outside it; what lies wholly inside the disk is the spot
+                n_l, lab_l = cv2.connectedComponents(lb_, connectivity=8)
+                if n_l > 1:
+                    out_l = np.bincount(lab_l[~hb].ravel(), minlength=n_l) > 0
+                    out_l[0] = False
+                    lb_ = out_l[lab_l].astype(np.uint8)
             if lb_.any():
                 lash_ = np.clip(cv2.GaussianBlur(cv2.dilate(lb_, np.ones((3, 3), np.uint8)).astype(np.float32), (0, 0), 0.8) * 1.5, 0.0, 1.0)
                 ring2 &= lash_ < 0.05
@@ -13419,8 +13428,12 @@ def _part_apply(job, M, hY: int, wY: int, wf: float, Y: Optional[np.ndarray] = N
     return True
 
 
-def _part_takeback(Y, Cb, Cr, Y0, Cb0, Cr0, rf, M, src=None, dY0=None):
-    """PART_MASKS: every change outside the faces' own skin given back (round the jobs that have the layer's masks)."""
+PART_MARKS_KEEP = True     # (12/21) the face marks' filled disks are not given back by PART_MASKS' takeback (False: as before)
+
+
+def _part_takeback(Y, Cb, Cr, Y0, Cb0, Cr0, rf, M, src=None, dY0=None, marks=None):
+    """PART_MASKS: every change outside the faces' own skin given back (round the jobs that have the layer's masks). marks: the face marks
+    filled (id(job) -> 0..1 at Y's size), kept (PART_MARKS_KEEP)."""
     hY, wY = Y.shape
     c = _part_cfg()
     k = float(c.get("takeback", 1.0))
@@ -13458,6 +13471,13 @@ def _part_takeback(Y, Cb, Cr, Y0, Cb0, Cr0, rf, M, src=None, dY0=None):
         ke_ = getattr(j, "_keep_extra", None)
         if ke_ is not None and ke_.shape == (hY, wY):
             keep = ke_ if keep is None else np.maximum(keep, ke_)
+    if PART_MARKS_KEEP and marks:
+        # (12/21, WANNA GO c094: the lid spot above the outer corner, taken by autospots and healed, was given back to a third: the parser's
+        # skin stops short of the lid there) a spot marked to go (by hand or followed) stays gone
+        for j in rf.jobs:
+            mk_ = marks.get(id(j))
+            if mk_ is not None and getattr(mk_, "shape", None) == (hY, wY):
+                keep = mk_ if keep is None else np.maximum(keep, mk_)
     T = np.clip(reg * 1.5, 0, 1) * (1.0 - (keep if keep is not None else 0.0)) * k
     Y = Y + T * (Y0 - Y)
     Tc = M(T, Cb.shape)
@@ -16459,7 +16479,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             traceback.print_exc()
     if PART_MASKS is not None:
         try:
-            Y, Cb, Cr = _part_takeback(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, M, src, dY0_)
+            Y, Cb, Cr = _part_takeback(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, M, src, dY0_, marks_filled_)
         except Exception:
             import traceback
             traceback.print_exc()
