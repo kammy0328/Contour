@@ -282,8 +282,16 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                         keep_off[0] = True
                 return rf_
             rd = M.FrameReader(cut.info, a, b - a, pf, prefetch=2)
+            disp_ = None
             try:
-                data = AS.scan(cut, tracker, rd.read, pf, a, b, prep, progress, cancel)
+                if (cut.input_cs or PASSTHROUGH) != PASSTHROUGH:     # (log footage: the lids' spots are looked for on the picture the retouch sees)
+                    v_ = _vs_for(cut)
+                    v_.exposure = 0.0
+                    disp_ = (manager(), v_, cut.info.color_range)
+            except Exception:
+                disp_ = None
+            try:
+                data = AS.scan(cut, tracker, rd.read, pf, a, b, prep, progress, cancel, disp_, cut.info.color_range)
             finally:
                 rd.close()
                 if ra is not None:

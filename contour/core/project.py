@@ -97,6 +97,8 @@ def norm_face_marks(v) -> list:
             for k in ("turn", "area"):             # the face as it was where the mark was made (its turn, the triangle's area / wf²)
                 if m.get(k) is not None:
                     d[k] = float(m[k])
+            if m.get("lid"):                       # (12/21, retouch.autospots LID_AUTO) a spot on the lid: healed there, where the skin masks are not
+                d["lid"] = True
             if m.get("path"):                      # (12/13) followed on the picture: {frame: [x, y]} in source px (retouch.marktrack)
                 d["path"] = {str(int(k)): [float(x) for x in list(v)[:3]] for k, v in dict(m["path"]).items()}    # [x, y] or [x, y, how much of a spot is there 0..1]
             out.append(d)

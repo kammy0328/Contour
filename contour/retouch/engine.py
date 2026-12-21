@@ -4397,6 +4397,11 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
 
 
 FACE_MARK_AT_FILL = 1.0      # 0..1: a mark followed on the picture (it carries "at") has its own disk healed whole from the skin round it
+FACE_MARK_LID_LASH = 0.0      # (12/21, autospots LID_AUTO) x the face width: a lid's disk stays this far off the eyes' outlines (0: not; 0.04 kept c008's pimple
+                             # itself, 0.052 off the eye: the lashes are kept by FACE_MARK_LID_DARK instead)
+FACE_MARK_LID_GRAIN = 0.6     # a lid disk's grain is held to (1 - this) of what other disks keep (a whitehead's tip is grain-sized)
+FACE_MARK_LID_TONE = 0.5      # a lid disk's brightness keeps (1 - this) of FACE_MARK_AT_TONE's hold (its colour none: a lid's pimple is small in its disk)
+FACE_MARK_LID_DARK = 0.7      # a lid's disk keeps, as it is, what is darker than this share of the skin round it (a lash)
 FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
 # (12/14, the user on BEEP c038's crops with the mark: "보정 마스크가 너무 원형으로 눈에 띄게": the healed disk kept the grain alone (under a pixel or two) and
 # was flat between that and the membrane: a third less fine texture than the skin round it, a smooth round patch on textured skin) the disk takes the
@@ -4430,6 +4435,24 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
     d = face_mark_disks(job, (hY, wY), y_per_src, wf, float(FACE_MARK_AT_GROW), ms_)
     if d is None or float(d.max()) < 0.05:
         return Y, Cb, Cr, None
+    # (12/21, retouch.autospots LID_AUTO) a spot followed on the lid: the skin masks leave the lids out, so its disk is not held to them
+    ml_ = [m for m in ms_ if m.get("lid")]
+    dl_ = face_mark_disks(job, (hY, wY), y_per_src, wf, float(FACE_MARK_AT_GROW), ml_) if ml_ else None
+    if dl_ is not None and FACE_MARK_LID_LASH > 0 and getattr(job, "face", None) is not None:
+        # (c008, m80: the disk of the pimple above the lashes took their tips and smeared them grey) the eyes' outlines grown by
+        # FACE_MARK_LID_LASH face widths (the lashes) are left out of a lid's disk
+        try:
+            Le_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
+            if np.isfinite(Le_[36:48]).all():
+                ey_ = np.zeros((hY, wY), np.uint8)
+                for e0_, e1_ in ((36, 42), (42, 48)):
+                    cv2.fillConvexPoly(ey_, cv2.convexHull(np.round(Le_[e0_:e1_]).astype(np.int32)), 1)
+                g_ = max(1, int(round(float(FACE_MARK_LID_LASH) * wf)))
+                ey_ = cv2.dilate(ey_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
+                dl_ = dl_ * (1.0 - np.clip(cv2.GaussianBlur(ey_.astype(np.float32), (0, 0), max(1.0, 0.006 * wf)) * 1.3, 0.0, 1.0))
+        except Exception:
+            import traceback
+            traceback.print_exc()
     skin_ = None
     for nm_ in ("skinx", "skin", "neck"):
         if nm_ in job.masks:
@@ -4461,12 +4484,18 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             full_[a0:a1, b0:b1] = fa_
             hand_ = np.clip(M(full_, (hY, wY)), 0, 1) * float(np.clip(FACE_MARK_HANDS, 0, 1))
             d = d * (1.0 - hand_)
+            if dl_ is not None:
+                dl_ = dl_ * (1.0 - hand_)
             nose_off = (1.0 - hand_) if nose_off is None else nose_off * (1.0 - hand_)
         except Exception:
             import traceback
             traceback.print_exc()
     if skin_ is not None:
         d = d * np.clip(skin_ * 1.5, 0, 1)
+    if dl_ is not None and dl_.shape == d.shape:
+        d = np.maximum(d, dl_)
+        if skin_ is not None:
+            skin_ = np.maximum(skin_, np.clip(dl_ * 4.0, 0, 1))      # (the ring the heal is fitted to, round the lid's disk)
     if float(d.max()) < 0.05:
         return Y, Cb, Cr, None
     if nose_off is not None:
@@ -4530,7 +4559,9 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         out[ys, xs] = v - float(v.mean())
         return out
 
-    def heal(P, dd, sk=None):
+    lash_hold = {}
+
+    def heal(P, dd, sk=None, tight=None, lashw=None, tone_off=None):
         p = np.ascontiguousarray(P, np.float32)
         hole = (dd > 0.2).astype(np.uint8)
         if not hole.any() or hole.all():
@@ -4544,6 +4575,16 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         ring2 = (~hb) & (cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rmax) + 1, 2 * int(rmax) + 1))) > 0)
         if FACE_MARK_AT_NOSE > 0 and sk is not None and int((ring2 & (sk > 0.6)).sum()) >= 24:
             ring2 &= sk > 0.6                              # (FACE_MARK_AT_NOSE) the light's run from the skin's ring alone, not the nose
+        lash_ = None
+        if tight is not None and tight.shape == p.shape and float(tight.max()) > 0.05 and int(ring2.sum()) >= 24:
+            # (LID_AUTO, c008 m80: the disk of the pimple above the lashes took their tips and smeared them grey) on a lid's disk what is far
+            # darker than the skin round it (a lash: FACE_MARK_LID_DARK of the ring's median) is kept as it is and left out of the fill's ring
+            near_ = cv2.dilate((tight > 0.05).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(rmax) + 1, 2 * int(rmax) + 1))) > 0
+            lb_ = ((p < float(FACE_MARK_LID_DARK) * float(np.median(p[ring2]))) & near_).astype(np.uint8)
+            if lb_.any():
+                lash_ = np.clip(cv2.GaussianBlur(cv2.dilate(lb_, np.ones((3, 3), np.uint8)).astype(np.float32), (0, 0), 0.8) * 1.5, 0.0, 1.0)
+                ring2 &= lash_ < 0.05
+                lash_hold["m"] = lash_
         yy, xx = np.mgrid[0:p.shape[0], 0:p.shape[1]].astype(np.float32)
         cy_, cx_ = float(yy[hb].mean()), float(xx[hb].mean())
         u_, v_ = (xx - cx_) / max(rmax, 1.0), (yy - cy_) / max(rmax, 1.0)
@@ -4559,6 +4600,9 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             low = cv2.GaussianBlur(pb, (0, 0), max(2.0, rmax))
         det_ = pb - low
         valid = (~hb).astype(np.float32)
+        if lash_ is not None:
+            det_ = det_ * (1.0 - lash_)                    # (the lashes' dark is not stretched into the disk)
+            valid = valid * (1.0 - lash_)
         sgm = max(1.5, 0.7 * rmax)
         fd = np.where(hb, cv2.GaussianBlur(det_ * valid, (0, 0), sgm) / np.maximum(cv2.GaussianBlur(valid, (0, 0), sgm), 1e-4), det_)
         for _ in range(int(max(40, 4 * rmax))):
@@ -4566,10 +4610,22 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         fill = low + fd
         w_ = cv2.GaussianBlur(dd, (0, 0), max(0.8, 0.15 * rmax))
         w_ = k * np.clip(np.maximum(w_, dd), 0, 1)
+        if lash_ is not None:
+            w_ = w_ * (1.0 - lash_)
+        elif lashw is not None and lashw.shape == w_.shape:
+            w_ = w_ * (1.0 - lashw)
         gr = p - pb                                       # the grain kept: no stronger in the disk than the skin round it has it
         ring_ = (hole == 0) & (cv2.dilate(hole, np.ones((3, 3), np.uint8), iterations=int(max(2, rmax))) > 0)
         if ring_.any():
             lim = 2.5 * float(np.std(gr[ring_])) + 1e-6
+            if lash_ is not None and int((ring_ & (lash_ < 0.05)).sum()) >= 24:
+                # (a lid's ring holds lashes and the brow: their contrast is no grain of the skin; the ring's own, robustly)
+                g_r = gr[ring_ & (lash_ < 0.05)]
+                lim = 2.5 * 1.4826 * float(np.median(np.abs(g_r - np.median(g_r)))) + 1e-6
+            if tight is not None and tight.shape == gr.shape:
+                # (LID_AUTO) on a lid's disk the grain is held to the ring's own (a pimple's white tip is a few pixels: under the grain's blur it
+                # stayed, c008 f24)
+                lim = lim * (1.0 - float(FACE_MARK_LID_GRAIN) * np.clip(tight * 2.0, 0.0, 1.0))
             gr = np.clip(gr, -lim, lim)
         tx = None
         try:
@@ -4585,10 +4641,13 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             # smaller than the disk (the spot, its light top and shaded side) goes
             hf = hb.astype(np.float32)
             st_ = max(1.5, float(FACE_MARK_AT_TONE) * float(np.sqrt(max(1.0, float(hf.sum())) / np.pi)))
-            dl = dl - hf * (cv2.GaussianBlur(dl * hf, (0, 0), st_) / np.maximum(cv2.GaussianBlur(hf, (0, 0), st_), 1e-4))
+            tw_ = hf if tone_off is None or tone_off.shape != hf.shape else hf * (1.0 - tone_off)
+            dl = dl - tw_ * (cv2.GaussianBlur(dl * hf, (0, 0), st_) / np.maximum(cv2.GaussianBlur(hf, (0, 0), st_), 1e-4))
         return (p + w_ * dl).astype(P.dtype, copy=False)
     Y = Y.astype(np.float32, copy=True)
-    Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1])
+    Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1],
+                           None if dl_ is None else dl_[y0:y1, x0:x1],
+                           tone_off=None if dl_ is None else float(FACE_MARK_LID_TONE) * np.clip(dl_[y0:y1, x0:x1] * 2.0, 0.0, 1.0))
     hC, wC = Cb.shape
     if (hC, wC) == (hY, wY):
         dc, (cy0, cy1, cx0, cx1) = d, (y0, y1, x0, x1)
@@ -4598,8 +4657,18 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         cy0, cy1, cx0, cx1 = int(y0 * fy), max(int(y0 * fy) + 1, int(np.ceil(y1 * fy))), int(x0 * fx), max(int(x0 * fx) + 1, int(np.ceil(x1 * fx)))
     Cb = Cb.astype(np.float32, copy=True)
     Cr = Cr.astype(np.float32, copy=True)
-    Cb[cy0:cy1, cx0:cx1] = heal(Cb[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1])
-    Cr[cy0:cy1, cx0:cx1] = heal(Cr[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1])
+    lw_ = lash_hold.get("m")
+    if lw_ is not None and lw_.shape != (cy1 - cy0, cx1 - cx0):
+        lw_ = cv2.resize(lw_, (cx1 - cx0, cy1 - cy0), interpolation=cv2.INTER_AREA)
+    to_ = None
+    if dl_ is not None:
+        # (LID_AUTO, c008 f24: a pimple's red ring is half the disk wide, and what the heal changes over the whole disk is kept back by
+        # FACE_MARK_AT_TONE: its redness stayed at half) a lid's disk has its colour healed whole (its brightness keeps the disk's own shade)
+        to_ = np.clip(dl_[y0:y1, x0:x1] * 2.0, 0.0, 1.0)
+        if to_.shape != (cy1 - cy0, cx1 - cx0):
+            to_ = cv2.resize(to_, (cx1 - cx0, cy1 - cy0), interpolation=cv2.INTER_AREA)
+    Cb[cy0:cy1, cx0:cx1] = heal(Cb[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_, tone_off=to_)
+    Cr[cy0:cy1, cx0:cx1] = heal(Cr[cy0:cy1, cx0:cx1], dc[cy0:cy1, cx0:cx1], lashw=lw_, tone_off=to_)
     return Y, Cb, Cr, d
 
 
@@ -9557,6 +9626,173 @@ def _line_restore(Y: np.ndarray, Ysrc: np.ndarray, H: np.ndarray, sig: float) ->
 # UNDER_EYE_LINE_W: of the face width, the line width looked for
 UNDER_EYE_LINES = 0.0           # (off until it is made to find the under-eye arc: on c025 f336 the crease test finds no valley there, 0.25..1.5 levels)
 UNDER_EYE_LINE_W = 0.010
+# (12/21, ILLIT POP HOLIDAY c025 f336: "눈 밑 주름" left on the lower lid itself: the skin mask leaves the lower lid out (the lashes' ground), so the
+# fine crepe lines there were never smoothed) LOWER_LID: the fine texture of the lower lid's band (from LOWER_LID_ZONE[0] below the lower lid's
+# landmarks to [1] below them, feathered by [2], in face widths) taken down by this share of the skin value; 0: off (as before). Only what is
+# texture is taken: the band between a 0.8 px blur and LOWER_LID_BAND face widths, held where it is strong (LOWER_LID_KEEP: 8-bit levels, all
+# below [0], none from [1]: a lash, the lid's rim, a mole), where it is a long dark line (LOWER_LID_LONG: longer than [0] face widths and darker
+# than [1] levels, or darker than [2] levels and [3] times longer than wide: a hair strand, the lid's rim or fold), on bright specks (brighter than LOWER_LID_SPECK[0]
+# levels: glitter, a shimmer) and where those brighter than [1] are dense (LOWER_LID_GLITTER: their share round about, none from [0], all from [1]: a
+# glitter make-up is left whole), on lines that run into the hair (CREASE_HAIR). On faces narrower than LOWER_LID_WF[0] source px nothing (their lower lid's rim and
+# fold are what the band holds: c048's 250 px faces), in full from [1]. c023 (downcast eyes, glitter on the lower lid, a strand over it): nothing
+# of the strand, the lashes or the glitter changed.
+LOWER_LID = 1.2
+LOWER_LID_ZONE = (0.014, 0.075, 0.012)
+LOWER_LID_BAND = 0.006
+LOWER_LID_KEEP = (3.0, 9.0)
+LOWER_LID_LONG = (0.05, 5.0, 0.8, 6.0)
+LOWER_LID_SPECK = (4.0, 6.0)
+LOWER_LID_GLITTER = (0.08, 0.16)
+LOWER_LID_WF = (450.0, 700.0)
+
+
+def lower_lid_zone(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optional[np.ndarray]:
+    """0..1 at shape: the band under each eye's lower lid (LOWER_LID_ZONE), from the landmarks 36, 41, 40, 39 and 42, 47, 46, 45."""
+    if lm is None or not wf > 8:
+        return None
+    L = np.asarray(lm, np.float32)[:, :2] * scale
+    if not np.isfinite(L[36:48]).all():
+        return None
+    m1, m2, fe = (float(v) for v in LOWER_LID_ZONE)
+    z = np.zeros(shape, np.float32)
+    for lo in ([36, 41, 40, 39], [42, 47, 46, 45]):
+        P = L[lo]
+        top = P.copy()
+        top[:, 1] += m1 * wf
+        bot = P[::-1].copy()
+        bot[:, 1] += m2 * wf
+        cv2.fillPoly(z, [np.round(np.vstack([top, bot])).astype(np.int32)], 1.0)
+    if not z.any():
+        return None
+    return cv2.GaussianBlur(z, (0, 0), max(1.0, 0.5 * fe * wf))
+
+
+def _lower_lid(Y: np.ndarray, z: np.ndarray, k: float, wf: float, feat: Optional[np.ndarray] = None) -> np.ndarray:
+    """Y (0..1) with the lower lid's fine texture taken down by k within z (LOWER_LID); wf in Y's px."""
+    if k <= 1e-4:
+        return Y
+    ys, xs = np.nonzero(z > 0.01)
+    if len(ys) == 0:
+        return Y
+    P = int(0.1 * wf) + 4
+    H, W = Y.shape
+    y0, y1, x0, x1 = max(0, ys.min() - P), min(H, ys.max() + P + 1), max(0, xs.min() - P), min(W, xs.max() + P + 1)
+    Yf = Y[y0:y1, x0:x1].astype(np.float32)
+    zz = z[y0:y1, x0:x1]
+    D = cv2.GaussianBlur(Yf, (0, 0), 0.8) - cv2.GaussianBlur(Yf, (0, 0), max(1.5, float(LOWER_LID_BAND) * wf))
+    lv = 255.0
+    a = cv2.GaussianBlur(np.abs(D) * lv, (0, 0), 1.0)
+    t0, t1 = (float(v) for v in LOWER_LID_KEEP)
+    g = np.clip(1.0 - (a - t0) / max(1e-6, t1 - t0), 0.0, 1.0)
+    ln_, th1, th2, el = (float(v) for v in LOWER_LID_LONG)
+    keep = np.zeros(D.shape, np.uint8)
+    for th, need_el in ((th1, 0.0), (th2, el)):
+        dk = ((D * lv) < -th).astype(np.uint8)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(dk, connectivity=8)
+        for i in range(1, n):
+            if max(st[i, 2], st[i, 3]) <= ln_ * wf:
+                continue
+            sub = lab[st[i, 1]:st[i, 1] + st[i, 3], st[i, 0]:st[i, 0] + st[i, 2]] == i
+            if need_el > 1.0:
+                yy, xx = np.nonzero(sub)
+                if len(xx) < 5:
+                    continue
+                ev = np.linalg.eigvalsh(np.cov(np.vstack([xx, yy]).astype(np.float64)))
+                if np.sqrt(max(ev[1], 1e-12) / max(ev[0], 1e-12)) < need_el:
+                    continue
+            keep[st[i, 1]:st[i, 1] + st[i, 3], st[i, 0]:st[i, 0] + st[i, 2]][sub] = 1
+    if CREASE_HAIR is not None:
+        try:
+            hj = _hair_joined(Y, z, (y0, y1, x0, x1), max(1.5, float(LOWER_LID_BAND) * wf), feat)
+            if hj is not None and hj.shape == keep.shape:
+                keep = np.maximum(keep, (hj > 0.2).astype(np.uint8))
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    # what is strong (a mole, a lash's tip, a glint) is held with its rim: its edge is in the band's middle range and was softened (c023 p0's mole)
+    rk = max(1, int(round(0.008 * wf)))
+    strong = (np.abs(D) * lv > t1).astype(np.uint8)
+    keep = np.maximum(keep, cv2.dilate(strong, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rk + 1, 2 * rk + 1))))
+    pr = np.clip(cv2.GaussianBlur(cv2.dilate(keep, np.ones((3, 3), np.uint8)).astype(np.float32), (0, 0), 1.2) * 1.5, 0.0, 1.0)
+    br = ((D * lv) > float(LOWER_LID_SPECK[0])).astype(np.float32)
+    dens = cv2.GaussianBlur(((D * lv) > float(LOWER_LID_SPECK[1])).astype(np.float32), (0, 0), max(1.0, 0.01 * wf))
+    gl = _ss(float(LOWER_LID_GLITTER[0]), float(LOWER_LID_GLITTER[1]), dens)
+    sp = np.clip(cv2.GaussianBlur(cv2.dilate(br, np.ones((3, 3), np.uint8)), (0, 0), 1.0) * 1.5, 0.0, 1.0)
+    w = float(k) * zz * g * (1.0 - pr) * (1.0 - gl) * (1.0 - sp)
+    out = Y.astype(np.float32, copy=True)
+    out[y0:y1, x0:x1] = Yf - w * D
+    return out
+
+
+# (12/21, the user on c025 f336, the curve under the eye bag circled: "이것도 주름이잖아") BAG_LINE: the line under the lower lid's bag (the valley
+# between the bag and the cheek, a few hundredths of the face wide, along the lid) lifted towards the skin either side of it, by this share of
+# the dark circles' amount (0: off, as before). In each eye's own frame (turned with the eye's corners): a closing across the lid
+# (BAG_LINE_CLOSE face widths tall) over the band BAG_LINE_BAND face widths under the lower lid's landmarks, softened; only what runs along the
+# lid (smoothed along it over BAG_LINE_ALONG face widths: a mole or a spot is round and keeps), never what is thin (a strand, a lash: what a
+# closing BAG_LINE_THIN tall already takes), never what is far darker than the band (BAG_LINE_DARK of its median: eyeliner, lashes), at most
+# BAG_LINE_CAP 8-bit levels. Faces as LOWER_LID_WF.
+BAG_LINE = 1.5
+BAG_LINE_BAND = (0.025, 0.10)
+BAG_LINE_CLOSE = 0.06
+BAG_LINE_THIN = 0.015
+BAG_LINE_ALONG = 0.025
+BAG_LINE_DARK = 0.65
+BAG_LINE_CAP = 22.0
+
+
+def _bag_line(Y: np.ndarray, L: np.ndarray, wf: float, k: float) -> np.ndarray:
+    """Y (0..1) with the line under each lower lid's bag lifted (BAG_LINE); L the landmarks at Y's px, wf the face width there."""
+    if k <= 1e-4 or L is None or not np.isfinite(L[36:48]).all() or wf < 20:
+        return Y
+    out = Y.astype(np.float32, copy=True)
+    H, W = Y.shape
+    for lo, (c0, c1) in (([36, 41, 40, 39], (36, 39)), ([42, 47, 46, 45], (42, 45))):
+        P = L[lo].astype(np.float64)
+        ax = L[c1] - L[c0]
+        ang = float(np.degrees(np.arctan2(ax[1], ax[0])))
+        cx, cy = P.mean(0)
+        cy += 0.06 * wf
+        hw, hh = int(0.32 * wf), int(0.16 * wf)
+        if not (0 <= cx < W and 0 <= cy < H):
+            continue
+        Mr = cv2.getRotationMatrix2D((float(cx), float(cy)), ang, 1.0)
+        Mr[0, 2] += hw - cx
+        Mr[1, 2] += hh - cy
+        R = cv2.warpAffine(Y.astype(np.float32), Mr, (2 * hw, 2 * hh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        Pr = np.c_[P, np.ones(len(P))] @ Mr.T
+        z = np.zeros(R.shape, np.float32)
+        top = Pr.copy()
+        top[:, 1] += float(BAG_LINE_BAND[0]) * wf
+        bot = Pr[::-1].copy()
+        bot[:, 1] += float(BAG_LINE_BAND[1]) * wf
+        cv2.fillPoly(z, [np.round(np.vstack([top, bot])).astype(np.int32)], 1.0)
+        if not z.any():
+            continue
+        z = cv2.GaussianBlur(z, (0, 0), max(1.0, 0.012 * wf))
+        Rs = cv2.GaussianBlur(R, (0, 0), 1.0)
+        kh = max(3, int(float(BAG_LINE_CLOSE) * wf) | 1)
+        C = cv2.morphologyEx(Rs, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kh)))
+        C = cv2.GaussianBlur(C, (0, 0), max(1.0, 0.006 * wf))
+        lift = np.clip(C - Rs, 0.0, float(BAG_LINE_CAP) / 255.0)
+        kt = max(3, int(float(BAG_LINE_THIN) * wf) | 1)
+        thin = np.clip(cv2.morphologyEx(Rs, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kt))) - Rs, 0.0, None)
+        lift = lift * (1.0 - _ss(0.45, 0.75, cv2.GaussianBlur(thin, (0, 0), 1.0) / np.maximum(lift, 1e-4)))
+        sm = cv2.GaussianBlur(lift, (0, 0), sigmaX=max(1.0, float(BAG_LINE_ALONG) * wf), sigmaY=0.5)
+        lift = np.minimum(lift, 1.3 * sm)
+        sel = z > 0.5
+        if int(sel.sum()) > 50:
+            med = float(np.median(Rs[sel]))
+            dk = (Rs < float(BAG_LINE_DARK) * med).astype(np.uint8)
+            if dk.any():
+                g_ = max(1, int(round(0.01 * wf)))
+                dk = cv2.dilate(dk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
+                lift = lift * (1.0 - np.clip(cv2.GaussianBlur(dk.astype(np.float32), (0, 0), max(1.0, 0.5 * g_)) * 1.3, 0.0, 1.0))
+        lift = cv2.GaussianBlur(lift, (0, 0), 1.0) * z * float(k)
+        back = cv2.warpAffine(lift, cv2.invertAffineTransform(Mr), (W, H), flags=cv2.INTER_LINEAR, borderValue=0)
+        out += back
+    return out
+
+
 FROWN_LINES = 1.0     # 0..1: thin frown lines between the brows and across the top of the nose (bunny lines)
 
 
@@ -13510,8 +13746,9 @@ LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, br
                     blob=(0.005, 0.3, 0.8, 15.0, 0.1, 0.5, 0.012))
 
 
-def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
-    """RED_SPOTS (or LID_SPOTS: `table`, `base`): see the constants."""
+def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None, found: Optional[list] = None):
+    """RED_SPOTS (or LID_SPOTS: `table`, `base`): see the constants. found: a list, the spots found are put in it (dicts: pid, x, y in Y's px,
+    area, depth and red, 8-bit levels, their 90th percentiles) and nothing is changed (retouch.autospots' lid spots)."""
     hY, wY = Y.shape
     hC, wC = Cb.shape
     same = (hC, wC) == (hY, wY)
@@ -13861,6 +14098,14 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None):
             if why_ is not None:
                 why_[i] = "kept"
         K = keep[lab]
+        if found is not None:
+            for i_ in np.nonzero(keep)[0]:
+                ys_, xs_ = _comp_yx(lab, st, int(i_))
+                found.append(dict(pid=int(job.pid), x=float(xs_.mean() + b0 + x0), y=float(ys_.mean() + a0 + y0), area=int(len(ys_)),
+                                  depth=float(np.percentile(rY_[ys_, xs_], 90)) if rY_ is not None else 0.0,
+                                  red=float(np.percentile(rq[ys_, xs_], 90)),
+                                  w=float(np.mean((np.clip(zc * 1.5, 0.0, 1.0) * _ss(0.3, 0.9, okz) * (1.0 - far))[ys_, xs_]))))
+            continue
         hl_ = c.get("heads")
         if hl_ and K.any():
             # (LID_SPOTS, c023 f10, c008 f22: a whitehead: the pimple's red base was taken and its bright tip stayed, a white dot) what stands
@@ -15725,6 +15970,28 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 except Exception:
                     import traceback
                     traceback.print_exc()
+        # 2b'. the lower lid's fine texture (LOWER_LID): the skin mask leaves the lower lid out
+        if LOWER_LID > 1e-4 and job.face is not None and v.get("skin", 0) > 1e-4:
+            try:
+                kl_ = float(np.clip(LOWER_LID * v["skin"], 0, 1)) * float(_ss(float(LOWER_LID_WF[0]), float(LOWER_LID_WF[1]), float(job.wf_src)))
+                if kl_ > 1e-4:
+                    with _tm("apply.lower_lid"):
+                        zl_ = lower_lid_zone(job.face, (hY, wY), y_per_src, wf)
+                        if zl_ is not None:
+                            Y = _lower_lid(Y, zl_, kl_, wf, feat_dark(job.face, (hY, wY), y_per_src, wf))
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        # 2b''. the line under the lower lid's bag (BAG_LINE)
+        if BAG_LINE > 1e-4 and job.face is not None and v.get("dark_circle", 0) > 1e-4:
+            try:
+                kb_ = float(np.clip(BAG_LINE * v["dark_circle"], 0, 1)) * float(_ss(float(LOWER_LID_WF[0]), float(LOWER_LID_WF[1]), float(job.wf_src)))
+                if kb_ > 1e-4:
+                    with _tm("apply.bag_line"):
+                        Y = _bag_line(Y, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, kb_)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         # 2c. shine
         if "skinx" in job.masks and v.get("shine", 0) > 1e-4:
             k = float(np.clip(v["shine"], 0, 1))
@@ -16599,6 +16866,63 @@ def roi_frame(rf: "RetouchFrame", j, box, plane_wh: Tuple[int, int], y_per_src: 
     pxy_ = getattr(rf, "piece_xy", (0, 0))
     out.piece_xy = (int(pxy_[0]) + int(x0), int(pxy_[1]) + int(y0))
     return out
+
+
+def lid_spots_found(planes: List[np.ndarray], max_value: float, pix_fmt: str, rf, disp=None, rng: Optional[str] = "tv") -> list:
+    """(12/21, retouch.autospots LID_AUTO) the spots LID_SPOTS' finder sees on this frame's lids (its zones and every guard of it), on the
+    picture the retouch works on (the display picture for log footage, as apply_planes), nothing changed: dicts pid, x, y (source px), area,
+    depth, red (see _red_spots_pass). [] where it cannot look."""
+    if rf is None or rf.empty():
+        return []
+    if disp is not None and pix_fmt.startswith("yuv"):
+        from . import logwrap as LW
+        cm, vs, rng_ = disp
+        src = LW._yuv_to_rgb(planes, max_value, rng_)
+        Hs, Ws = src.shape[:2]
+        box = LW._box(rf, Ws, Hs) if LW.CROP else None
+        if box is None:
+            disp0 = cm.to_display(src, vs)
+        else:
+            x0, y0, x1, y1 = box
+            disp0 = np.zeros_like(src)
+            disp0[y0:y1, x0:x1] = cm.to_display(src[y0:y1, x0:x1], vs)
+        Y, Cb, Cr = LW._to_ycc(disp0)
+    elif pix_fmt.startswith("yuv"):
+        y0_, ys_, c0_, cs_ = yuv_scale(max_value, rng)
+        Y = (planes[0].astype(np.float32) - y0_) / ys_
+        Cb = (planes[1].astype(np.float32) - c0_) / cs_
+        Cr = (planes[2].astype(np.float32) - c0_) / cs_
+    else:
+        g, b, r = planes[0], planes[1], planes[2]
+        Y, Cb, Cr = rgb_to_ycc(np.stack([r, g, b], -1).astype(np.float32))
+    Y, Cb, Cr = (np.ascontiguousarray(x, dtype=np.float32) for x in (Y, Cb, Cr))
+    hY = Y.shape[0]
+    y_per_src = hY / float(rf.src_wh[1]) if getattr(rf, "src_wh", None) else 1.0
+
+    def M(m, shape):
+        if m.shape == shape:
+            return m
+        if m.dtype not in (np.float32, np.uint8):
+            m = m.astype(np.float32)
+        return cv2.resize(m, (shape[1], shape[0]), interpolation=cv2.INTER_LINEAR)
+    found: list = []
+    try:
+        import copy as _cp
+        rf2 = _cp.copy(rf)
+        rf2.jobs = []
+        for j_ in rf.jobs:
+            jj_ = _cp.copy(j_)
+            jj_.masks = {k_: _mask_unpack(v_) for k_, v_ in j_.masks.items()}
+            rf2.jobs.append(jj_)
+        _red_spots_pass(Y, Cb, Cr, rf2, y_per_src, M, {"*": {}}, LID_SPOTS_ON, found=found)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return []
+    for f_ in found:
+        f_["x"] /= y_per_src
+        f_["y"] /= y_per_src
+    return found
 
 
 def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt: str,
