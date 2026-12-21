@@ -166,6 +166,9 @@ def test_a_spot_past_the_outer_corner_is_a_lid_spot_and_past_the_inner_corner_no
     # (12/21, WANNA GO c094) the fixture's first eye has its outer corner (36) at x 172, its inner (39) at 148, its top at y 127
     assert [tr for tr in _scan(monkeypatch, at=(181.5, 122.0))["tracks"] if tr.get("kind") == "lid"]
     assert not [tr for tr in _scan(monkeypatch, at=(138.5, 122.0))["tracks"] if tr.get("kind") == "lid"]
+    # past the outer corner the lid comes down to the corner's height (130), not below it
+    assert [tr for tr in _scan(monkeypatch, at=(181.5, 127.8))["tracks"] if tr.get("kind") == "lid"]
+    assert not [tr for tr in _scan(monkeypatch, at=(181.5, 134.0))["tracks"] if tr.get("kind") == "lid"]
     monkeypatch.setattr(AS, "LID_ON_OUTER", 0.0)
     assert not [tr for tr in _scan(monkeypatch, at=(181.5, 122.0))["tracks"] if tr.get("kind") == "lid"]
 

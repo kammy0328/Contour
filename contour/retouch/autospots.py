@@ -448,7 +448,13 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
                 v = q @ ey
                 top_eye = float(min(E_ @ ey))                        # the eye's highest point (ey down)
                 brow = float(np.mean(B_ @ ey))
-                if brow - LID_ON * wf_ <= v <= top_eye:
+                low_ = top_eye
+                if LID_ON_OUTER and (u < ue.min() if not inner_low else u > ue.max()):
+                    # (12/21, c094: past the outer corner the lid comes down to the corner: the spot lay level with the eye's top, a hair
+                    # below it on 4 of 6 frames) down to the outer corner's height, less a hundredth of the face width
+                    oc_ = E_[int(np.argmin(ue))] if not inner_low else E_[int(np.argmax(ue))]
+                    low_ = max(top_eye, float(oc_ @ ey) - 0.01 * wf_)
+                if brow - LID_ON * wf_ <= v <= low_:
                     return True
             return False
         lids_p = {t: [pk for pk in ps if off_eyes(t, pk[0], pk[1])] for (q, t), ps in lids.items() if q == pid}
