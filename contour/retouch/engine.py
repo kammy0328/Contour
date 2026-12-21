@@ -4400,6 +4400,7 @@ FACE_MARK_AT_FILL = 1.0      # 0..1: a mark followed on the picture (it carries 
 FACE_MARK_LID_LASH = 0.0      # (12/21, autospots LID_AUTO) x the face width: a lid's disk stays this far off the eyes' outlines (0: not; 0.04 kept c008's pimple
                              # itself, 0.052 off the eye: the lashes are kept by FACE_MARK_LID_DARK instead)
 FACE_MARK_LID_GRAIN = 0.6     # a lid disk's grain is held to (1 - this) of what other disks keep (a whitehead's tip is grain-sized)
+FACE_MARK_LID_TIP = 2.0      # (12/21) x the ring's grain (robust): on and just round a lid's disk nothing stays brighter than the healed skin by more. 0 = off
 FACE_MARK_LID_TONE = 0.5      # a lid disk's brightness keeps (1 - this) of FACE_MARK_AT_TONE's hold (its colour none: a lid's pimple is small in its disk)
 FACE_MARK_LID_DARK = 0.7      # a lid's disk keeps, as it is, what is darker than this share of the skin round it (a lash)
 FACE_MARK_AT_GROW = 1.5      # x the mark's radius: the healed disk (a raised spot's shaded side lies beside its top)
@@ -4643,7 +4644,20 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
             st_ = max(1.5, float(FACE_MARK_AT_TONE) * float(np.sqrt(max(1.0, float(hf.sum())) / np.pi)))
             tw_ = hf if tone_off is None or tone_off.shape != hf.shape else hf * (1.0 - tone_off)
             dl = dl - tw_ * (cv2.GaussianBlur(dl * hf, (0, 0), st_) / np.maximum(cv2.GaussianBlur(hf, (0, 0), st_), 1e-4))
-        return (p + w_ * dl).astype(P.dtype, copy=False)
+        out_ = p + w_ * dl
+        if FACE_MARK_LID_TIP and tight is not None and tight.shape == p.shape and float(tight.max()) > 0.05 and ring_.any():
+            # (12/21, c008 f24: a pimple's white tip a few px off the disk's middle stayed as a faint light dot) on a lid's disk and just round it
+            # nothing is left brighter than the healed skin round it by more than the ring's own grain
+            g_r = gr[ring_ & (lash_ < 0.05)] if lash_ is not None and int((ring_ & (lash_ < 0.05)).sum()) >= 24 else (p - pb)[ring_]
+            lim_t = float(FACE_MARK_LID_TIP) * 1.4826 * float(np.median(np.abs(g_r - np.median(g_r)))) + 1e-6
+            zt = cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(max(1, 0.5 * rmax)) + 1,) * 2)).astype(np.float32)
+            zt = cv2.GaussianBlur(zt, (0, 0), max(0.8, 0.2 * rmax)) * np.clip(tight * 2.0, 0.0, 1.0) * k
+            ref = cv2.GaussianBlur(out_, (0, 0), max(1.5, 0.6 * rmax))
+            ex_ = np.clip(out_ - ref - lim_t, 0.0, None)
+            if lash_ is not None:
+                ex_ = ex_ * (1.0 - lash_)
+            out_ = out_ - zt * ex_
+        return out_.astype(P.dtype, copy=False)
     Y = Y.astype(np.float32, copy=True)
     Y[y0:y1, x0:x1] = heal(Y[y0:y1, x0:x1], d[y0:y1, x0:x1], None if skin_ is None else skin_[y0:y1, x0:x1],
                            None if dl_ is None else dl_[y0:y1, x0:x1],
@@ -9737,15 +9751,28 @@ BAG_LINE_CLOSE = 0.06
 BAG_LINE_THIN = 0.015
 BAG_LINE_ALONG = 0.025
 BAG_LINE_DARK = 0.65
-BAG_LINE_CAP = 22.0
+BAG_LINE_CAP = 34.0              # (12/21, c025: 22 left the deepest stretch beside the mole, 25 to 35 levels deep)
+BAG_LINE_ALONG_X = 1.6           # x the lift smoothed along the lid: the most a place may be lifted (12/21: 1.3 left the line's deeper stretches)
+# (12/21, c025: a short dash of the line was left beside the mole, the exclusion's ring round it) the dark features are grown by
+# BAG_LINE_DARK_GROW face widths (their rim), filled from the skin either side before the closing, and only they are left as they are. None = as
+# before (the lift faded out over a hundredth of the face width round them).
+BAG_LINE_DARK_GROW = 0.0015
+# (12/21) the thin test's share averaged along the lid over BAG_LINE_THIN_ALONG face widths (0 = pixel by pixel, as before)
+BAG_LINE_THIN_ALONG = 0.02
+# (12/21, c025: where the line's darkness was lifted its brownish red stayed, a faint coloured dash) this share of the line's colour goes to the
+# skin's above and below it, as far as its darkness was lifted. 0 = luma only, as before.
+BAG_LINE_COLOR = 1.0
+BAG_LINE_TAPER = 0.03           # (12/21) of the face width: the lift evened along the lid over this (0 = as it comes)
 
 
-def _bag_line(Y: np.ndarray, L: np.ndarray, wf: float, k: float) -> np.ndarray:
-    """Y (0..1) with the line under each lower lid's bag lifted (BAG_LINE); L the landmarks at Y's px, wf the face width there."""
+def _bag_line(Y: np.ndarray, L: np.ndarray, wf: float, k: float, chroma=None):
+    """Y (0..1) with the line under each lower lid's bag lifted (BAG_LINE); L the landmarks at Y's px, wf the face width there. With chroma
+    (Cb, Cr) given, returns (Y, Cb, Cr): the line's colour goes to the skin's above and below it as far as its darkness was lifted (BAG_LINE_COLOR)."""
     if k <= 1e-4 or L is None or not np.isfinite(L[36:48]).all() or wf < 20:
-        return Y
+        return Y if chroma is None else (Y, chroma[0], chroma[1])
     out = Y.astype(np.float32, copy=True)
     H, W = Y.shape
+    share = np.zeros((H, W), np.float32) if (chroma is not None and BAG_LINE_COLOR > 1e-4) else None
     for lo, (c0, c1) in (([36, 41, 40, 39], (36, 39)), ([42, 47, 46, 45], (42, 45))):
         P = L[lo].astype(np.float64)
         ax = L[c1] - L[c0]
@@ -9770,27 +9797,87 @@ def _bag_line(Y: np.ndarray, L: np.ndarray, wf: float, k: float) -> np.ndarray:
             continue
         z = cv2.GaussianBlur(z, (0, 0), max(1.0, 0.012 * wf))
         Rs = cv2.GaussianBlur(R, (0, 0), 1.0)
+        sel = z > 0.5
+        hole = None
+        dkf = None
+        if int(sel.sum()) > 50:
+            med = float(np.median(Rs[sel]))
+            dk = (Rs < float(BAG_LINE_DARK) * med).astype(np.uint8)
+            if dk.any():
+                if BAG_LINE_DARK_GROW is None:
+                    g_ = max(1, int(round(0.01 * wf)))
+                    dk = cv2.dilate(dk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
+                    hole = np.clip(cv2.GaussianBlur(dk.astype(np.float32), (0, 0), max(1.0, 0.5 * g_)) * 1.3, 0.0, 1.0)
+                else:
+                    # (12/21) the dark feature (a mole, the lashes' line) and its rim are filled from the skin round them before the line is
+                    # looked for, so the line beside it is lifted up to its edge; only the feature itself is left as it is
+                    g_ = max(1, int(round(float(BAG_LINE_DARK_GROW) * wf)))
+                    dk0 = dk.copy()
+                    dk = cv2.dilate(dk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
+                    keep = 1.0 - dk.astype(np.float32)
+                    sf = max(2.0, 0.02 * wf)
+                    num = cv2.GaussianBlur(Rs * keep, (0, 0), sigmaX=sf, sigmaY=1.0)
+                    den = cv2.GaussianBlur(keep, (0, 0), sigmaX=sf, sigmaY=1.0)
+                    Rs = np.where(dk > 0, num / np.maximum(den, 1e-4), Rs).astype(np.float32)
+                    dkf = np.clip(cv2.GaussianBlur(dk0.astype(np.float32), (0, 0), 1.0) * 1.5, 0.0, 1.0)   # its core keeps its colour
+                    # the line under the feature is lifted with the line (the feature keeps its own darkness over it); where its row has
+                    # too little skin to fill from (the lashes, the liner) nothing is lifted
+                    bad = ((dk > 0) & (den < 0.3)).astype(np.float32)
+                    hole = np.clip(cv2.GaussianBlur(bad, (0, 0), 1.0) * 1.5, 0.0, 1.0) if bad.any() else None
         kh = max(3, int(float(BAG_LINE_CLOSE) * wf) | 1)
         C = cv2.morphologyEx(Rs, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kh)))
         C = cv2.GaussianBlur(C, (0, 0), max(1.0, 0.006 * wf))
         lift = np.clip(C - Rs, 0.0, float(BAG_LINE_CAP) / 255.0)
         kt = max(3, int(float(BAG_LINE_THIN) * wf) | 1)
         thin = np.clip(cv2.morphologyEx(Rs, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kt))) - Rs, 0.0, None)
-        lift = lift * (1.0 - _ss(0.45, 0.75, cv2.GaussianBlur(thin, (0, 0), 1.0) / np.maximum(lift, 1e-4)))
+        if BAG_LINE_THIN_ALONG:
+            # (12/21) the thin share judged along the lid: where the line narrows for a short stretch (beside a mole) it is still the line; a
+            # strand or a lash is thin all along
+            sa = max(1.0, float(BAG_LINE_THIN_ALONG) * wf)
+            ratio = cv2.GaussianBlur(thin, (0, 0), sigmaX=sa, sigmaY=1.0) / np.maximum(cv2.GaussianBlur(lift, (0, 0), sigmaX=sa, sigmaY=1.0), 1e-4)
+        else:
+            ratio = cv2.GaussianBlur(thin, (0, 0), 1.0) / np.maximum(lift, 1e-4)
+        lift = lift * (1.0 - _ss(0.45, 0.75, ratio))
         sm = cv2.GaussianBlur(lift, (0, 0), sigmaX=max(1.0, float(BAG_LINE_ALONG) * wf), sigmaY=0.5)
-        lift = np.minimum(lift, 1.3 * sm)
-        sel = z > 0.5
-        if int(sel.sum()) > 50:
-            med = float(np.median(Rs[sel]))
-            dk = (Rs < float(BAG_LINE_DARK) * med).astype(np.uint8)
-            if dk.any():
-                g_ = max(1, int(round(0.01 * wf)))
-                dk = cv2.dilate(dk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
-                lift = lift * (1.0 - np.clip(cv2.GaussianBlur(dk.astype(np.float32), (0, 0), max(1.0, 0.5 * g_)) * 1.3, 0.0, 1.0))
+        lift = np.minimum(lift, float(BAG_LINE_ALONG_X) * sm)
+        if BAG_LINE_TAPER:
+            # (12/21, c034: where the dark under the eye widens past the closing the lift stopped short, one side of the eye lighter) the lift is
+            # evened along the lid, so where it starts and stops it fades in over a few hundredths of the face width
+            lift = cv2.GaussianBlur(lift, (0, 0), sigmaX=max(1.0, float(BAG_LINE_TAPER) * wf), sigmaY=0.5)
+        if hole is not None:
+            lift = lift * (1.0 - hole)
         lift = cv2.GaussianBlur(lift, (0, 0), 1.0) * z * float(k)
         back = cv2.warpAffine(lift, cv2.invertAffineTransform(Mr), (W, H), flags=cv2.INTER_LINEAR, borderValue=0)
         out += back
-    return out
+        if share is not None:
+            fr_ = np.clip(lift / np.maximum(C - Rs, 2.0 / 255.0), 0.0, 1.0)
+            fr_ = cv2.GaussianBlur(fr_, (0, 0), max(1.0, 0.004 * wf))
+            if dkf is not None:
+                fr_ = fr_ * (1.0 - dkf)          # a mole keeps its colour
+            share = np.maximum(share, cv2.warpAffine(fr_, cv2.invertAffineTransform(Mr), (W, H), flags=cv2.INTER_LINEAR, borderValue=0))
+    if share is None:
+        return out if chroma is None else (out, chroma[0], chroma[1])
+    res = []
+    for P_ in chroma:
+        hC, wC = P_.shape
+        sh = share if (hC, wC) == (H, W) else cv2.resize(share, (wC, hC), interpolation=cv2.INTER_AREA)
+        sh = sh * float(BAG_LINE_COLOR)
+        ys, xs = np.nonzero(sh > 0.01)
+        if len(ys) == 0:
+            res.append(P_)
+            continue
+        sc = wC / float(W)
+        sg = max(1.0, 0.02 * wf * sc)
+        pad = int(4 * sg) + 2
+        y0, y1 = max(0, ys.min() - pad), min(hC, ys.max() + pad + 1)
+        x0, x1 = max(0, xs.min() - pad), min(wC, xs.max() + pad + 1)
+        Pw = P_[y0:y1, x0:x1].astype(np.float32)
+        kw = 1.0 - np.clip(sh[y0:y1, x0:x1] * 2.0, 0.0, 1.0)
+        tgt = cv2.GaussianBlur(Pw * kw, (0, 0), sigmaX=0.5 * sg, sigmaY=sg) / np.maximum(cv2.GaussianBlur(kw, (0, 0), sigmaX=0.5 * sg, sigmaY=sg), 1e-3)
+        Pn = P_.astype(np.float32, copy=True)
+        Pn[y0:y1, x0:x1] = Pw + sh[y0:y1, x0:x1] * (tgt - Pw)
+        res.append(Pn)
+    return out, res[0], res[1]
 
 
 FROWN_LINES = 1.0     # 0..1: thin frown lines between the brows and across the top of the nose (bunny lines)
@@ -11204,6 +11291,9 @@ NECK_ALONG = (0.30, 0.50)
 # a mass of hair has strands in it: at least this share of it differs from its own blur over 1.5 line widths by more than CREASE_HAIR_TEX[1] of the
 # skin's level (a shade, the jaw's or a collar's, is smooth inside and is no hair; lips, nostrils, brows and eyes are left out by feat_dark)
 CREASE_HAIR_TEX = (0.10, 0.025)
+# (12/21, ILLIT c025: the mole under the eye was taken for a mass of hair and the line under the bag beside it given back as a strand, HAIR_GATE_JOINED)
+# a mass of hair is at least this many line widths long on its longer side. 0 = any size, as before
+CREASE_HAIR_MASS = 8.0
 
 
 def feat_dark(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optional[np.ndarray]:
@@ -11249,6 +11339,15 @@ def _hair_joined(Y: np.ndarray, mY: np.ndarray, r, width: float, feat: Optional[
         if nm_ > 1:
             sh_ = np.bincount(lm_.ravel(), weights=hf_.ravel(), minlength=nm_) / np.maximum(stm_[:, cv2.CC_STAT_AREA], 1)
             okm_ = sh_ >= float(CREASE_HAIR_TEX[0])
+            okm_[0] = False
+            mass = okm_[lm_].astype(np.uint8)
+        if not mass.any():
+            return None
+    if CREASE_HAIR_MASS:
+        # (12/21) a mole or a dark spot is no mass of hair: hair spreads over many line widths
+        nm_, lm_, stm_, _ = cv2.connectedComponentsWithStats(mass, connectivity=8)
+        if nm_ > 1:
+            okm_ = np.maximum(stm_[:, cv2.CC_STAT_WIDTH], stm_[:, cv2.CC_STAT_HEIGHT]) >= float(CREASE_HAIR_MASS) * width
             okm_[0] = False
             mass = okm_[lm_].astype(np.uint8)
         if not mass.any():
@@ -13674,6 +13773,16 @@ def _skin_zone(job, zones, L, wf: float, M, hY: int, wY: int, r, soft: float) ->
         for br_, up_, ey_ in ((L[17:22], L[36:40], L[36:42]), (L[22:27], L[42:46], L[42:48])):
             pts_ = np.vstack([br_, up_[::-1]]) - o_
             cv2.fillPoly(n_, [np.round(pts_).astype(np.int32)], 1.0)
+            if LIDS_OUTER:
+                # (12/21, WANNA GO c094: a red spot above the outer corner, outside the brow-to-lid polygon) the lid past the outer corner: from
+                # the brow's outer end and the outer corner out along the eye's line
+                oc_, ic_ = (up_[0], up_[-1]) if br_[0, 0] == L[17, 0] else (up_[-1], up_[0])
+                ob_ = br_[0] if br_[0, 0] == L[17, 0] else br_[-1]
+                ax_ = oc_ - ic_
+                ax_ = ax_ / max(1e-6, float(np.hypot(*ax_)))
+                w_ = float(LIDS_OUTER) * wf
+                q_ = np.array([ob_, ob_ + ax_ * w_, oc_ + ax_ * w_, oc_]) - o_
+                cv2.fillConvexPoly(n_, np.round(q_).astype(np.int32), 1.0)
         ex_ = np.zeros_like(n_)
         for ey_ in (L[36:42], L[42:48]):
             cv2.fillConvexPoly(ex_, np.round(cv2.convexHull((ey_ - o_).astype(np.float32))).astype(np.int32), 1.0)
@@ -13741,6 +13850,7 @@ _RED_DBG = None
 # far darker and long (left by `far` with a small margin and by `long`); the skin there is what looks like skin (`outline`). None = off.
 # (12/19, off by default: on twenty cases of the regression set it also lifted a finger before the eye, a hat brim's shade, an ear and hair on
 # faces in profile or seen from behind, and blurred brows; a cut's constant turns it on: {"*": {}} or {"<pid>": {...}})
+LIDS_OUTER = 0.06    # (12/21) of the face width: the "lids" zone reaches this far past the eye's outer corner (0: brow to lid only, as before)
 LID_SPOTS = None
 LID_SPOTS_ON = dict(RED_SPOTS_ON, zone=("lids", "glabella"), off_brows=0.012, brow_dark=(0.85, 0.05), outline=True, outline_hi=(1.8, 2.4), cap_down=0.08, heads=6.0, heads_base=6.0, heads_red=1.15, scab=(2.0, 4.0), core=0.35, reach=3.5, scab_zone=True, far_margin=0.006, lift_red=1.0, size=0.03,
                     blob=(0.005, 0.3, 0.8, 15.0, 0.1, 0.5, 0.012))
@@ -15988,7 +16098,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 kb_ = float(np.clip(BAG_LINE * v["dark_circle"], 0, 1)) * float(_ss(float(LOWER_LID_WF[0]), float(LOWER_LID_WF[1]), float(job.wf_src)))
                 if kb_ > 1e-4:
                     with _tm("apply.bag_line"):
-                        Y = _bag_line(Y, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, kb_)
+                        Y, Cb, Cr = _bag_line(Y, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, kb_, (Cb, Cr))
             except Exception:
                 import traceback
                 traceback.print_exc()

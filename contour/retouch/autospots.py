@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
-VERSION = 15
+VERSION = 16
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -81,6 +81,7 @@ LID_NEAR = 0.035            # x the face width: a lid spot found this near the f
 LID_LINE = 2.5
 LID_WF_MIN = 400.0          # source px: smaller faces' lids are left (c048's 250 px faces: the nose's bridge and an eye's inner corner were taken)
 LID_ON = 0.02               # x the face width: a lid's spot lies across from an eye (its corners, this beside) between its brow (this above) and the eye. 0: anywhere
+LID_ON_OUTER = 0.08         # x the face width: past the eye's outer corner the lid reaches this far (12/21, c094). 0: LID_ON there too
 LID_EYE_GAP = (0.02, 0.06)  # x the face width: no lid spot within [0] of an eye's outline (its landmarks' hull) nor within [1] of its inner corner (39, 42: the red caruncle)
 WORK_FREE_GB = 20.0         # (12/20) work_dir: what the temporary folder keeps free beyond what the look writes there
 RADIUS = 0.04               # x the face width: the mark's radius (12 px on a 300 px face, as in the trial)
@@ -114,7 +115,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
                 skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
-                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON])
+                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON, LID_ON_OUTER])
 
 
 def path_for(tracker) -> Path:
@@ -433,11 +434,16 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             if (L[8] - L[27]) @ ey < 0:
                 ey = -ey                                             # (ey points down the face)
             q = np.array([x, y], np.float64)
-            for e0, e1, b0, b1 in ((36, 42, 17, 22), (42, 48, 22, 27)):
+            for e0, e1, b0, b1, inner in ((36, 42, 17, 22, 39), (42, 48, 22, 27, 42)):
                 E_, B_ = L[e0:e1], L[b0:b1]
                 u = (q - E_.mean(0)) @ ex
                 ue = (E_ - E_.mean(0)) @ ex
-                if not (ue.min() - LID_ON * wf_ <= u <= ue.max() + LID_ON * wf_):
+                # (12/21, WANNA GO c094: the spot above the outer corner, 0.055 face widths past it) on the outer side (away from the inner
+                # corner) the lid reaches LID_ON_OUTER past the corner; on the inner side LID_ON (the nose's bridge, the glabella)
+                inner_low = float((L[inner] - E_.mean(0)) @ ex) < 0
+                lo_ = ue.min() - (LID_ON if inner_low else max(LID_ON, LID_ON_OUTER)) * wf_
+                hi_ = ue.max() + (max(LID_ON, LID_ON_OUTER) if inner_low else LID_ON) * wf_
+                if not (lo_ <= u <= hi_):
                     continue
                 v = q @ ey
                 top_eye = float(min(E_ @ ey))                        # the eye's highest point (ey down)
