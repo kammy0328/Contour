@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
-VERSION = 16
+VERSION = 17
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -74,6 +74,7 @@ COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed fro
 LID_AUTO = True
 LID_SUPPORT = 0.3
 LID_RED = 1.25
+LID_RED_Q = 0.75            # (12/21) the quantile of a lid spot's redness over its frames that must reach LID_RED (0.5: the median, as before)
 LID_DEPTH = 3.5
 LID_PARSE = 0.8
 LID_RADIUS = 0.014
@@ -115,7 +116,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
                 skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
-                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON, LID_ON_OUTER])
+                lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON, LID_ON_OUTER, LID_RED_Q])
 
 
 def path_for(tracker) -> Path:
@@ -489,7 +490,9 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
                 path = {q: [v[0] + ox_, v[1] + oy_] + list(v[2:]) for q, v in path.items()}
             sup = len(reds)
             share = len(path) / max(1, len(fts))
-            red = float(np.median(reds)) if reds else 0.0
+            # (12/21, WANNA GO c094: a pimple red on half the frames, 0.4 to 1.9 against the skin, median 1.0) a lid spot's redness is its upper
+            # quartile over the frames it is seen on (LID_RED_Q); hair and brows are never red, on any frame
+            red = float(np.percentile(reds, 100.0 * LID_RED_Q)) if reds else 0.0
             dep = float(np.median(deps)) if deps else 0.0
             ps = float(np.median(pss)) if pss else 0.0
             _, line = _darkness(frame_y, lm, {q: [v[0], v[1], 1.0] for q, v in path.items()})
