@@ -71,6 +71,7 @@ COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed fro
 # followed on the picture (marktrack) over the face's whole time in the range (COVER_EDGE); whether a spot is there on a frame is what the finder
 # says, not marktrack's darkness (a red pimple is hardly darker: m76 had c008's followed on 1 frame of 38), and the mark is on, alike, on every
 # frame of the path. The mark's radius LID_RADIUS face widths (the brow is near). False: none (as before)
+SEEN_SKIP = True            # (12/23) a seed on the path of a spot already dropped for what it is (not for being lost) is not followed again. False: as before
 LID_AUTO = True
 LID_SUPPORT = 0.3
 LID_RED = 1.25
@@ -115,7 +116,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
-                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX, seen=SEEN_SKIP,
                 lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON, LID_ON_OUTER, LID_RED_Q])
 
 
@@ -328,12 +329,15 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         seeds = sorted(((p[2], t, (p[0] / s, p[1] / s) + tuple(p[2:])) for (q, t), ps in peaks.items() if q == pid for p in ps if lm(t) is not None),
                        key=lambda x: -x[0])
         mine = 0
+        seen_ = {}
         for sc, t, p in seeds:
             if mine >= TRACKS_MAX or (cancel and cancel()):
                 break
             L_ = lm(t)
             near = NEAR * (_wf(L_) or 300.0)
             if any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
+                continue
+            if SEEN_SKIP and any(str(t) in sp_ and np.hypot(sp_[str(t)][0] - p[0], sp_[str(t)][1] - p[1]) < near for sp_ in seen_.get(pid, [])):
                 continue
             path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
             there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
@@ -361,6 +365,10 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                                        ("nose", nose < NOSE_GAP), ("dark", dark < DARK_MIN),
                                        ("line", line > LINE_MAX)) if bad]
             if why:
+                if SEEN_SKIP and not (set(why) & {"there", "support"}):
+                    # (12/23, ILLIT c038: one fold followed 23 times from its seeds on other frames, 278 s of a 518 s look) a spot dropped for what it
+                    # is (a fold, its colour, a line, by the lips or nose...) is not followed again from another seed on its path
+                    seen_.setdefault(pid, []).append(path)
                 if sup >= SUPPORT_MIN and len(dropped) < 40:
                     dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=why, there=round(share, 3), support=sup,
                                         skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4),
