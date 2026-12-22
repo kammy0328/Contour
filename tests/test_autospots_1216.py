@@ -210,3 +210,15 @@ def test_a_spot_followed_over_part_of_the_face_s_time_is_left(monkeypatch):
     monkeypatch.setattr(MT, "follow", part)
     d = _scan(hair_peak=False)
     assert d["tracks"] == [] and any("cover" in x["why"] for x in d["dropped"])
+
+
+def test_following_side_by_side_and_skipping_dropped_paths_give_the_same_tracks(monkeypatch):
+    # (12/23) FOLLOW_THREADS and SEEN_SKIP are for speed only
+    def strip(d):
+        return [(tr["pid"], tr["seed"], tr["path"], tr["mole"]) for tr in d["tracks"]]
+    monkeypatch.setattr(AS, "FOLLOW_THREADS", 1)
+    monkeypatch.setattr(AS, "SEEN_SKIP", False)
+    ref = [strip(_scan()), strip(_scan(cloth=True))]
+    monkeypatch.setattr(AS, "FOLLOW_THREADS", 4)
+    monkeypatch.setattr(AS, "SEEN_SKIP", True)
+    assert [strip(_scan()), strip(_scan(cloth=True))] == ref
