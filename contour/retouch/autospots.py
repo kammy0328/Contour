@@ -182,6 +182,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
     lid_sec = [0.0]
+    tm_ = {"read": 0.0, "prep": 0.0, "peaks": 0.0}        # (12/23) where the look's time goes, in the result's "timing"
     persons = set()
     layer = None
     maxv = 1.0
@@ -201,7 +202,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             del mm
             tmp.unlink(missing_ok=True)
             return None
+        tr0_ = time.time()
         pl_ = read_planes()
+        tm_["read"] += time.time() - tr0_
         if pl_ is None:
             break
         mm[t - a] = np.asarray(_luma(pl_, pix_fmt)).astype(np.uint16, copy=False)
@@ -214,7 +217,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             cb_, cr_ = chroma(pl_, 1) / mx_, chroma(pl_, 2) / mx_
         if progress and (t - a) % 4 == 0:
             progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
+        tp0_ = time.time()
         rf = prep(t)
+        tm_["prep"] += time.time() - tp0_
         big_ = [jj for jj in (getattr(rf, "jobs", []) or []) if float(getattr(jj, "wf_src", 0.0) or 0.0) >= 0.9 * LID_WF_MIN]
         if LID_AUTO and big_:
             tl0_ = time.time()
@@ -245,6 +250,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 import traceback
                 traceback.print_exc()
             lid_sec[0] += time.time() - tl0_
+        tk0_ = time.time()
         for j in getattr(rf, "jobs", []) or []:
             pid = int(getattr(j, "pid", -1))
             if pid < 0 or not getattr(j, "det", None):
@@ -297,7 +303,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 out.append((int(xx), int(yy), round(v, 3), round(mv, 3), round(skv, 3), round(ext, 4), round(fv, 3), round(cd, 4)))
                 cv2.circle(S, (int(xx), int(yy)), r_cl, 0, -1)
             peaks[(pid, t)] = out
+        tm_["peaks"] += time.time() - tk0_
     b_ = a + got
+    tf0_ = time.time()
     mm.flush()
     tracks: List[dict] = []
     dropped: List[dict] = []
@@ -390,7 +398,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     for (q_, t_), ps_ in lids.items():
         lid_seen.setdefault(str(int(t_)), []).extend([[int(q_), round(p_[0], 1), round(p_[1], 1), round(p_[3], 2)] for p_ in ps_])
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
-                seconds=round(time.time() - t0_, 1), lid_seconds=round(lid_sec[0], 1), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
+                seconds=round(time.time() - t0_, 1), lid_seconds=round(lid_sec[0], 1),
+                timing=dict({k: round(v, 1) for k, v in tm_.items()}, follow=round(time.time() - tf0_, 1), frames=int(got)), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
 
 
 def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None) -> None:
