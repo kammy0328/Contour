@@ -130,8 +130,8 @@ def test_lashes_in_a_lid_disk_are_kept():
     yy, xx = np.mgrid[0:400, 0:400]
     x, y = int(round(c[0])), int(round(c[1]))
     Y[np.hypot(xx - x, yy - y) < 3] -= 0.08                        # the pimple
-    for dx in (-8, -3, 2, 7):                                       # lashes' tips running up into the disk's lower half
-        Y[y + 6:y + 14, x + dx] = 0.15
+    for dx in (-8, -3, 2, 7):                                       # lashes running up from the lid's edge into the disk's lower half
+        Y[y + 6:y + 40, x + dx] = 0.15
     z = np.zeros((400, 400), np.float32)
     job = SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])], lid=True)], masks={"skin": z})
     Y2 = RE._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
@@ -160,3 +160,79 @@ def test_the_line_under_the_bag_is_lifted_and_a_mole_and_a_strand_are_kept():
     assert (0.6 - Y[int(yl), x0]) > 0.05 and (0.6 - Y2[int(yl), x0]) < 0.025       # the line went
     assert abs(Y2[my, mx] - Y[my, mx]) < 0.02                                          # the mole stayed
     assert abs(Y2[int(yl) - 20, sx] - Y[int(yl) - 20, sx]) < 0.02                      # the strand stayed
+
+
+def test_a_spot_past_the_outer_corner_is_a_lid_spot_and_past_the_inner_corner_not(monkeypatch):
+    # (12/21, WANNA GO c094) the fixture's first eye has its outer corner (36) at x 172, its inner (39) at 148, its top at y 127
+    assert [tr for tr in _scan(monkeypatch, at=(181.5, 122.0))["tracks"] if tr.get("kind") == "lid"]
+    assert not [tr for tr in _scan(monkeypatch, at=(138.5, 122.0))["tracks"] if tr.get("kind") == "lid"]
+    # past the outer corner the lid comes down to the corner's height (130), not below it
+    assert [tr for tr in _scan(monkeypatch, at=(181.5, 127.8))["tracks"] if tr.get("kind") == "lid"]
+    assert not [tr for tr in _scan(monkeypatch, at=(181.5, 134.0))["tracks"] if tr.get("kind") == "lid"]
+    monkeypatch.setattr(AS, "LID_ON_OUTER", 0.0)
+    assert not [tr for tr in _scan(monkeypatch, at=(181.5, 122.0))["tracks"] if tr.get("kind") == "lid"]
+
+
+def _bag_face():
+    from baseline_util import face68
+    L = face68(400.0, 400.0, 600.0)[:, :2].astype(np.float32)
+    for i0, cx in ((36, 243.0), (42, 557.0)):
+        L[i0:i0 + 6] = [(cx - 47, 465), (cx - 23, 449), (cx + 23, 449), (cx + 47, 465), (cx + 23, 481), (cx - 23, 481)]
+    return L
+
+
+def test_the_line_beside_a_mole_on_it_is_lifted_and_the_mole_keeps_its_darkness_and_colour():
+    # (12/21, ILLIT c025: a short dash of the line stayed beside the mole sitting on it)
+    L = _bag_face()
+    rng = np.random.default_rng(4)
+    Y = (0.6 + 0.003 * rng.standard_normal((800, 800))).astype(np.float32)
+    lo = L[[41, 40]].mean(0)
+    yy, xx = np.mgrid[0:800, 0:800]
+    yl = lo[1] + 0.05 * 600
+    line = 0.06 * np.exp(-((yy - yl) ** 2) / (2 * 6.0 ** 2)) * (np.abs(xx - lo[0]) < 60)
+    Y -= line
+    mx, my = int(lo[0]), int(yl)
+    Y[np.hypot(xx - mx, yy - my) < 4] = 0.3                                                       # a mole on the line
+    Cb = np.zeros((800, 800), np.float32)
+    Cr = (0.02 + 0.2 * line).astype(np.float32)                                                    # the line is redder
+    Cr[np.hypot(xx - mx, yy - my) < 4] = 0.05
+    Y2, Cb2, Cr2 = RE._bag_line(Y, L, 600.0, 1.0, (Cb, Cr))
+    for dx in (8, 12, -8, -12):                                                                      # right beside the mole
+        assert (0.6 - Y2[my, mx + dx]) < 0.025, dx
+        assert abs(Cr2[my, mx + dx] - 0.02) < 0.006, dx
+    assert (Y2[np.hypot(xx - mx, yy - my) < 2] < 0.4).all()                                        # the mole stayed dark
+    assert abs(float(Cr2[my, mx]) - 0.05) < 0.005                                                   # and kept its colour
+    Y3 = RE._bag_line(Y, L, 600.0, 1.0)                                                             # (luma only without chroma)
+    assert isinstance(Y3, np.ndarray) and np.allclose(Y3, Y2)
+
+
+def test_a_mole_is_no_mass_of_hair_for_the_joined_strand_test():
+    # (12/21, ILLIT c025: HAIR_GATE_JOINED took the mole under the eye for hair and gave the line beside it back)
+    rng = np.random.default_rng(5)
+    Y = (0.6 + 0.003 * rng.standard_normal((300, 300))).astype(np.float32)
+    yy, xx = np.mgrid[0:300, 0:300]
+    Y[np.hypot(xx - 150, yy - 150) < 6] = 0.2                                                       # a mole
+    Y[148:152, 80:144] -= 0.05                                                                       # a thin line running into it
+    m = np.ones((300, 300), np.float32)
+    hj = RE._hair_joined(Y, m, (100, 200, 60, 240), 4.0)
+    assert hj is None or float(hj[48:52, 30:80].max()) < 0.2
+    Y[60:240, 200:260] = 0.2 + 0.05 * (np.sin(xx[60:240, 200:260] * 1.3) > 0)                    # a mass of hair with strands
+    Y[148:152, 144:200] -= 0.05
+    hj2 = RE._hair_joined(Y, m, (100, 200, 60, 240), 4.0)
+    assert hj2 is not None and float(hj2[48:52, 30:80].max()) > 0.5
+
+
+def test_a_dark_pimple_wholly_inside_a_lid_disk_is_no_lash():
+    # (12/21, WANNA GO c094: in a shaded lid the pimple was as dark as the lash rule's share of the ring and was kept as a lash)
+    from test_mark_follow_1213 import _mark
+    L, c, m = _mark()
+    rng = np.random.default_rng(6)
+    Y = (0.55 + 0.004 * rng.standard_normal((400, 400))).astype(np.float32)
+    yy, xx = np.mgrid[0:400, 0:400]
+    x, y = int(round(c[0])), int(round(c[1]))
+    Y[np.hypot(xx - x, yy - y) < 3] = 0.3                          # a dark pimple
+    Y[y + 20:y + 40, x - 20:x + 20] = 0.15                          # the eye's dark below, near the disk (the lash rule looks)
+    z = np.zeros((400, 400), np.float32)
+    job = SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])], lid=True)], masks={"skin": z})
+    Y2 = RE._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
+    assert np.abs(Y2[y - 1:y + 2, x - 1:x + 2] - 0.55).max() < 0.05
