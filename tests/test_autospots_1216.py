@@ -258,3 +258,40 @@ def test_a_side_spot_that_comes_into_view_with_a_turn_is_taken_out(monkeypatch):
     monkeypatch.setattr(RE, "face_turn", lambda lm: 0.05)    # the same pose all along: it went away on a still face, left
     d2 = scan()
     assert not any(AS.removed(tr) for tr in d2["tracks"])
+
+
+def test_a_spot_that_comes_into_view_out_of_a_fast_move_is_taken_out(monkeypatch):
+    # (12/23, LNGSHOT BEEP c038: the head whips into the shot, 60..180 px a frame, the pimple a smear the finder does not see, then still)
+    from contour.retouch import engine as RE
+    frames = _frames()
+    rng = np.random.default_rng(1)
+    tex = cv2.GaussianBlur(rng.normal(0, 1, (H, W + 200)).astype(np.float32), (0, 0), 1.6)
+    for t in range(4):                                         # f0..f3: the spot not seen
+        frames[t][0] = (600.0 + 25.0 * tex[:, 6 * t:6 * t + W]).astype(np.uint16)
+
+    def scan(step):
+        cut = SimpleNamespace(info=SimpleNamespace(width=W, height=H))
+        import tempfile
+        d_ = tempfile.mkdtemp()
+        st = _Store()
+        for t in range(4):                                     # f0..f3: the face coming in from the left, `step` px a frame
+            st.face[0][t][:, 0] -= step * (4 - t)
+        tracker = SimpleNamespace(store=st, project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
+        fr = iter([list(f) for f in frames])
+
+        def rf(t):
+            r = _rf(t)
+            if t < 4:
+                r.jobs[0].det["maps"]["dark"][:] = 0
+            return r
+        return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, N, rf)
+    monkeypatch.setattr(AS, "THERE_SHARE", 0.3)
+    monkeypatch.setattr(RE, "face_turn", lambda lm: 0.05)
+    monkeypatch.setattr(AS, "COVER_FAST", None)
+    d0 = scan(30)
+    assert not any(AS.removed(tr) for tr in d0["tracks"]) and any(x.get("why") == ["cover"] for x in d0["dropped"])
+    monkeypatch.setattr(AS, "COVER_FAST", 0.08)
+    d1 = scan(30)
+    assert any(AS.removed(tr) for tr in d1["tracks"])
+    d2 = scan(4)                                               # a slow move: it went away on a face in view, left
+    assert not any(AS.removed(tr) for tr in d2["tracks"])

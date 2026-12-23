@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
-VERSION = 18
+VERSION = 19
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -72,6 +72,7 @@ COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed fro
 # says, not marktrack's darkness (a red pimple is hardly darker: m76 had c008's followed on 1 frame of 38), and the mark is on, alike, on every
 # frame of the path. The mark's radius LID_RADIUS face widths (the brow is near). False: none (as before)
 FOLLOW_THREADS = 4         # (12/23) seeds followed ahead side by side (1: one after the other, as before; the same tracks either way)
+COVER_FAST = 0.08           # (12/23) face move a frame / face width: frames outside a spot's seen time moving faster do not count for the whole-time rule. None: as before
 COVER_TURN = (0.25, 0.15)   # (12/23) (face turn difference, the spot's distance off the nose / face width): see the whole-time rule. None: as before
 SEEN_SKIP = True            # (12/23) a seed on the path of a spot already dropped for what it is (not for being lost) is not followed again. False: as before
 LID_AUTO = True
@@ -118,7 +119,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
-                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX, seen=SEEN_SKIP, cover_turn=None if COVER_TURN is None else list(COVER_TURN),
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX, seen=SEEN_SKIP, cover_turn=None if COVER_TURN is None else list(COVER_TURN), cover_fast=COVER_FAST,
                 lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON, LID_ON_OUTER, LID_RED_Q])
 
 
@@ -426,6 +427,22 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                                 sides_.append(abs(float(path[str(q)][0]) - float(Lq[30, 0])) / max(1.0, _wf(Lq) or 1.0))
                         if sides_ and float(np.median(sides_)) >= float(COVER_TURN[1]):
                             fts_ = [q for q in fts_ if pts_[0] <= q <= pts_[-1] or abs(tn_[q] - t_seen) < float(COVER_TURN[0])]
+                    if COVER_FAST and pts_ and fts_:
+                        # (12/23, the same c038 with COVER_TURN: still dropped for the frames f37..41 and f74..82, where the head whips into and out
+                        # of the shot, 60..180 px a frame, and the spot is a smear the finder does not see) before the spot is first seen and after it
+                        # is last seen, the frames where the face moves more than COVER_FAST of its width a frame do not count: a spot taken out from
+                        # the frame the move slows down is not seen to go in the blur
+                        def _nose_(q):
+                            Lq = lm(q)
+                            return None if Lq is None else (np.asarray(Lq, np.float64)[30, :2], float(_wf(Lq) or 0.0))
+                        nz_ = {q: _nose_(q) for q in fts_}
+                        def _fast_(q):
+                            c_ = nz_.get(q)
+                            if c_ is None or c_[1] <= 1.0:
+                                return False
+                            sp_ = [float(np.hypot(*(c_[0] - nz_[r][0]))) for r in (q - 1, q + 1) if nz_.get(r) is not None]
+                            return bool(sp_) and max(sp_) / c_[1] >= float(COVER_FAST)
+                        fts_ = [q for q in fts_ if pts_[0] <= q <= pts_[-1] or not _fast_(q)]
                     if fts_ and (not pts_ or pts_[0] > fts_[0] + int(COVER_EDGE) or pts_[-1] < fts_[-1] - int(COVER_EDGE) or gap_ > int(COVER_EDGE)):
                         if len(dropped) < 40:
                             dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=["cover"], there=round(share, 3), support=sup,
