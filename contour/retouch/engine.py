@@ -13031,6 +13031,13 @@ HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)   # (12/18 root fix: a default again, wi
                             # whose strands need it sets (2.0, 3.5, 0.35, 0.6), as ILLIT POP HOLIDAY does) (energy from, to; coherence from, to): oriented fine structure far stronger than the face's own skin texture (lit strands of hair,
                             # the face's outline, the eyes' and lips' edges: "굴곡이나 얼굴 선이 뭉개지고", slide 2) is given back too; never on the fold bands
                             # (naso, mouthl), which the fold stages are asked to soften. Only with HAIR_GATE. None = off
+# (12/23, the same c020 f47: the forehead's lines, running across it to the temples' hair, were taken for strands by the structure's rule, the strand
+# map and the joined-line test, and given back) HAIR_GATE_BROW_LINES: (degrees, of the face width): above the brows, up to [1] over them, a line
+# running across the face (its gradient within [0] degrees of the face's up axis) is no strand: none of the gate there. A fringe falls down the
+# forehead and is still given back. None: as before
+HAIR_GATE_BROW_LINES = (25.0, 0.6)
+HAIR_GATE_SHADE = (0.03, 0.06, 25.0, 45.0, 0.7, 0.5)   # (12/23) the colour gate only where it is also textured (fine structure / its blur, [0]..[1]), or of a
+                             # hue [2]..[3] degrees off, or darker than [4]..[5] of the skin: skin in shade is none of these. None: as before
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
 
 
@@ -13074,7 +13081,18 @@ def _hair_gate_map(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, skin: np.ndarr
     dth = (th0 - np.degrees(np.arctan2(v, u)) + 180.0) % 360.0 - 180.0
     r = np.hypot(u, v) / n0
     q = Yb / max(y0, 1e-3)
-    return (_ss(h0, h1, dth) * (1.0 - _ss(s1, s0, r)) * (1.0 - _ss(q1, q0, q))).astype(np.float32)
+    g = _ss(h0, h1, dth) * (1.0 - _ss(s1, s0, r)) * (1.0 - _ss(q1, q0, q))
+    if HAIR_GATE_SHADE:
+        # (12/23, LNGSHOT BEEP c020 f47, the keep set c020_turn: the forehead in the sky's shade under the hairline, its hue 17 degrees off the lit
+        # skin's, 0.83 of its brightness and as smooth as the rest of the skin, was taken for hair and its lines given back) hair is textured
+        # (strands), or of another hue, or far darker; skin in another light is none of these
+        t0, t1, a0, a1, d0, d1 = HAIR_GATE_SHADE
+        Yf = Y.astype(np.float32)
+        hf = np.abs(Yf - cv2.GaussianBlur(Yf, (0, 0), 2.0)) / np.maximum(cv2.GaussianBlur(Yf, (0, 0), 6.0), 1e-3)
+        hf = cv2.GaussianBlur(hf, (0, 0), 3.0)
+        hairy = np.maximum(np.maximum(_ss(t0, t1, hf), _ss(a0, a1, np.abs(dth))), 1.0 - _ss(d1, d0, q))
+        g = g * hairy
+    return g.astype(np.float32)
 
 
 # (12/02, MG SUNRISE feedback slide 26 "갑자기 목 보정이 사라졌습니다 .. 절반만 먹여집니다", 011: the neck's mask came and went with the face's turn: none on
@@ -13550,6 +13568,37 @@ def _edges_linked(eg: np.ndarray, g: np.ndarray, skin: np.ndarray, wf: float) ->
     return (eg * np.clip(keep, 0, 1)).astype(np.float32)
 
 
+def _brow_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[np.ndarray]:
+    """(HAIR_GATE_BROW_LINES) 0..1 on r's piece: the forehead's own lines: above the brows, lines running across the face (their gradient within
+    [0] degrees of the face's up axis), up to [1] of the face width above the brows"""
+    tol, up_w = HAIR_GATE_BROW_LINES
+    L = np.asarray(face, np.float64)[:, :2] * y_per
+    if L.shape[0] < 68 or not np.isfinite(L[[8, 27]]).all() or not np.isfinite(L[17:27]).all():
+        return None
+    c0, c1, d0, d1 = r
+    up = L[27] - L[8]
+    up = up / max(1e-6, float(np.hypot(*up)))
+    yy, xx = np.mgrid[c0:c1, d0:d1].astype(np.float32)
+    # the zone: above the brows' line (each brow point's own height along up), at most up_w of the face width
+    br = L[17:27]
+    t_ = (xx[..., None] - br[:, 0]) * up[1] - (yy[..., None] - br[:, 1]) * (-up[0])       # across the face (perpendicular to up)
+    k_ = np.argmin(np.abs(t_), axis=-1)
+    hb = (xx - br[k_, 0]) * up[0] + (yy - br[k_, 1]) * up[1]                                 # height over the nearest brow point
+    zone = _ss(0.0, 0.03 * wfc, hb) * (1.0 - _ss(float(up_w) * wfc, (float(up_w) + 0.1) * wfc, hb))
+    if float(zone.max()) < 0.05:
+        return None
+    Yw = Ys[c0:c1, d0:d1].astype(np.float32)
+    s_ = max(1.0, 0.006 * wfc)
+    gx = cv2.Sobel(cv2.GaussianBlur(Yw, (0, 0), s_), cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(cv2.GaussianBlur(Yw, (0, 0), s_), cv2.CV_32F, 0, 1, ksize=3)
+    sj = max(1.5, 0.02 * wfc)
+    jxx, jyy, jxy = (cv2.GaussianBlur(a, (0, 0), sj) for a in (gx * gx, gy * gy, gx * gy))
+    th = 0.5 * np.arctan2(2.0 * jxy, jxx - jyy)                      # the gradient's direction
+    gu = np.abs(np.cos(th) * up[0] + np.sin(th) * up[1])             # |cos| of its angle to up: 1 = a line across the face
+    across = _ss(float(np.cos(np.radians(tol + 10.0))), float(np.cos(np.radians(tol))), gu)
+    return (zone * across).astype(np.float32)
+
+
 def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=None, dY0=None):
     """HAIR_GATE: every face's retouch given back where the colour is not its skin's (see the constant)."""
     hY, wY = Y.shape
@@ -13624,6 +13673,25 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
             except Exception:
                 import traceback
                 traceback.print_exc()
+        bl_ = None
+        if HAIR_GATE_BROW_LINES and job.face is not None:
+            try:
+                # at the luma's own size (the colour planes may be halved across only)
+                ry_, rx_ = hY / float(hC), wY / float(wC)
+                rY_ = (int(c0 * ry_), int(round(c1 * ry_)), int(d0 * rx_), int(round(d1 * rx_)))
+                bl_ = _brow_lines(Y0, job.face, y_per_src, wf, rY_)
+                if bl_ is not None:
+                    bl_ = cv2.resize(bl_, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+                if bl_ is not None and bl_.shape == g.shape:
+                    g = g * (1.0 - bl_)
+                    if gj_ is not None and gj_.shape == g.shape:
+                        gj_ = gj_ * (1.0 - bl_)
+                else:
+                    bl_ = None
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                bl_ = None
         if HAIR_GATE_STRANDS:
             try:
                 wfc = wf * wC / wY
@@ -13632,7 +13700,10 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                 rn = max(1, int(round(float(HAIR_GATE_STRANDS) * wfc)))
                 near = cv2.dilate((g > 0.5).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rn + 1, 2 * rn + 1))).astype(np.float32)
                 if st_ is not None and st_.shape == g.shape:
-                    g = np.maximum(g, st_.astype(np.float32) * near * (mC[c0:c1, d0:d1] > 0.05))
+                    st_ = st_.astype(np.float32) * near * (mC[c0:c1, d0:d1] > 0.05)
+                    if bl_ is not None:
+                        st_ = st_ * (1.0 - bl_)
+                    g = np.maximum(g, st_)
             except Exception:
                 import traceback
                 traceback.print_exc()
