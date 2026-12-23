@@ -207,16 +207,21 @@ def snap(cases: dict):
         done.write_text(json.dumps(old, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+RELINK_ROOTS = [r"Y:\_삭제"]      # (12/23) where finished jobs' folders are put before they are deleted
+
+
 def relink_cut(cut, pdef: dict) -> None:
     """(12/23) A source moved after the snapshot was made (a finished job's originals put in Y:\\_삭제 before deleting): looked for
     by its file name under the project's 'relink' folders; the cut read from there (the snapshot is not changed)."""
     from contour.core.frames import source_present
     if source_present(cut.info):
         return
-    for r in pdef.get("relink", []):
-        cand = os.path.join(r, os.path.basename(cut.info.path or cut.source))
+    src = cut.info.path or cut.source
+    cands = [os.path.join(r, os.path.basename(src)) for r in pdef.get("relink", [])]
+    cands += [os.path.join(r, os.path.splitdrive(src)[1].lstrip("\\/")) for r in RELINK_ROOTS]      # the same path under Y:\_삭제
+    for cand in cands:
         if os.path.exists(cand):
-            say("relink", cut.name, cut.info.path, "->", cand)
+            say("relink", cut.name, src, "->", cand)
             cut.source = cut.info.path = cand
             return
 
