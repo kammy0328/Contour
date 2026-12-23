@@ -17364,6 +17364,11 @@ def _env_consts() -> dict:
         elif k.startswith("AS."):
             from . import autospots as _AS
             mod, key = _AS, k[3:]
+        elif k.startswith("TM."):
+            # (12/23) the steadying's constants from the environment too, as use_consts takes them (a render's own process had them only from a
+            # cut's constants)
+            from . import temporal as _TM
+            mod, key = _TM, k[3:]
         else:
             mod, key = _sys.modules[__name__], k
         if not key.isupper() or not hasattr(mod, key) or callable(getattr(mod, key)):
