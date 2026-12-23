@@ -11942,7 +11942,7 @@ FINAL_BUMP_BUSY = 0.38      # share of a ring round it that may hold other light
 # width), twice the largest small bump; the spot finder saw it only weakly, being no darker than the skin) the raised-spot fill looks also for
 # large ones: (size, top, light, shade) as FINAL_BUMP_SIZE, _TOP, _LIGHT[0], _SHADE, stronger in light and shade than the small. None: off
 FINAL_BUMP_BIG = (0.07, 0.065, 0.09, 0.09)
-FINAL_BUMP_BIG_LIFT = 0.06    # (12/23) luma: the soft cap of what the fill lightens on a large raised spot's shade side (BUMP_LIFT_CAP for the small)
+FINAL_BUMP_BIG_LIFT = 0.03    # (12/23) luma: the soft cap of what the fill lightens on a large raised spot's shade side (BUMP_LIFT_CAP for the small). (12/24) 0.06 drew a thin line with a pale sliver along a soft nose-side shadow (BEEP c023 f4); 0.03 still takes the c038 f43 pimple, 0.025 leaves its mark
 # (12/23, BEEP c087 f32/f34: pale patches at the nose's outline and a shadow's edge) the large spots' own floor and lift fade out where the skin
 # slopes steeply over the spot's size (an outline or a shadow's edge, which the large opening and closing take for a dip): (from, to) of that
 # slope (luma change over FINAL_BUMP_BIG[0] of the face width, over the skin level). a pimple's shade (c038 f43) lies about 0.2 to 0.35, the outlines and edges 0.4 to 1.2
