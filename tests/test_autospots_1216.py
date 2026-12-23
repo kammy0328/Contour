@@ -222,3 +222,39 @@ def test_following_side_by_side_and_skipping_dropped_paths_give_the_same_tracks(
     monkeypatch.setattr(AS, "FOLLOW_THREADS", 4)
     monkeypatch.setattr(AS, "SEEN_SKIP", True)
     assert [strip(_scan()), strip(_scan(cloth=True))] == ref
+
+
+def test_a_side_spot_that_comes_into_view_with_a_turn_is_taken_out(monkeypatch):
+    # (12/23, LNGSHOT BEEP c038: a pimple on the side of the cheek seen from the head's profile on, the face frontal before it)
+    from contour.retouch import engine as RE
+    frames = _frames()
+    rng = np.random.default_rng(1)
+    tex = cv2.GaussianBlur(rng.normal(0, 1, (H, W + 200)).astype(np.float32), (0, 0), 1.6)
+    for t in range(4):                                         # f0..f3: the spot out of view
+        frames[t][0] = (600.0 + 25.0 * tex[:, 6 * t:6 * t + W]).astype(np.uint16)
+
+    def scan(**kw):
+        cut = SimpleNamespace(info=SimpleNamespace(width=W, height=H))
+        import tempfile
+        d_ = tempfile.mkdtemp()
+        tracker = SimpleNamespace(store=_Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
+        fr = iter([list(f) for f in frames])
+
+        def rf(t):
+            r = _rf(t)
+            if t < 4:
+                r.jobs[0].det["maps"]["dark"][:] = 0
+                cv2.circle(r.jobs[0].det["maps"]["dark"], (140 + 6 * t, 110), 4, 255, -1)
+            return r
+        return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, N, rf)
+    monkeypatch.setattr(AS, "THERE_SHARE", 0.3)
+    monkeypatch.setattr(RE, "face_turn", lambda lm: 0.05 if float(np.asarray(lm)[30, 0]) < 200 + 6 * 3.5 else 0.6)
+    monkeypatch.setattr(AS, "COVER_TURN", None)
+    d0 = scan()
+    assert not any(AS.removed(tr) for tr in d0["tracks"]) and any(x.get("why") == ["cover"] for x in d0["dropped"])
+    monkeypatch.setattr(AS, "COVER_TURN", (0.25, 0.15))
+    d1 = scan()
+    assert any(AS.removed(tr) for tr in d1["tracks"])
+    monkeypatch.setattr(RE, "face_turn", lambda lm: 0.05)    # the same pose all along: it went away on a still face, left
+    d2 = scan()
+    assert not any(AS.removed(tr) for tr in d2["tracks"])
