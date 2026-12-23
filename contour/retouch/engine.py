@@ -11938,6 +11938,10 @@ FINAL_BUMP_TOP = 0.028     # of the face width: the largest bright top
 FINAL_BUMP_SHADE = 0.03    # its darker side: at least this much darker than the skin round it (relative), within the top's size
 FINAL_BUMP_ALONE = 0.025
 FINAL_BUMP_BUSY = 0.38      # share of a ring round it that may hold other light or dark marks
+# (12/23, LNGSHOT BEEP c038 f43, user: "볼 여드름 안 지워져 있어": a pimple on a cheek in side light, its lit top 17 px across (5.6 % of the face
+# width), twice the largest small bump; the spot finder saw it only weakly, being no darker than the skin) the raised-spot fill looks also for
+# large ones: (size, top, light, shade) as FINAL_BUMP_SIZE, _TOP, _LIGHT[0], _SHADE, stronger in light and shade than the small. None: off
+FINAL_BUMP_BIG = (0.07, 0.065, 0.09, 0.09)
 FINAL_BUMP_MAXLIGHT = 0.30         # brighter than this: a glint, left
 FINAL_LONG = 0.0           # 0..1: long straight thin dark lines (an arm's outline, hair strands, a strap's shadow) inside an armpit zone or on the body's skin are given back in full
 FINAL_LONG_SPAN = 0.30
@@ -12295,9 +12299,18 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
     return out
 
 
-def _final_bumps(Y0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.ndarray] = None, Ycur: Optional[np.ndarray] = None):
+def _fb_params(big: bool):
+    """(size, top, light, shade) of the raised-spot fill: the small bumps, or (big) the large ones"""
+    if big and FINAL_BUMP_BIG:
+        sz_, tp_, li_, sh_ = FINAL_BUMP_BIG
+        return float(sz_), float(tp_), (float(li_), float(li_) * FINAL_BUMP_LIGHT[1] / FINAL_BUMP_LIGHT[0]), float(sh_)
+    return FINAL_BUMP_SIZE, FINAL_BUMP_TOP, FINAL_BUMP_LIGHT, FINAL_BUMP_SHADE
+
+
+def _final_bumps(Y0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.ndarray] = None, Ycur: Optional[np.ndarray] = None, big: bool = False):
     """(mask 0..1, fill) of raised spots on Y0 inside region (> 0.5): a small top FINAL_BUMP_LIGHT brighter than the skin round it (not a glint), alone, with a darker side
-    within its own size. The fill is the skin round it (inpainted). None: none."""
+    within its own size. The fill is the skin round it (inpainted). None: none. big: the larger raised spots (FINAL_BUMP_BIG) in place of the small."""
+    FINAL_BUMP_SIZE, FINAL_BUMP_TOP, FINAL_BUMP_LIGHT, FINAL_BUMP_SHADE = _fb_params(big)
     r = _roi(region, int(FINAL_BUMP_SIZE * wf) + 6)
     if r is None:
         return None
@@ -14873,6 +14886,14 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
             breg_ = spot_reg if (FINAL_BUMP_EDGE is None or skin is None) else skin       # (FINAL_BUMP_EDGE: the skin mask only)
             if kbump_ > 1e-4 and breg_ is not None and job.wf_src > 0:
                 bb = _final_bumps(Y0, breg_, wf, lmY, Y)
+                if FINAL_BUMP_BIG:
+                    try:
+                        bb2_ = _final_bumps(Y0, breg_, wf, lmY, Y, big=True)
+                        if bb2_ is not None:
+                            bb = bb2_ if bb is None else (np.maximum(bb[0], bb2_[0]), np.where(bb2_[0] > bb[0], bb2_[1], bb[1]))
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
                 if bb is not None:
                     bm, bf = bb
                     bm = bm * float(np.clip(kbump_, 0, 1)) * yaw_gate(job.face, getattr(job, 'turn', None))
