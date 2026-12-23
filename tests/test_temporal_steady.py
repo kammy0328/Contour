@@ -94,6 +94,7 @@ def test_a_flow_that_carries_from_nowhere_over_a_smooth_shade_leaves_no_patches(
         return f
     monkeypatch.setattr(TM, "_flow", fake_flow)
     old = TM.STEADY_NEAR
+    monkeypatch.setattr(TM, "STEADY_FLAT", None)
     try:
         TM.STEADY_NEAR = False
         calls["n"] = 0
@@ -101,11 +102,18 @@ def test_a_flow_that_carries_from_nowhere_over_a_smooth_shade_leaves_no_patches(
         TM.STEADY_NEAR = True
         calls["n"] = 0
         g1 = TM.steady(src, out, SUBS, 1023.0)
+        # (12/23, STEADY_FLAT) without STEADY_NEAR too: the shade has no texture and the flow is long, so the neighbours are not trusted there
+        TM.STEADY_NEAR = False
+        monkeypatch.setattr(TM, "STEADY_FLAT", (3.0, 8.0, 6.0, 18.0))
+        calls["n"] = 0
+        g2 = TM.steady(src, out, SUBS, 1023.0)
     finally:
         TM.STEADY_NEAR = old
+    d2 = g2[0].astype(np.int32) - src[1][0].astype(np.int32)
     own = out[1][0].astype(np.int32) - src[1][0].astype(np.int32)
     d0 = g0[0].astype(np.int32) - src[1][0].astype(np.int32)
     d1 = g1[0].astype(np.int32) - src[1][0].astype(np.int32)
     assert int(np.abs(d0[:, 90:120] - own[:, 90:120]).max()) >= 20, "before: the lift was taken away where the flow carried nothing"
     assert int(np.abs(d1[:, 85:195] - own[:, 85:195]).max()) <= 2, "now the frame keeps its own lift"
     assert int(np.abs(g1[1].astype(np.int32) - out[1][1].astype(np.int32))[:, 85:195].max()) <= 2, "and its own colour"
+    assert int(np.abs(d2[:, 85:195] - own[:, 85:195]).max()) <= 2, "a flat shade with a long flow: the frame keeps its own lift"

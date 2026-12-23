@@ -41,29 +41,24 @@ STEADY_WIN = 5
 # themselves (their spread, against how far this frame is from them, under [0]: wholly; over [1]: not at all). A blink (c087 f32) is a frame the
 # neighbours agree against. None: as before
 STEADY_AGREE = (0.5, 1.0)
-# (12/23, the same c034 f10: the orange stayed where the neighbours agreed: their retouch carried by the flow of a fast move brought another
-# place's colour) the colour planes are moved towards the neighbours' by at most this many 8-bit levels (a blink is in the brightness; the colour
-# a frame's own stages give is kept). None: as far as the brightness
-STEADY_CHROMA_CAP = 1.5
-# (12/23, c034 f10: what was left were soft-edged patches of the brightness, two to four levels: the neighbours' small retouch taken one frame's
-# here and another's there) the move towards the neighbours under STEADY_SOFT[1] levels is smoothed over STEADY_SOFT[0] px, wholly kept as it is
-# over [2] levels. None: as it comes
-STEADY_SOFT = (6.0, 3.0, 6.0)
+# (12/23, the same c034 f10, at the root: the neck's dark shade has no texture, so the flow there, the neighbours 15..48 px off in a fast move,
+# is filled in from round it and its forward and backward agree all the same: the neighbours' retouch was carried from other places of the shade
+# and taken as theirs) the neighbour is trusted less where the source has no texture (gradient energy of the flow picture under [0]..[1]) and the
+# flow is long ([2]..[3] px of the source): wholly not where both. None: as before
+STEADY_FLAT = (3.0, 8.0, 6.0, 18.0)
 STEADY_MIN = (0.3, 1.0)      # (12/18, ILLIT: the neck shook and the brows flickered by 1..3 levels; was 1.0, 3.5) (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
 
 
-def _soft(corr: np.ndarray, maxv: float, sx: int = 1) -> np.ndarray:
-    """(STEADY_SOFT) the move towards the neighbours, where it is small (a few levels: the neighbours' retouch differing by little, one frame's
-    here and another's there), smoothed over STEADY_SOFT[0] px, so it has no edges; a large move (a blink) as it is."""
-    if not STEADY_SOFT:
-        return corr
-    lv = float(maxv if maxv else 1.0) / 255.0
-    sg = max(0.8, float(STEADY_SOFT[0]) / max(1, int(sx)))
-    sm = cv2.GaussianBlur(corr.astype(np.float32), (0, 0), sg)
-    a = np.abs(corr) / lv
-    t = np.clip((a - STEADY_SOFT[1]) / max(1e-6, STEADY_SOFT[2] - STEADY_SOFT[1]), 0.0, 1.0)
-    t = t * t * (3.0 - 2.0 * t)
-    return (sm + t * (corr - sm)).astype(np.float32)
+def _flat_trust(Lm: np.ndarray, fw: np.ndarray, f: float) -> np.ndarray:
+    """(STEADY_FLAT) 1 where the flow from this frame can be checked (texture under it, or a short move), down to 0 on a flat shade with a long move"""
+    if not STEADY_FLAT:
+        return np.ones(Lm.shape[:2], np.float32)
+    L_ = Lm.astype(np.float32)
+    g = cv2.GaussianBlur(np.hypot(cv2.Sobel(L_, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(L_, cv2.CV_32F, 0, 1, ksize=3)), (0, 0), 4)
+    tex = np.clip((g - STEADY_FLAT[0]) / max(1e-6, STEADY_FLAT[1] - STEADY_FLAT[0]), 0.0, 1.0)
+    mv = np.hypot(fw[..., 0], fw[..., 1]) / max(1e-6, float(f))
+    big = np.clip((mv - STEADY_FLAT[2]) / max(1e-6, STEADY_FLAT[3] - STEADY_FLAT[2]), 0.0, 1.0)
+    return (1.0 - big * (1.0 - tex)).astype(np.float32)
 
 
 def _agree(spread: np.ndarray, dev: np.ndarray) -> np.ndarray:
@@ -141,7 +136,7 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
         fw = _flow(L[1], L[k])
         bw = _flow(L[k], L[1])
         tr = _trust(fw, bw, STEADY_FB)
-        tr = cv2.erode(tr, np.ones((3, 3), np.uint8))
+        tr = cv2.erode(tr, np.ones((3, 3), np.uint8)) * _flat_trust(L[1], fw, f)
         if STEADY_NEAR:
             tr = cv2.GaussianBlur(tr, (0, 0), 1.5) * tr        # soft inside, none where it was not trusted
         pulls.append((fw, tr))
@@ -183,11 +178,7 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
                     wgt = wgt * _agree(cv2.GaussianBlur(np.abs(a - c) / lv, (0, 0), 1.5), dev)
             pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
             wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
-            sel_ = np.where(pk == 1, b, np.where(pk == 0, a, c))
-            if i > 0 and STEADY_CHROMA_CAP is not None:
-                cap_ = float(STEADY_CHROMA_CAP) * float(maxv if maxv else 1.0) / 255.0
-                sel_ = b + np.clip(sel_ - b, -cap_, cap_)
-            med = b + _soft(wk * (sel_ - b), maxv, sx)
+            med = b + wk * (np.where(pk == 1, b, np.where(pk == 0, a, c)) - b)
         o = np.array(Q1, copy=True)
         v = P1[py0:py1, px0:px1].astype(np.float32) + med
         if np.issubdtype(o.dtype, np.integer):
@@ -225,7 +216,7 @@ def steady_win(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, m
         fw = _flow(L[m], L[k])
         bw = _flow(L[k], L[m])
         tr = _trust(fw, bw, STEADY_FB * (1.0 + 0.5 * (abs(k - m) - 1)))
-        tr = cv2.erode(tr, np.ones((3, 3), np.uint8))
+        tr = cv2.erode(tr, np.ones((3, 3), np.uint8)) * _flat_trust(L[m], fw, f)
         tr = cv2.GaussianBlur(tr, (0, 0), 1.5) * tr
         pulls[k] = (fw, tr)
     res = []
@@ -269,10 +260,7 @@ def steady_win(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, m
         pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
         wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
         sel = np.take_along_axis(st, pk[None].astype(np.int64), 0)[0]
-        if i > 0 and STEADY_CHROMA_CAP is not None:
-            cap_ = float(STEADY_CHROMA_CAP) * float(maxv if maxv else 1.0) / 255.0
-            sel = d1 + np.clip(sel - d1, -cap_, cap_)
-        med = d1 + _soft(wk * (sel - d1), maxv, sx)
+        med = d1 + wk * (sel - d1)
         o = np.array(Q1, copy=True)
         v = P1[py0:py1, px0:px1].astype(np.float32) + med
         if np.issubdtype(o.dtype, np.integer):
