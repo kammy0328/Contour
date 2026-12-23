@@ -236,3 +236,4 @@ def test_a_dark_pimple_wholly_inside_a_lid_disk_is_no_lash():
     job = SimpleNamespace(face=L, fmarks=[dict(m, at=[float(c[0]), float(c[1])], lid=True)], masks={"skin": z})
     Y2 = RE._followed_marks_fill(Y, z, z, job, 1.0, 220.0, lambda a, s: a)[0]
     assert np.abs(Y2[y - 1:y + 2, x - 1:x + 2] - 0.55).max() < 0.05
+

@@ -11303,6 +11303,8 @@ CREASE_HAIR_TEX = (0.10, 0.025)
 # (12/21, ILLIT c025: the mole under the eye was taken for a mass of hair and the line under the bag beside it given back as a strand, HAIR_GATE_JOINED)
 # a mass of hair is at least this many line widths long on its longer side. 0 = any size, as before
 CREASE_HAIR_MASS = 8.0
+# (12/23, BEEP c046) a strand joined to hair is at least this many line widths long (0: any, as before)
+CREASE_HAIR_LONG = 3.0
 
 
 def feat_dark(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optional[np.ndarray]:
@@ -11380,12 +11382,17 @@ def _hair_joined(Y: np.ndarray, mY: np.ndarray, r, width: float, feat: Optional[
     near = cv2.dilate(mass, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr + 1, 2 * kr + 1)))
     # a soft strand answers in pieces: pieces less than half a line width apart are one line
     kb_ = max(3, int(round(0.5 * width)) | 1)
-    n_, lab_ = cv2.connectedComponents(cv2.dilate(line, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb_, kb_))), connectivity=8)
+    n_, lab_, stl_, _ = cv2.connectedComponentsWithStats(cv2.dilate(line, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb_, kb_))), connectivity=8)
     lab_ = lab_ * line
     if n_ <= 1:
         return None
     hit = np.unique(lab_[(line > 0) & (near > 0)])
     hit = hit[hit > 0]
+    if CREASE_HAIR_LONG and len(hit):
+        # (12/23, LNGSHOT BEEP c046 f12: a pore's dark pit beside the jaw's shade was given back whole by HAIR_GATE_JOINED while the skin round it
+        # was lifted 11 levels: a dark dot was made) a strand is long: a piece shorter than this many line widths is no strand
+        ext_ = np.maximum(stl_[hit, cv2.CC_STAT_WIDTH], stl_[hit, cv2.CC_STAT_HEIGHT])
+        hit = hit[ext_ >= float(CREASE_HAIR_LONG) * width]
     if not len(hit):
         return None
     hj = np.isin(lab_, hit).astype(np.float32)
