@@ -41,7 +41,29 @@ STEADY_WIN = 5
 # themselves (their spread, against how far this frame is from them, under [0]: wholly; over [1]: not at all). A blink (c087 f32) is a frame the
 # neighbours agree against. None: as before
 STEADY_AGREE = (0.5, 1.0)
+# (12/23, the same c034 f10: the orange stayed where the neighbours agreed: their retouch carried by the flow of a fast move brought another
+# place's colour) the colour planes are moved towards the neighbours' by at most this many 8-bit levels (a blink is in the brightness; the colour
+# a frame's own stages give is kept). None: as far as the brightness
+STEADY_CHROMA_CAP = 1.5
+# (12/23, c034 f10: what was left were soft-edged patches of the brightness, two to four levels: the neighbours' small retouch taken one frame's
+# here and another's there) the move towards the neighbours under STEADY_SOFT[1] levels is smoothed over STEADY_SOFT[0] px, wholly kept as it is
+# over [2] levels. None: as it comes
+STEADY_SOFT = (6.0, 3.0, 6.0)
 STEADY_MIN = (0.3, 1.0)      # (12/18, ILLIT: the neck shook and the brows flickered by 1..3 levels; was 1.0, 3.5) (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
+
+
+def _soft(corr: np.ndarray, maxv: float, sx: int = 1) -> np.ndarray:
+    """(STEADY_SOFT) the move towards the neighbours, where it is small (a few levels: the neighbours' retouch differing by little, one frame's
+    here and another's there), smoothed over STEADY_SOFT[0] px, so it has no edges; a large move (a blink) as it is."""
+    if not STEADY_SOFT:
+        return corr
+    lv = float(maxv if maxv else 1.0) / 255.0
+    sg = max(0.8, float(STEADY_SOFT[0]) / max(1, int(sx)))
+    sm = cv2.GaussianBlur(corr.astype(np.float32), (0, 0), sg)
+    a = np.abs(corr) / lv
+    t = np.clip((a - STEADY_SOFT[1]) / max(1e-6, STEADY_SOFT[2] - STEADY_SOFT[1]), 0.0, 1.0)
+    t = t * t * (3.0 - 2.0 * t)
+    return (sm + t * (corr - sm)).astype(np.float32)
 
 
 def _agree(spread: np.ndarray, dev: np.ndarray) -> np.ndarray:
@@ -161,7 +183,11 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
                     wgt = wgt * _agree(cv2.GaussianBlur(np.abs(a - c) / lv, (0, 0), 1.5), dev)
             pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
             wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
-            med = b + wk * (np.where(pk == 1, b, np.where(pk == 0, a, c)) - b)
+            sel_ = np.where(pk == 1, b, np.where(pk == 0, a, c))
+            if i > 0 and STEADY_CHROMA_CAP is not None:
+                cap_ = float(STEADY_CHROMA_CAP) * float(maxv if maxv else 1.0) / 255.0
+                sel_ = b + np.clip(sel_ - b, -cap_, cap_)
+            med = b + _soft(wk * (sel_ - b), maxv, sx)
         o = np.array(Q1, copy=True)
         v = P1[py0:py1, px0:px1].astype(np.float32) + med
         if np.issubdtype(o.dtype, np.integer):
@@ -243,7 +269,10 @@ def steady_win(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, m
         pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
         wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
         sel = np.take_along_axis(st, pk[None].astype(np.int64), 0)[0]
-        med = d1 + wk * (sel - d1)
+        if i > 0 and STEADY_CHROMA_CAP is not None:
+            cap_ = float(STEADY_CHROMA_CAP) * float(maxv if maxv else 1.0) / 255.0
+            sel = d1 + np.clip(sel - d1, -cap_, cap_)
+        med = d1 + _soft(wk * (sel - d1), maxv, sx)
         o = np.array(Q1, copy=True)
         v = P1[py0:py1, px0:px1].astype(np.float32) + med
         if np.issubdtype(o.dtype, np.integer):
