@@ -59,3 +59,22 @@ def test_lines_across_the_forehead_are_its_own_and_a_fringe_is_not(monkeypatch):
     assert m is not None
     assert float(m[245:256, 300:400].mean()) > 0.7, "the lines across: the forehead's own"
     assert float(m[200:260, 210:222].mean()) < 0.3, "the strands down it: not"
+
+
+def test_a_line_at_the_skins_edge_is_no_crease():
+    # (ILLIT c025: a hat's brim on the forehead, its seam a line across the face at the skin's edge)
+    h, w = 600, 600
+    Y = np.full((h, w), 0.5, np.float32)
+    L = np.zeros((68, 2), np.float64)
+    cx, cy = 300.0, 330.0
+    ang = np.linspace(np.pi, 0, 17)
+    L[:17, 0], L[:17, 1] = cx - 150 * np.cos(ang), cy + 150 * np.sin(ang)
+    L[17:27, 0], L[17:27, 1] = np.linspace(cx - 110, cx + 110, 10), cy - 40
+    L[27], L[8] = (cx, cy - 20), (cx, cy + 150)
+    for yy in (215, 260):
+        Y[yy - 1:yy + 2, 180:420] -= 0.08
+    skin = np.zeros((h, w), np.float32)
+    skin[212:, :] = 1.0                                 # the skin begins just above the first line (the brim)
+    m = E._brow_lines(Y, L, 1.0, 300.0, (0, h, 0, w), skin)
+    assert float(m[255:266, 300:400].mean()) > 0.7, "the crease inside the skin"
+    assert float(m[212:219, 300:400].mean()) < 0.2, "the line at the skin's edge: not"

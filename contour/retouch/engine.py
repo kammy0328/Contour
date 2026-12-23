@@ -13033,9 +13033,9 @@ HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)   # (12/18 root fix: a default again, wi
                             # (naso, mouthl), which the fold stages are asked to soften. Only with HAIR_GATE. None = off
 # (12/23, the same c020 f47: the forehead's lines, running across it to the temples' hair, were taken for strands by the structure's rule, the strand
 # map and the joined-line test, and given back) HAIR_GATE_BROW_LINES: (degrees, of the face width): above the brows, up to [1] over them, a line
-# running across the face (its gradient within [0] degrees of the face's up axis) is no strand: none of the gate there. A fringe falls down the
+# running across the face (its gradient within [0] degrees of the face's up axis), [2] of the face width inside the skin's edge, is no strand: none of the gate there. A fringe falls down the
 # forehead and is still given back. None: as before
-HAIR_GATE_BROW_LINES = (25.0, 0.6)
+HAIR_GATE_BROW_LINES = (15.0, 0.6, 0.04)
 HAIR_GATE_SHADE = (0.03, 0.06, 25.0, 45.0, 0.7, 0.5)   # (12/23) the colour gate only where it is also textured (fine structure / its blur, [0]..[1]), or of a
                              # hue [2]..[3] degrees off, or darker than [4]..[5] of the skin: skin in shade is none of these. None: as before
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
@@ -13568,10 +13568,10 @@ def _edges_linked(eg: np.ndarray, g: np.ndarray, skin: np.ndarray, wf: float) ->
     return (eg * np.clip(keep, 0, 1)).astype(np.float32)
 
 
-def _brow_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[np.ndarray]:
+def _brow_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r, skin: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
     """(HAIR_GATE_BROW_LINES) 0..1 on r's piece: the forehead's own lines: above the brows, lines running across the face (their gradient within
     [0] degrees of the face's up axis), up to [1] of the face width above the brows"""
-    tol, up_w = HAIR_GATE_BROW_LINES
+    tol, up_w = HAIR_GATE_BROW_LINES[0], HAIR_GATE_BROW_LINES[1]
     L = np.asarray(face, np.float64)[:, :2] * y_per
     if L.shape[0] < 68 or not np.isfinite(L[[8, 27]]).all() or not np.isfinite(L[17:27]).all():
         return None
@@ -13596,7 +13596,14 @@ def _brow_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[n
     th = 0.5 * np.arctan2(2.0 * jxy, jxx - jyy)                      # the gradient's direction
     gu = np.abs(np.cos(th) * up[0] + np.sin(th) * up[1])             # |cos| of its angle to up: 1 = a line across the face
     across = _ss(float(np.cos(np.radians(tol + 10.0))), float(np.cos(np.radians(tol))), gu)
-    return (zone * across).astype(np.float32)
+    out = zone * across
+    if skin is not None and skin.shape == Yw.shape:
+        # (12/23, ILLIT c025: a hat's brim lies on the forehead, its seam a line across the face) a crease lies inside the skin: none of this within
+        # [2] of the face width of the skin's edge (the hairline, a cap, a fringe's edge)
+        ke = max(3, int(round(2.0 * float(HAIR_GATE_BROW_LINES[2]) * wfc)) | 1)
+        inner = cv2.erode((skin > 0.5).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ke, ke))).astype(np.float32)
+        out = out * cv2.GaussianBlur(inner, (0, 0), max(1.0, 0.25 * ke))
+    return out.astype(np.float32)
 
 
 def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=None, dY0=None):
@@ -13679,7 +13686,8 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                 # at the luma's own size (the colour planes may be halved across only)
                 ry_, rx_ = hY / float(hC), wY / float(wC)
                 rY_ = (int(c0 * ry_), int(round(c1 * ry_)), int(d0 * rx_), int(round(d1 * rx_)))
-                bl_ = _brow_lines(Y0, job.face, y_per_src, wf, rY_)
+                skY_ = M(job.masks["skin"], (hY, wY))[rY_[0]:rY_[1], rY_[2]:rY_[3]]
+                bl_ = _brow_lines(Y0, job.face, y_per_src, wf, rY_, skY_)
                 if bl_ is not None:
                     bl_ = cv2.resize(bl_, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
                 if bl_ is not None and bl_.shape == g.shape:
