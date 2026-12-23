@@ -11943,6 +11943,10 @@ FINAL_BUMP_BUSY = 0.38      # share of a ring round it that may hold other light
 # large ones: (size, top, light, shade) as FINAL_BUMP_SIZE, _TOP, _LIGHT[0], _SHADE, stronger in light and shade than the small. None: off
 FINAL_BUMP_BIG = (0.07, 0.065, 0.09, 0.09)
 FINAL_BUMP_BIG_LIFT = 0.06    # (12/23) luma: the soft cap of what the fill lightens on a large raised spot's shade side (BUMP_LIFT_CAP for the small)
+# (12/23, BEEP c087 f32/f34: pale patches at the nose's outline and a shadow's edge) the large spots' own floor and lift fade out where the skin
+# slopes steeply over the spot's size (an outline or a shadow's edge, which the large opening and closing take for a dip): (from, to) of that
+# slope (luma change over FINAL_BUMP_BIG[0] of the face width, over the skin level). a pimple's shade (c038 f43) lies about 0.2 to 0.35, the outlines and edges 0.4 to 1.2
+FINAL_BUMP_BIG_EDGE = (0.3, 0.45)
 FINAL_BUMP_MAXLIGHT = 0.30         # brighter than this: a glint, left
 FINAL_LONG = 0.0           # 0..1: long straight thin dark lines (an arm's outline, hair strands, a strap's shadow) inside an armpit zone or on the body's skin are given back in full
 FINAL_LONG_SPAN = 0.30
@@ -12306,6 +12310,28 @@ def _fb_params(big: bool):
         sz_, tp_, li_, sh_ = FINAL_BUMP_BIG
         return float(sz_), float(tp_), (float(li_), float(li_) * FINAL_BUMP_LIGHT[1] / FINAL_BUMP_LIGHT[0]), float(sh_)
     return FINAL_BUMP_SIZE, FINAL_BUMP_TOP, FINAL_BUMP_LIGHT, FINAL_BUMP_SHADE
+
+
+def _big_bump_calm(Y0: np.ndarray, m: np.ndarray, wf: float) -> np.ndarray:
+    """1 where the skin under the large raised spots' mask m is calm at their size, fading to 0 where it slopes steeply (an outline, a shadow's
+    edge: FINAL_BUMP_BIG_EDGE); 1 outside m's box."""
+    out = np.ones(m.shape, np.float32)
+    ys, xs = np.nonzero(m > 1e-3)
+    if ys.size == 0:
+        return out
+    kb = max(3, int(round(float(FINAL_BUMP_BIG[0]) * wf)) | 1)
+    pad = 2 * kb
+    y0, y1 = max(0, int(ys.min()) - pad), min(m.shape[0], int(ys.max()) + pad + 1)
+    x0, x1 = max(0, int(xs.min()) - pad), min(m.shape[1], int(xs.max()) + pad + 1)
+    roi = Y0[y0:y1, x0:x1].astype(np.float32)
+    base = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.03 * wf)) + 0.02
+    g = cv2.GaussianBlur(roi, (0, 0), kb / 2.0)
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+    sl = np.hypot(gx, gy) * kb / base
+    a, b = float(FINAL_BUMP_BIG_EDGE[0]), float(FINAL_BUMP_BIG_EDGE[1])
+    out[y0:y1, x0:x1] = 1.0 - np.clip((sl - a) / max(1e-6, b - a), 0.0, 1.0)
+    return out
 
 
 def _final_bumps(Y0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.ndarray] = None, Ycur: Optional[np.ndarray] = None, big: bool = False):
@@ -14972,6 +14998,8 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                         bb2_ = _final_bumps(Y0, breg_, wf, lmY, Y, big=True)
                         if bb2_ is not None:
                             bigm_ = np.clip(bb2_[0], 0, 1).astype(np.float32)
+                            if FINAL_BUMP_BIG_EDGE:
+                                bigm_ = bigm_ * _big_bump_calm(Y0, bigm_, wf)
                             bb = bb2_ if bb is None else (np.maximum(bb[0], bb2_[0]), np.where(bb2_[0] >= bb[0], bb2_[1], bb[1]))
                     except Exception:
                         import traceback

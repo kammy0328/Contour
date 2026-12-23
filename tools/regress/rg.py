@@ -207,6 +207,20 @@ def snap(cases: dict):
         done.write_text(json.dumps(old, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def relink_cut(cut, pdef: dict) -> None:
+    """(12/23) A source moved after the snapshot was made (a finished job's originals put in Y:\\_삭제 before deleting): looked for
+    by its file name under the project's 'relink' folders; the cut read from there (the snapshot is not changed)."""
+    from contour.core.frames import source_present
+    if source_present(cut.info):
+        return
+    for r in pdef.get("relink", []):
+        cand = os.path.join(r, os.path.basename(cut.info.path or cut.source))
+        if os.path.exists(cand):
+            say("relink", cut.name, cut.info.path, "->", cand)
+            cut.source = cut.info.path = cand
+            return
+
+
 # ------------------------------------------------------------------------------------------------ one case
 def consts_of(cases: dict, case: dict) -> dict:
     out = {}
@@ -235,6 +249,7 @@ def one(case_id: str, tag: str, run: str):
         sp = SNAP / case["project"] / Path(pdef["path"]).name
         prj = Project.load(str(sp))
         cut = next(c for c in prj.cuts if c.name == case["cut"])
+        relink_cut(cut, pdef)
         pre = cases.get("presets", {}).get(case.get("preset", "")) if case.get("preset") else None
         if pre:            # a batch's values that were only in memory (2611 IWALY: iwaly_cut.py over every target of the cut)
             from contour.core.params import default as _default, skin_basic_values

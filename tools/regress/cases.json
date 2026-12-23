@@ -183,7 +183,11 @@
  "projects": {
   "beep": {
    "path": "Y:\\2611_LNGSHOT_BEEP_BEEP\\DIAP_BT\\LNGSHOT_BEEP_BEEP_BT.dpprj",
-   "job": "2611 LNGSHOT BEEP BEEP (11/27~ 납품, 색보정 마스터)"
+   "job": "2611 LNGSHOT BEEP BEEP (11/27~ 납품, 색보정 마스터)",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT\\1127",
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
+   ]
   },
   "wannago": {
    "path": "Y:\\2611_LNGSHOT_WANNAGO\\Teaser\\DIAP_BT\\LNGSHOT_WANNAGO_TEASER_BT.dpprj",
@@ -263,7 +267,10 @@
   },
   "beep_prep": {
    "path": "Y:\\2611_LNGSHOT_BEEP_BEEP\\DIAP_PREP\\LNGSHOT_BEEP_BEEP_PREP.dpprj",
-   "job": "2611 LNGSHOT BEEP BEEP (11/26 검수, 로그 편집본)"
+   "job": "2611 LNGSHOT BEEP BEEP (11/26 검수, 로그 편집본)",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
+   ]
   },
   "sunrise": {
    "path": "Y:\\2611_MG_SUNRISE\\DIAP_BT\\MG_SUNRISE_BT.dpprj",
@@ -273,7 +280,10 @@
   "wannago_main": {
    "path": "Y:\\2611_LNGSHOT_WANNAGO\\MAIN\\DIAP_BT\\LNGSHOT_WANNAGO_MAIN_BT.dpprj",
    "job": "2611 LNGSHOT WANNA GO 본편 (12/04 BTv1, PART_MASKS, 컷별 engine_const)",
-   "parts": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\wannago_main\\parts"
+   "parts": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\wannago_main\\parts",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_WANNAGO\\MAIN\\EDIT"
+   ]
   }
  },
  "cases": [

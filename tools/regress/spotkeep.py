@@ -69,6 +69,7 @@ def one(sid: str, tag: str, run: str):
         sp = rg.SNAP / proj / Path(pdef["path"]).name
         prj = Project.load(str(sp))
         cut = next(c for c in prj.cuts if c.name == cutname)
+        rg.relink_cut(cut, pdef)
         for pid, vals in (case.get("vals") or {}).items():
             pp = cut.params_for(int(pid))
             for k, v in vals.items():
