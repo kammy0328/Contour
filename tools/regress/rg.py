@@ -1,7 +1,7 @@
 r"""DIAP regression set (회귀 검수 세트): the frames of past jobs where a problem was fixed, rendered again with the code of now and held against
 the result the user approved, so a fix for a new job does not bring an old job's problem back.
 
-Runs on the PC (C:\DIAP_Test\regress, DIAP's own python, the GPU). The cases are tools/regress/cases.json of the code that is tested.
+Runs on the PC (Y:\DIAP_TEST\PC\DIAP_Test\regress, DIAP's own python, the GPU). The cases are tools/regress/cases.json of the code that is tested.
 
     python rg.py snap                      freeze the cases' inputs: the project file (the cases' cuts only), the cuts' analysis and proxies
                                            into snap\<project key>\ (once; a case whose input is there already is left alone)
@@ -34,7 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(os.environ.get("RG_ROOT", r"C:\DIAP_Test\regress"))
+ROOT = Path(os.environ.get("RG_ROOT", r"Y:\DIAP_TEST\PC\DIAP_Test\regress"))
 SNAP = ROOT / "snap"
 CODE_DIR = ROOT / "code"
 # (12/13, C: ran full) the runs' renders can go elsewhere (the user: the NAS test folder): RG_RUNS. Snapshots, baseline and code stay under ROOT
@@ -42,7 +42,7 @@ RUNS = Path(os.environ["RG_RUNS"]) if os.environ.get("RG_RUNS") else ROOT / "run
 BASE = ROOT / "baseline"
 PASSED = ROOT / "passed"
 APP = os.environ.get("DIAP_APP", "") or r"C:\Program Files\Diap\app"
-MODEL_SOURCES = [APP, r"C:\DIAP_Test\iwaly_batch\code_code_j2825b"]
+MODEL_SOURCES = [APP, r"Y:\DIAP_TEST\PC\DIAP_Test\iwaly_batch\code_code_j2825b"]
 
 SAME_LEVEL = 1.0          # 8-bit levels: rounding of the 10-bit file and of the filters
 PRESENT_MIN = 0.6         # a person's retouch on a frame at least this share of the approved one's ...
@@ -90,7 +90,7 @@ def setup_code(tag: str) -> Path:
         tmp.rename(code)
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["CONTOUR_NO_UPDATE"] = "1"
-    sys.path.insert(0, r"C:\DIAP_Test\worker")
+    sys.path.insert(0, r"Y:\DIAP_TEST\PC\DIAP_Test\worker")
     try:
         import cudapath
         cudapath.setup()

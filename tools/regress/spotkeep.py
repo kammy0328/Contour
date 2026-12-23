@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(r"C:\DIAP_Test\regress")
+ROOT = Path(r"Y:\DIAP_TEST\PC\DIAP_Test\regress")
 sys.path.insert(0, str(ROOT))
 import rg  # noqa: E402
 

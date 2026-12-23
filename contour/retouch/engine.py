@@ -11942,6 +11942,7 @@ FINAL_BUMP_BUSY = 0.38      # share of a ring round it that may hold other light
 # width), twice the largest small bump; the spot finder saw it only weakly, being no darker than the skin) the raised-spot fill looks also for
 # large ones: (size, top, light, shade) as FINAL_BUMP_SIZE, _TOP, _LIGHT[0], _SHADE, stronger in light and shade than the small. None: off
 FINAL_BUMP_BIG = (0.07, 0.065, 0.09, 0.09)
+FINAL_BUMP_BIG_LIFT = 0.06    # (12/23) luma: the soft cap of what the fill lightens on a large raised spot's shade side (BUMP_LIFT_CAP for the small)
 FINAL_BUMP_MAXLIGHT = 0.30         # brighter than this: a glint, left
 FINAL_LONG = 0.0           # 0..1: long straight thin dark lines (an arm's outline, hair strands, a strap's shadow) inside an armpit zone or on the body's skin are given back in full
 FINAL_LONG_SPAN = 0.30
@@ -14965,11 +14966,13 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
             breg_ = spot_reg if (FINAL_BUMP_EDGE is None or skin is None) else skin       # (FINAL_BUMP_EDGE: the skin mask only)
             if kbump_ > 1e-4 and breg_ is not None and job.wf_src > 0:
                 bb = _final_bumps(Y0, breg_, wf, lmY, Y)
+                bigm_ = None
                 if FINAL_BUMP_BIG:
                     try:
                         bb2_ = _final_bumps(Y0, breg_, wf, lmY, Y, big=True)
                         if bb2_ is not None:
-                            bb = bb2_ if bb is None else (np.maximum(bb[0], bb2_[0]), np.where(bb2_[0] > bb[0], bb2_[1], bb[1]))
+                            bigm_ = np.clip(bb2_[0], 0, 1).astype(np.float32)
+                            bb = bb2_ if bb is None else (np.maximum(bb[0], bb2_[0]), np.where(bb2_[0] >= bb[0], bb2_[1], bb[1]))
                     except Exception:
                         import traceback
                         traceback.print_exc()
@@ -15000,6 +15003,10 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                     if BUMP_LIFT_CAP is not None:
                         # what the fill lightens (a bump's shade side) softly capped: a pit is a few levels deep, a dark thing it lifted far is no pit
                         cl_ = float(BUMP_LIFT_CAP)
+                        if bigm_ is not None and FINAL_BUMP_BIG_LIFT:
+                            # (12/23, BEEP c038 f43: a large pimple's shade side lies 13 levels under the skin; capped at 5 it stayed) a large raised
+                            # spot's shade is lifted further
+                            cl_ = cl_ + (float(FINAL_BUMP_BIG_LIFT) - cl_) * np.clip(bigm_, 0, 1)
                         dbf_ = np.where(dbf_ > 0, cl_ * np.tanh(dbf_ / cl_), dbf_)
                     if BUMP_FLOOR is not None:
                         # (BUMP_FLOOR, 12/19 ILLIT c019 f15 "Fix 3 texture에서 문제가 보이잖아": bumps the texture levelling had already taken out were
@@ -15011,6 +15018,14 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                             # the skin round it: knobs and pits narrower than kf_ taken out (opened, then closed), lightly smoothed
                             ref_ = cv2.morphologyEx(cv2.morphologyEx(Y.astype(np.float32), cv2.MORPH_OPEN, sf_), cv2.MORPH_CLOSE, sf_)
                             ref_ = cv2.GaussianBlur(ref_, (0, 0), max(1.0, kf_ / 6.0)) - float(BUMP_FLOOR[1])
+                            if bigm_ is not None:
+                                # (12/23, BEEP c038 f43) a large raised spot's top is wider than the small bumps' opening: the skin round it is
+                                # found with an opening of its own size (with the small one it held the top as the skin and the top stayed)
+                                kb_ = max(3, int(round(float(FINAL_BUMP_BIG[0]) * wf)) | 1)
+                                sb2_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb_, kb_))
+                                rb_ = cv2.morphologyEx(cv2.morphologyEx(Y.astype(np.float32), cv2.MORPH_OPEN, sb2_), cv2.MORPH_CLOSE, sb2_)
+                                rb_ = cv2.GaussianBlur(rb_, (0, 0), max(1.0, kb_ / 6.0)) - float(BUMP_FLOOR[1])
+                                ref_ = ref_ + np.clip(bigm_, 0, 1) * (rb_ - ref_)
                             # and what it lightens (the bump's shade side) up to that skin, not above: a bump already levelled is left as it is
                             dbf_ = np.where(dbf_ < 0, np.maximum(dbf_, np.minimum(0.0, ref_ - Y)),
                                             np.minimum(dbf_, np.maximum(0.0, ref_ + 2.0 * float(BUMP_FLOOR[1]) - Y)))
