@@ -262,5 +262,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "jawshade-1210 (1.38.3 + JAW_SHADE_KEEP, 기본 꺼짐) R43b 64케이스 전부 동일 (12/10)"
+ },
+ {
+  "tree": "aaa8ad606d0a",
+  "code": "m105",
+  "run": "R54_1224",
+  "at": "2026-12-24 16:17:58",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.39.0 (scan-speed-1223): R54 64케이스, 사용자 승인 (12/24)"
  }
 ]
