@@ -11934,6 +11934,9 @@ FINAL_NOSE_HF = 0.05      # of the change finer than FINAL_NOSE_SIG, the part be
                            # nose (a wing's crease) the retouch smoothed comes back whole, so no light seam is left beside it (c029 f4)
 FINAL_MOLE = 1.0           # 0..1: small dark round spots that are not redder than the skin round them (moles), found on the picture as it came in, are given back
 FINAL_MOLE_DEPTH = (0.09, 0.14)   # a candidate from the first, kept when its darkest point is past the second (relative to the skin round it)
+# (12/24, ILLIT c053: the mole on the nose, 0.10 deep and 5 px wide, down by a third: until 1.38.4 the nose's give-back (FINAL_NOSE_HF, FINAL_NOSE_WING)
+# had kept what is that shallow there) on the nose a mole counts from the first depth, soft, whole from the second. None: as anywhere
+FINAL_MOLE_NOSE = (0.055, 0.08)
 FINAL_MOLE_RED = 0.012     # its median Cr over the skin round it at most this (redder: a pimple's mark, which goes)
 FINAL_MOLE_AGREE = 2.0     # > 0: a mole is one through the shot. Each frame's detection carries what it takes for moles ("mole", asked
                            # FINAL_MOLE_VOTE of the depth), steadied with the other score maps (what the frames beside lack is taken down); the
@@ -12281,9 +12284,9 @@ def _alone(cen: np.ndarray, ids: list, wf: float, iso: float) -> list:
 
 
 def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.ndarray] = None,
-                 depth: Optional[Tuple[float, float]] = None) -> Optional[np.ndarray]:
+                 depth: Optional[Tuple[float, float]] = None, soft: bool = False) -> Optional[np.ndarray]:
     """0..1: moles on the picture as it came in (Y0, Cr0 at Y's size), inside region (> 0.5): small, round, alone, FINAL_MOLE_DEPTH darker than the skin round them,
-    not redder than it (a pimple's mark is)."""
+    not redder than it (a pimple's mark is). soft: each by how far its depth lies between the two, not only those past the second."""
     dp0, dp1 = FINAL_MOLE_DEPTH if depth is None else depth
     r = _roi(region, int(0.05 * wf) + 6)
     if r is None:
@@ -12304,18 +12307,22 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
     cr = Cr0[y0:y1, x0:x1].astype(np.float32)
     crd = cv2.GaussianBlur(cr, (0, 0), 1.2) - cv2.GaussianBlur(cr, (0, 0), max(2.0, 0.03 * wf))
     ok = []
+    wt = np.zeros(n, np.float32)
     for i in range(1, n):
         w_, h_, a_ = st[i, 2], st[i, 3], st[i, 4]
         if max(w_, h_) > FINAL_MOLE_SIZE * wf or a_ < 3 or max(w_, h_) > 2.5 * max(1, min(w_, h_)):
             continue
         box, sel = _comp(lab, st, i)
-        if float(bh[box][sel].max()) < dp1 or float(np.median(crd[box][sel])) > FINAL_MOLE_RED:
+        top_ = float(bh[box][sel].max())
+        if top_ < (dp0 if soft else dp1) or float(np.median(crd[box][sel])) > FINAL_MOLE_RED:
             continue
         ok.append(i)
+        wt[i] = min(1.0, (top_ - dp0) / max(dp1 - dp0, 1e-6)) if soft else 1.0
     keep = _alone(cen, ok, wf, FINAL_MOLE_ALONE)
     if not keep:
         return None
-    m = np.isin(lab, keep).astype(np.uint8)
+    m = np.isin(lab, keep)
+    m = (wt[lab] * m).astype(np.float32) if soft else m.astype(np.uint8)
     k = max(3, int(round(0.008 * wf)) | 1)
     m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(np.float32)
     out = np.zeros(Y0.shape, np.float32)
@@ -15042,6 +15049,12 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                 ag_ = _mole_agree(job, rf, (hY, wY), wf) if mm is not None else None
                 if ag_ is not None and ag_.shape == mm.shape:
                     mm = mm * ag_
+                if FINAL_MOLE_NOSE and lmY is not None:
+                    nz_ = _nose_area(lmY, (hY, wY), wf)
+                    if nz_ is not None:
+                        mn_ = _final_moles(Y0, Cr0Y, (nz_ * (spot_reg > 0.5)).astype(np.float32), wf, lmY, depth=FINAL_MOLE_NOSE, soft=True)
+                        if mn_ is not None:
+                            mm = mn_ * nz_ if mm is None else np.maximum(mm, mn_ * nz_)
                 fk_ = marks.get(id(job)) if marks else None
                 if mm is not None and fk_ is not None and fk_.shape == mm.shape:
                     mm = mm * (1.0 - np.clip(cv2.dilate(fk_, np.ones((3, 3), np.uint8)) * 1.5, 0.0, 1.0))
