@@ -13096,8 +13096,11 @@ HAIR_GATE_BROW_LINES = (15.0, 0.6, 0.04)
 # dash with cut ends: a dark line that runs into the lashes was taken for a strand that runs into the hair, HAIR_GATE_JOINED) HAIR_GATE_LID_LINES:
 # (degrees, of the face width from, to): in the band under each eye, [1]..[2] under the lower lid's landmarks, a line running along the lid (within
 # [0] degrees of the eye's own axis) is no strand: none of the gate there. A strand hanging over the cheek falls across the lid and is still given
-# back. None: as before
-HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13)
+# back. None: as before. (12/25, R55, BEEP c023: a deep shade under the eye, 38 levels lifted, came out as a flat grey patch) [3]: levels: the gate
+# lets through at most this much of the retouch along the lid: a faint line is taken whole, a deep one is lightened by this and keeps its shape
+# (WANNA GO 030: a green bar before the face, just under the eye, left a green smear on the skin beside it) [4]..[5]: levels: where the retouch
+# turned the colour by more than this it is another thing's edge, no line of the lid (a lid's line changes by 1 to 3)
+HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13, 15.0, 4.0, 7.0)
 HAIR_GATE_SHADE = (0.03, 0.06, 25.0, 45.0, 0.7, 0.5)   # (12/23) the colour gate only where it is also textured (fine structure / its blur, [0]..[1]), or of a
                              # hue [2]..[3] degrees off, or darker than [4]..[5] of the skin: skin in shade is none of these. None: as before
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
@@ -13670,7 +13673,7 @@ def _brow_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r, skin: Optiona
 
 def _lid_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[np.ndarray]:
     """(HAIR_GATE_LID_LINES) 0..1 on r's piece: the lines that run along the lower lids, in the band under each eye"""
-    tol, b0, b1 = (float(v) for v in HAIR_GATE_LID_LINES)
+    tol, b0, b1 = (float(v) for v in HAIR_GATE_LID_LINES[:3])
     L = np.asarray(face, np.float64)[:, :2] * y_per
     if L.shape[0] < 68 or not np.isfinite(L[36:48]).all():
         return None
@@ -13704,6 +13707,21 @@ def _lid_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[np
         w = z * _ss(float(np.cos(np.radians(tol + 15.0))), float(np.cos(np.radians(tol))), gu)
         out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], w)
     return out if float(out.max()) > 0.02 else None
+
+
+def _lid_limits(ll: np.ndarray, dY: np.ndarray, dCb: np.ndarray, dCr: np.ndarray, wfc: float) -> np.ndarray:
+    """(HAIR_GATE_LID_LINES [3]..[5]) the lids' lines, less where the retouch lifted more than the cap or turned the colour"""
+    c = HAIR_GATE_LID_LINES
+    s = max(1.0, 0.004 * wfc)
+    if len(c) > 3 and c[3]:
+        dl = cv2.GaussianBlur(np.abs(dY).astype(np.float32) * 255.0, (0, 0), s)
+        ll = ll * np.minimum(1.0, float(c[3]) / np.maximum(dl, float(c[3])))
+    if len(c) > 5:
+        dc = cv2.GaussianBlur(np.hypot(dCb, dCr).astype(np.float32) * 255.0, (0, 0), s)
+        rc = max(1, int(round(0.015 * wfc)))
+        dc = cv2.dilate(dc, np.ones((2 * rc + 1, 2 * rc + 1), np.uint8))
+        ll = ll * (1.0 - cv2.GaussianBlur(_ss(float(c[4]), float(c[5]), dc), (0, 0), max(1.0, 0.5 * rc)))
+    return ll.astype(np.float32)
 
 
 def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=None, dY0=None):
@@ -13806,6 +13824,8 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                 ll_ = _lid_lines(Y0, job.face, y_per_src, wf, (int(c0 * ry_), int(round(c1 * ry_)), int(d0 * rx_), int(round(d1 * rx_))))
                 if ll_ is not None:
                     ll_ = cv2.resize(ll_, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+                    dYc_ = cv2.resize(Y - Y0, (wC, hC), interpolation=cv2.INTER_AREA) if (hC, wC) != (hY, wY) else Y - Y0
+                    ll_ = _lid_limits(ll_, dYc_[c0:c1, d0:d1], (Cb - Cb0)[c0:c1, d0:d1], (Cr - Cr0)[c0:c1, d0:d1], wf * wC / wY)
                     g = g * (1.0 - ll_)
                     if gj_ is not None and gj_.shape == g.shape:
                         gj_ = gj_ * (1.0 - ll_)

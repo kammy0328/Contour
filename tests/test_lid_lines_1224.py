@@ -29,3 +29,22 @@ def test_no_face_none():
     L = _face()
     L[36:48] = np.nan
     assert E._lid_lines(np.full((800, 800), 0.6, np.float32), L, 1.0, WF, (0, 800, 0, 800)) is None
+
+
+def test_a_deep_shade_is_lifted_by_the_cap_only():
+    """(12/25, R55, BEEP c023) 38 levels lifted under the eye made a flat patch; a faint line (ILLIT c025, 13) is taken whole"""
+    ll, z = np.ones((200, 200), np.float32), np.zeros((200, 200), np.float32)
+    cap = E.HAIR_GATE_LID_LINES[3]
+    deep = E._lid_limits(ll, z + 38 / 255.0, z, z, WF)
+    assert abs(float(deep[100, 100]) * 38 - cap) < 0.5
+    assert float(E._lid_limits(ll, z + 13 / 255.0, z, z, WF).min()) > 0.99
+
+
+def test_another_colours_edge_is_no_lid_line():
+    """(WANNA GO 030) a green bar before the face: its colour smeared into the skin is given back"""
+    ll, z = np.ones((300, 300), np.float32), np.zeros((300, 300), np.float32)
+    cb = z.copy()
+    cb[140:160] = 20 / 255.0
+    w = E._lid_limits(ll, z, cb, z, WF)
+    assert float(w[150].max()) < 0.05 and float(w[40].min()) > 0.95
+    assert float(E._lid_limits(ll, z, z + 3 / 255.0, z, WF).min()) > 0.99       # what a lid's own line changes by
