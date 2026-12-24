@@ -10902,7 +10902,10 @@ def _mouth_spots(Y: np.ndarray, zone: np.ndarray, wf: float, k: float) -> np.nda
 # finer than "fine" px kept, the change at most "cap" of white, by the 요철 slider times "k".
 # A cut's switch: None = off.
 UNDER_NOSE = None
-UNDER_NOSE_ON = dict(whole=True, D=0.02, fine=0.8, cap=0.05, k=1.0, grow=0.02, nose=0.012, lip=0.006, feather=0.015, smooth=0.004)
+# (12/24, ZB1 016 / 039 with 1.39: the philtrum's groove and its lit ridge taken flat. Until then the nose's give-back, FINAL_NOSE, wider at the time,
+# had covered it) "philtrum": (share, grow): on the groove and its ridges, from the nose's base to the lip's bow, that share of the change is left out:
+# they are the lip's own shape, as wide as the bumps that are taken beside them. None = as before
+UNDER_NOSE_ON = dict(whole=True, D=0.02, fine=0.8, cap=0.05, k=1.0, grow=0.02, nose=0.012, lip=0.006, feather=0.015, smooth=0.004, philtrum=(0.95, 0.02))
 
 
 def _under_nose_cfg() -> dict:
@@ -10957,6 +10960,17 @@ def under_nose_zone(L: np.ndarray, shape, wf: float, c: Optional[dict] = None) -
     return out
 
 
+def _philtrum(L: np.ndarray, shape, wf: float, grow: float) -> Optional[np.ndarray]:
+    """(UNDER_NOSE "philtrum") 0..1: the groove and its two ridges, from the nose's base (32..34) to the lip's bow (50..52), grown"""
+    if not np.isfinite(L[[32, 33, 34, 50, 51, 52]]).all():
+        return None
+    P = L[[32, 33, 34, 52, 51, 50]]
+    z = np.zeros(shape, np.uint8)
+    cv2.fillPoly(z, [np.round(P).astype(np.int32)], 255)
+    z = _grow(z, float(grow) * wf)
+    return cv2.GaussianBlur((z > 0).astype(np.float32), (0, 0), max(1.0, 0.01 * wf))
+
+
 def _under_nose(Y: np.ndarray, job, shape, y_per_src: float, wf: float, k: float, M) -> np.ndarray:
     """UNDER_NOSE on Y (see under_nose_zone)."""
     c = _under_nose_cfg()
@@ -10972,6 +10986,10 @@ def _under_nose(Y: np.ndarray, job, shape, y_per_src: float, wf: float, k: float
         sk = np.clip(M(job.masks["skin"], shape).astype(np.float32), 0, 1)
     if sk is not None:
         z = z * sk
+    if c.get("philtrum"):
+        ph = _philtrum(L, shape, wf, float(c["philtrum"][1]))
+        if ph is not None:
+            z = z * (1.0 - float(c["philtrum"][0]) * ph)
     kk = float(k) * float(c["k"])
     if float(z.max()) < 0.02 or kk <= 1e-4:
         return Y

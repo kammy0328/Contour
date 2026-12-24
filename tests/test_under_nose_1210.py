@@ -53,6 +53,7 @@ def test_bumps_there_levelled_and_off_by_default(monkeypatch):
     Y += rs.normal(0, 0.002, Y.shape).astype(np.float32)
     M = lambda m, sh: m
     assert E.UNDER_NOSE is None
+    monkeypatch.setattr(E, "UNDER_NOSE", {"philtrum": None})        # (the bumps here lie on the groove, held since 12/24)
     j = _job(L, {"bumps": 1.0})
     out = E._under_nose(Y, j, Y.shape, 1.0, 240.0, 1.0, M)
     bump = lambda a: float(np.mean([a[y, x] for x, y in pts]) - 0.5)
@@ -60,3 +61,29 @@ def test_bumps_there_levelled_and_off_by_default(monkeypatch):
     far = (50, 50)
     assert out[far[1], far[0]] == Y[far[1], far[0]]
     assert np.array_equal(out[:150], Y[:150])
+
+
+def test_philtrum_kept_bumps_taken():
+    """(12/24, ZB1 016 / 039) the groove from the nose's base to the lip's bow is the lip's shape: left, the bumps beside it taken"""
+    import types
+    wf = 1000.0
+    L = np.zeros((68, 2), np.float32)
+    L[27:31] = [(500, 200), (500, 240), (500, 280), (500, 320)]
+    L[31:36] = [(420, 340), (460, 350), (500, 355), (540, 350), (580, 340)]
+    L[48:55] = [(340, 480), (400, 465), (460, 455), (500, 460), (540, 455), (600, 465), (660, 480)]
+    L[60:65] = [(360, 485), (440, 485), (500, 487), (560, 485), (640, 485)]
+    Y = np.full((700, 1000), 0.5, np.float32)
+    cv2.line(Y, (500, 365), (500, 440), 0.45, 9)           # the groove
+    cv2.circle(Y, (400, 410), 4, 0.55, -1)                 # a bump beside it
+    Y = cv2.GaussianBlur(Y, (0, 0), 1.5)
+    job = types.SimpleNamespace(face=L, masks={})
+    old = E.UNDER_NOSE
+    try:
+        E.UNDER_NOSE = {}
+        a = E._under_nose(Y, job, Y.shape, 1.0, wf, 1.0, None)
+        E.UNDER_NOSE = {"philtrum": None}
+        b = E._under_nose(Y, job, Y.shape, 1.0, wf, 1.0, None)
+    finally:
+        E.UNDER_NOSE = old
+    assert abs(float(a[400, 500] - Y[400, 500])) < 0.006 < 0.02 < abs(float(b[400, 500] - Y[400, 500]))
+    assert float(Y[410, 400] - a[410, 400]) > 0.02
