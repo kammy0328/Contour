@@ -13067,6 +13067,12 @@ HAIR_GATE_EDGES = (2.0, 3.5, 0.35, 0.6)   # (12/18 root fix: a default again, wi
 # running across the face (its gradient within [0] degrees of the face's up axis), [2] of the face width inside the skin's edge, is no strand: none of the gate there. A fringe falls down the
 # forehead and is still given back. None: as before
 HAIR_GATE_BROW_LINES = (15.0, 0.6, 0.04)
+# (12/24, ILLIT c025 f324 in 4:4:4: the darkest stretch of the line under the eye, lifted by BAG_LINE on either side of it, was given back as a brown
+# dash with cut ends: a dark line that runs into the lashes was taken for a strand that runs into the hair, HAIR_GATE_JOINED) HAIR_GATE_LID_LINES:
+# (degrees, of the face width from, to): in the band under each eye, [1]..[2] under the lower lid's landmarks, a line running along the lid (within
+# [0] degrees of the eye's own axis) is no strand: none of the gate there. A strand hanging over the cheek falls across the lid and is still given
+# back. None: as before
+HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13)
 HAIR_GATE_SHADE = (0.03, 0.06, 25.0, 45.0, 0.7, 0.5)   # (12/23) the colour gate only where it is also textured (fine structure / its blur, [0]..[1]), or of a
                              # hue [2]..[3] degrees off, or darker than [4]..[5] of the skin: skin in shade is none of these. None: as before
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
@@ -13637,6 +13643,44 @@ def _brow_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r, skin: Optiona
     return out.astype(np.float32)
 
 
+def _lid_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[np.ndarray]:
+    """(HAIR_GATE_LID_LINES) 0..1 on r's piece: the lines that run along the lower lids, in the band under each eye"""
+    tol, b0, b1 = (float(v) for v in HAIR_GATE_LID_LINES)
+    L = np.asarray(face, np.float64)[:, :2] * y_per
+    if L.shape[0] < 68 or not np.isfinite(L[36:48]).all():
+        return None
+    c0, c1, d0, d1 = r
+    out = np.zeros((c1 - c0, d1 - d0), np.float32)
+    sj = max(1.5, 0.012 * wfc)
+    for lo, (e0, e1) in (([36, 41, 40, 39], (36, 39)), ([42, 47, 46, 45], (42, 45))):
+        ax = L[e1] - L[e0]
+        n_ = float(np.hypot(*ax))
+        if n_ < 0.06 * wfc:                                   # (an eye seen from the side: no lid to follow)
+            continue
+        ax = ax / n_
+        dn = np.array([-ax[1], ax[0]])
+        if float(np.dot(dn, L[8] - L[27])) < 0:
+            dn = -dn
+        P = L[lo]
+        poly = np.vstack([P + dn * b0 * wfc, (P + dn * b1 * wfc)[::-1]]) - [d0, c0]
+        pad = int(4 * sj + 0.03 * wfc) + 4
+        x0, y0 = np.maximum(np.floor(poly.min(0)).astype(int) - pad, 0)
+        x1, y1 = np.minimum(np.ceil(poly.max(0)).astype(int) + pad, [out.shape[1], out.shape[0]])
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            continue
+        z = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillPoly(z, [np.round(poly - [x0, y0]).astype(np.int32)], 1)
+        z = cv2.GaussianBlur(z.astype(np.float32), (0, 0), max(1.0, 0.006 * wfc))
+        Yw = cv2.GaussianBlur(Ys[c0 + y0:c0 + y1, d0 + x0:d0 + x1].astype(np.float32), (0, 0), max(1.0, 0.004 * wfc))
+        gx, gy = cv2.Sobel(Yw, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(Yw, cv2.CV_32F, 0, 1, ksize=3)
+        jxx, jyy, jxy = (cv2.GaussianBlur(a, (0, 0), sj) for a in (gx * gx, gy * gy, gx * gy))
+        th = 0.5 * np.arctan2(2.0 * jxy, jxx - jyy)
+        gu = np.abs(np.cos(th) * dn[0] + np.sin(th) * dn[1])              # 1 = a line along the lid
+        w = z * _ss(float(np.cos(np.radians(tol + 15.0))), float(np.cos(np.radians(tol))), gu)
+        out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], w)
+    return out if float(out.max()) > 0.02 else None
+
+
 def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=None, dY0=None):
     """HAIR_GATE: every face's retouch given back where the colour is not its skin's (see the constant)."""
     hY, wY = Y.shape
@@ -13731,6 +13775,19 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                 import traceback
                 traceback.print_exc()
                 bl_ = None
+        if HAIR_GATE_LID_LINES and job.face is not None:
+            try:
+                ry_, rx_ = hY / float(hC), wY / float(wC)
+                ll_ = _lid_lines(Y0, job.face, y_per_src, wf, (int(c0 * ry_), int(round(c1 * ry_)), int(d0 * rx_), int(round(d1 * rx_))))
+                if ll_ is not None:
+                    ll_ = cv2.resize(ll_, (d1 - d0, c1 - c0), interpolation=cv2.INTER_AREA)
+                    g = g * (1.0 - ll_)
+                    if gj_ is not None and gj_.shape == g.shape:
+                        gj_ = gj_ * (1.0 - ll_)
+                    bl_ = ll_ if bl_ is None else np.maximum(bl_, ll_)
+            except Exception:
+                import traceback
+                traceback.print_exc()
         if HAIR_GATE_STRANDS:
             try:
                 wfc = wf * wC / wY
