@@ -11942,11 +11942,12 @@ FINAL_BUMP_BUSY = 0.38      # share of a ring round it that may hold other light
 # width), twice the largest small bump; the spot finder saw it only weakly, being no darker than the skin) the raised-spot fill looks also for
 # large ones: (size, top, light, shade) as FINAL_BUMP_SIZE, _TOP, _LIGHT[0], _SHADE, stronger in light and shade than the small. None: off
 FINAL_BUMP_BIG = (0.07, 0.065, 0.09, 0.09)
-FINAL_BUMP_BIG_LIFT = 0.03    # (12/23) luma: the soft cap of what the fill lightens on a large raised spot's shade side (BUMP_LIFT_CAP for the small). (12/24) 0.06 drew a thin line with a pale sliver along a soft nose-side shadow (BEEP c023 f4); 0.03 still takes the c038 f43 pimple, 0.025 leaves its mark
-# (12/23, BEEP c087 f32/f34: pale patches at the nose's outline and a shadow's edge) the large spots' own floor and lift fade out where the skin
-# slopes steeply over the spot's size (an outline or a shadow's edge, which the large opening and closing take for a dip): (from, to) of that
-# slope (luma change over FINAL_BUMP_BIG[0] of the face width, over the skin level). a pimple's shade (c038 f43) lies about 0.2 to 0.35, the outlines and edges 0.4 to 1.2
-FINAL_BUMP_BIG_EDGE = (0.3, 0.45)
+FINAL_BUMP_BIG_LIFT = 0.06    # (12/23) luma: the soft cap of what the fill lightens on a large raised spot's shade side (BUMP_LIFT_CAP for the small)
+# (12/24, BEEP c038 against c087 f32/f34 and c023 f3/f4: pale patches and a thin line on outlines and soft shadow edges) the large spots' own floor
+# and lift only where the spot is a fine bump: its relief (top to shade of a band-passed luma, over the skin level) at a fine scale over that at
+# a coarse one. A pimple's is strongest fine (c038 f41-45: 2.0 to 3.6), an outline's or a shadow's edge grows with the scale (0.6 to 0.95).
+# (fine inner, fine outer, coarse inner, coarse outer: sigmas in face widths; ratio from, to). A spot below 'from' is as it was before
+FINAL_BUMP_BIG_FINE = (0.004, 0.012, 0.012, 0.03, 1.2, 1.7)
 FINAL_BUMP_MAXLIGHT = 0.30         # brighter than this: a glint, left
 FINAL_LONG = 0.0           # 0..1: long straight thin dark lines (an arm's outline, hair strands, a strap's shadow) inside an armpit zone or on the body's skin are given back in full
 FINAL_LONG_SPAN = 0.30
@@ -12312,25 +12313,28 @@ def _fb_params(big: bool):
     return FINAL_BUMP_SIZE, FINAL_BUMP_TOP, FINAL_BUMP_LIGHT, FINAL_BUMP_SHADE
 
 
-def _big_bump_calm(Y0: np.ndarray, m: np.ndarray, wf: float) -> np.ndarray:
-    """1 where the skin under the large raised spots' mask m is calm at their size, fading to 0 where it slopes steeply (an outline, a shadow's
-    edge: FINAL_BUMP_BIG_EDGE); 1 outside m's box."""
-    out = np.ones(m.shape, np.float32)
-    ys, xs = np.nonzero(m > 1e-3)
-    if ys.size == 0:
-        return out
-    kb = max(3, int(round(float(FINAL_BUMP_BIG[0]) * wf)) | 1)
-    pad = 2 * kb
-    y0, y1 = max(0, int(ys.min()) - pad), min(m.shape[0], int(ys.max()) + pad + 1)
-    x0, x1 = max(0, int(xs.min()) - pad), min(m.shape[1], int(xs.max()) + pad + 1)
-    roi = Y0[y0:y1, x0:x1].astype(np.float32)
-    base = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.03 * wf)) + 0.02
-    g = cv2.GaussianBlur(roi, (0, 0), kb / 2.0)
-    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3) / 8.0
-    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3) / 8.0
-    sl = np.hypot(gx, gy) * kb / base
-    a, b = float(FINAL_BUMP_BIG_EDGE[0]), float(FINAL_BUMP_BIG_EDGE[1])
-    out[y0:y1, x0:x1] = 1.0 - np.clip((sl - a) / max(1e-6, b - a), 0.0, 1.0)
+def _big_bump_fine(Y0: np.ndarray, m: np.ndarray, wf: float) -> np.ndarray:
+    """1 on the large raised spots (connected parts of the mask m) whose relief is a fine bump, 0 on those that are part of a larger form (an
+    outline, a shadow's edge), between by FINAL_BUMP_BIG_FINE; 0 where m is."""
+    out = np.zeros(m.shape, np.float32)
+    n, lab, st, _c = cv2.connectedComponentsWithStats((m > 1e-3).astype(np.uint8))
+    a0, a1, b0, b1, lo, hi = (float(v) for v in FINAL_BUMP_BIG_FINE)
+    pad = int(np.ceil(3.0 * max(b1, 0.05) * wf)) + 2
+    for i in range(1, n):
+        x, y, w, h = (int(v) for v in st[i, :4])
+        y0, y1, x0, x1 = max(0, y - pad), min(m.shape[0], y + h + pad), max(0, x - pad), min(m.shape[1], x + w + pad)
+        roi = Y0[y0:y1, x0:x1].astype(np.float32)
+        c = lab[y0:y1, x0:x1] == i
+        core = c & (m[y0:y1, x0:x1] > 0.3)
+        if int(core.sum()) < 4:
+            continue
+        base = cv2.GaussianBlur(roi, (0, 0), max(2.0, 0.05 * wf)) + 0.02
+
+        def relief(s0, s1):
+            d = (cv2.GaussianBlur(roi, (0, 0), max(0.6, s0 * wf)) - cv2.GaussianBlur(roi, (0, 0), max(0.8, s1 * wf))) / base
+            return float(d[core].max() - d[core].min())
+        r = relief(a0, a1) / max(relief(b0, b1), 1e-4)
+        out[y0:y1, x0:x1][c] = min(1.0, max(0.0, (r - lo) / max(1e-6, hi - lo)))
     return out
 
 
@@ -14998,9 +15002,13 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                         bb2_ = _final_bumps(Y0, breg_, wf, lmY, Y, big=True)
                         if bb2_ is not None:
                             bigm_ = np.clip(bb2_[0], 0, 1).astype(np.float32)
-                            if FINAL_BUMP_BIG_EDGE:
-                                bigm_ = bigm_ * _big_bump_calm(Y0, bigm_, wf)
-                            bb = bb2_ if bb is None else (np.maximum(bb[0], bb2_[0]), np.where(bb2_[0] >= bb[0], bb2_[1], bb[1]))
+                            fine_ = _big_bump_fine(Y0, bigm_, wf) if FINAL_BUMP_BIG_FINE else np.ones_like(bigm_)
+                            bigm_ = bigm_ * fine_
+                            if bb is None:
+                                bb = bb2_
+                            else:
+                                own_ = (bb2_[0] > bb[0]) | ((bb2_[0] >= bb[0]) & (fine_ > 0.5))      # a pimple's own fill also where the small pass marks it as much
+                                bb = (np.maximum(bb[0], bb2_[0]), np.where(own_, bb2_[1], bb[1]))
                     except Exception:
                         import traceback
                         traceback.print_exc()
