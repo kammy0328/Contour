@@ -208,7 +208,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         mm = np.zeros((max(1, n), H, W), np.uint16)
     else:
         tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%d_%x.tmp" % (os.getpid(), id(tracker)))
-        mm = np.memmap(str(tmp), dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
+        from ..core.proxy import FrameArray
+        mm = FrameArray(tmp, dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
     got = 0
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
@@ -231,8 +232,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         return cv2.resize(c, (ws, hs), interpolation=cv2.INTER_AREA) if c.shape != (hs, ws) else c
     for t in range(a, b):
         if cancel and cancel():
-            del mm
             if tmp is not None:
+                mm.close()
                 tmp.unlink(missing_ok=True)
             return None
         tr0_ = time.time()
@@ -354,7 +355,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     dropped: List[dict] = []
 
     def frame_y(q):
-        return mm[q - a] if a <= q < b_ else None
+        if not a <= q < b_:
+            return None
+        return mm[q - a] if tmp is None else mm.frame(q - a)        # (from the file: only the rows of the piece looked at)
     for pid in sorted(persons):
         try:
             i0 = st.index(pid)
@@ -497,6 +500,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 pool_.shutdown(wait=True, cancel_futures=True)
     if LID_AUTO and lids:
         _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel, level)
+    if tmp is not None:
+        mm.close()
     del mm
     try:
         if tmp is not None:
