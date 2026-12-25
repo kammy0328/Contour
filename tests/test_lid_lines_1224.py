@@ -71,3 +71,17 @@ def test_a_strand_from_the_hair_along_the_lid_is_kept():
     assert a is not None and float(a[y, x1 - 20]) > 0.9 and float(a[y + 60, x1 - 20]) < 0.05
     line[:, :62] = 0.5
     assert E._lid_hair(line, np.ones_like(skin), L, 1.0, WF, r, ll) is None
+
+
+def test_a_strands_faint_end_is_the_strand():
+    """(12/25, IWALY JM_#4) CREASE_HAIR_TAIL: what goes on from a strand, fainter and as thin, is its end; a line apart from it or a patch is not"""
+    hj = np.zeros((300, 400), bool)
+    hj[100:106, 20:120] = True
+    bn, z = np.zeros((300, 400), np.float32), np.zeros((300, 400), np.uint8)
+    bn[101:104, 120:260] = 0.01                     # its end
+    bn[200:203, 50:300] = 0.01                      # a line apart
+    t = E._strand_tail(hj, bn, z, None, 0.6, 6.0)
+    assert t is not None and t[102, 200] == 1 and t[201, 100] == 0
+    bn[:] = 0
+    bn[90:200, 119:260] = 0.01                      # a patch
+    assert E._strand_tail(hj, bn, z, None, 0.6, 6.0) is None

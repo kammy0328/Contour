@@ -11462,6 +11462,10 @@ CREASE_HAIR_TEX = (0.10, 0.025)
 CREASE_HAIR_MASS = 8.0
 # (12/23, BEEP c046) a strand joined to hair is at least this many line widths long (0: any, as before)
 CREASE_HAIR_LONG = 3.0
+# (12/25, IWALY JM_#4: a single strand across the cheek kept down to the middle and gone from there to the lips: its end is fainter than a line asked
+# for) a strand goes on as long as a fainter line does without a gap: what is joined to a strand and darker by [0] of the skin's level (0.035
+# elsewhere), at least [1] line widths long and on average no wider than [2] of them, is its end. None: as before
+CREASE_HAIR_TAIL = (0.008, 10.0, 1.2)
 
 
 def feat_dark(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optional[np.ndarray]:
@@ -11476,6 +11480,22 @@ def feat_dark(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optio
         cv2.fillConvexPoly(out, np.round(cv2.convexHull(L[a:b])).astype(np.int32), 1)
     k = max(3, int(round(0.05 * wf)) | 1)          # (wf: in the plane's px, as the zones take it)
     return cv2.dilate(out, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+
+
+def _strand_tail(hj: np.ndarray, bn: np.ndarray, mass: np.ndarray, feat, lvl: float, width: float) -> Optional[np.ndarray]:
+    """(CREASE_HAIR_TAIL) the faint ends of the strands hj (0/1): 0/1 at its shape, None: none"""
+    k0, long_, wide = (float(v) for v in CREASE_HAIR_TAIL)
+    faint = (bn > k0 * lvl) & (mass == 0) & ~hj
+    if feat is not None:
+        faint &= feat == 0
+    n, lab, st, _c = cv2.connectedComponentsWithStats(faint.astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return None
+    near = np.unique(lab[cv2.dilate(hj.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0])
+    near = near[near > 0]
+    ln = np.hypot(st[near, cv2.CC_STAT_WIDTH], st[near, cv2.CC_STAT_HEIGHT])
+    near = near[(ln >= long_ * width) & (st[near, cv2.CC_STAT_AREA] <= wide * width * ln)]
+    return np.isin(lab, near).astype(np.float32) if len(near) else None
 
 
 def _hair_joined(Y: np.ndarray, mY: np.ndarray, r, width: float, feat: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
@@ -11554,6 +11574,11 @@ def _hair_joined(Y: np.ndarray, mY: np.ndarray, r, width: float, feat: Optional[
     if not len(hit):
         return None
     hj = np.isin(lab_, hit).astype(np.float32)
+    if CREASE_HAIR_TAIL:
+        ff_ = feat[a0:a1, b0:b1] if feat is not None and feat.shape == Y.shape else None
+        tl_ = _strand_tail(hj > 0, bn, mass, ff_, lvl, width)
+        if tl_ is not None:
+            hj = np.maximum(hj, tl_)
     rd = max(1, int(round(0.4 * width)))
     hj = cv2.dilate(hj, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rd + 1, 2 * rd + 1)))
     hj = np.clip(cv2.GaussianBlur(hj, (0, 0), max(0.6, 0.3 * width)) * 1.5, 0, 1)
