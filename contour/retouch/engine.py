@@ -12081,6 +12081,9 @@ FINAL_MOLE_DEPTH = (0.09, 0.14)   # a candidate from the first, kept when its da
 # (12/24, ILLIT c053: the mole on the nose, 0.10 deep and 5 px wide, down by a third: until 1.38.4 the nose's give-back (FINAL_NOSE_HF, FINAL_NOSE_WING)
 # had kept what is that shallow there) on the nose a mole counts from the first depth, soft, whole from the second. None: as anywhere
 FINAL_MOLE_NOSE = (0.055, 0.08)
+# (12/25, ILLIT c012 f17: a mole beside the eye, drawn out by the head's move to 0.11 deep, down to a third) a spot not redder than the skin at all
+# ([2]: its median Cr over the skin's at most) that the frames round it take for a mole too (FINAL_MOLE_AGREE) counts from [0], whole from [1]
+FINAL_MOLE_SURE = (0.08, 0.105, -0.002)
 FINAL_MOLE_RED = 0.012     # its median Cr over the skin round it at most this (redder: a pimple's mark, which goes)
 FINAL_MOLE_AGREE = 2.0     # > 0: a mole is one through the shot. Each frame's detection carries what it takes for moles ("mole", asked
                            # FINAL_MOLE_VOTE of the depth), steadied with the other score maps (what the frames beside lack is taken down); the
@@ -12432,7 +12435,7 @@ def _alone(cen: np.ndarray, ids: list, wf: float, iso: float) -> list:
 
 
 def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float, lm: Optional[np.ndarray] = None,
-                 depth: Optional[Tuple[float, float]] = None, soft: bool = False) -> Optional[np.ndarray]:
+                 depth: Optional[Tuple[float, float]] = None, soft: bool = False, red: Optional[float] = None) -> Optional[np.ndarray]:
     """0..1: moles on the picture as it came in (Y0, Cr0 at Y's size), inside region (> 0.5): small, round, alone, FINAL_MOLE_DEPTH darker than the skin round them,
     not redder than it (a pimple's mark is). soft: each by how far its depth lies between the two, not only those past the second."""
     dp0, dp1 = FINAL_MOLE_DEPTH if depth is None else depth
@@ -12462,7 +12465,7 @@ def _final_moles(Y0: np.ndarray, Cr0: np.ndarray, region: np.ndarray, wf: float,
             continue
         box, sel = _comp(lab, st, i)
         top_ = float(bh[box][sel].max())
-        if top_ < (dp0 if soft else dp1) or float(np.median(crd[box][sel])) > FINAL_MOLE_RED:
+        if top_ < (dp0 if soft else dp1) or float(np.median(crd[box][sel])) > (FINAL_MOLE_RED if red is None else red):
             continue
         ok.append(i)
         wt[i] = min(1.0, (top_ - dp0) / max(dp1 - dp0, 1e-6)) if soft else 1.0
@@ -15275,6 +15278,11 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                 ag_ = _mole_agree(job, rf, (hY, wY), wf) if mm is not None else None
                 if ag_ is not None and ag_.shape == mm.shape:
                     mm = mm * ag_
+                if FINAL_MOLE_SURE and FINAL_MOLE_AGREE and job.det and "mole" in job.det.get("maps", {}):
+                    ms_ = _final_moles(Y0, Cr0Y, spot_reg, wf, lmY, depth=FINAL_MOLE_SURE[:2], soft=True, red=float(FINAL_MOLE_SURE[2]))
+                    as_ = _mole_agree(job, rf, (hY, wY), wf) if ms_ is not None else None
+                    if as_ is not None and as_.shape == ms_.shape:
+                        mm = ms_ * as_ if mm is None else np.maximum(mm, ms_ * as_)
                 if FINAL_MOLE_NOSE and lmY is not None:
                     nz_ = _nose_area(lmY, (hY, wY), wf)
                     if nz_ is not None:

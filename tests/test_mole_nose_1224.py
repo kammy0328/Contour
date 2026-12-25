@@ -28,3 +28,12 @@ def test_shallow_mole_soft_by_depth():
 def test_red_spot_is_no_mole():
     Y, Cr = _pic(0.07, red=0.05)
     assert E._final_moles(Y, Cr, np.ones((300, 300), np.float32), 300.0, depth=E.FINAL_MOLE_NOSE, soft=True) is None
+
+
+def test_a_neutral_mole_counts_shallower():
+    """(12/25, ILLIT c012) drawn out by motion to 0.11 deep: kept when it is not redder than the skin (FINAL_MOLE_SURE), a red one of that depth not"""
+    reg, (a, b, red) = np.ones((300, 300), np.float32), E.FINAL_MOLE_SURE
+    Y, Cr = _pic(0.075, red=-0.02)
+    assert E._final_moles(Y, Cr, reg, 300.0, depth=(a, b), soft=True, red=red) is not None
+    Y, Cr = _pic(0.075, red=0.01)
+    assert E._final_moles(Y, Cr, reg, 300.0, depth=(a, b), soft=True, red=red) is None
