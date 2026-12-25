@@ -59,3 +59,28 @@ def test_a_read_that_fails_is_tried_again_then_an_error(tmp_path, monkeypatch):
     left[0] = 9
     with pytest.raises(OSError):
         a[1]
+
+
+def test_threads_read_side_by_side_each_on_a_handle_of_its_own(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    r = np.random.default_rng(5)
+    shape = (12, 64, 48)
+    ref = r.integers(0, 60000, shape).astype(np.uint16)
+    a = PX.FrameArray(tmp_path / "a", np.uint16, "w+", shape)
+    for t in range(shape[0]):
+        a[t] = ref[t]
+
+    def job(k):
+        rr = np.random.default_rng(k)
+        for _ in range(300):
+            t, y0, x0 = int(rr.integers(0, 12)), int(rr.integers(0, 50)), int(rr.integers(0, 30))
+            if not np.array_equal(a.frame(t)[y0:y0 + 9, x0:x0 + 11], ref[t, y0:y0 + 9, x0:x0 + 11]):
+                return False
+        return True
+    with ThreadPoolExecutor(6) as ex:
+        assert all(ex.map(job, range(6)))
+    assert len(a._all) >= 2                                   # (the writer's handle and the readers')
+    a.close()
+    assert not a._all and np.array_equal(a[3], ref[3])         # (read after close: opened anew)
+    a.close()
+    (tmp_path / "a").unlink()                                   # (nothing holds the file)

@@ -115,8 +115,7 @@ class _Rows:
         if not isinstance(r, slice) or r.step not in (None, 1):
             return np.asarray(self)[k]
         y0, y1, _ = r.indices(self.shape[0])
-        with self._arr._lock:
-            a = self._arr._read(self._t, y0, max(y0, y1))
+        a = self._arr._read(self._t, y0, max(y0, y1))
         return a[(slice(None),) + rest] if rest else a
 
 
@@ -133,8 +132,8 @@ class FrameArray:
         self.shape = tuple(int(v) for v in shape)
         self.frame_shape = self.shape[1:]
         self.nbytes = int(np.prod(self.frame_shape, dtype=np.int64)) * self.dtype.itemsize
-        self._lock = threading.RLock()
-        self._f = None
+        self._lock = threading.RLock()                  # (writes one after the other; the handles' list)
+        self._tl, self._all, self._gen = threading.local(), [], 0
         if mode == "w+":
             with open(self.path, "wb") as f:
                 f.truncate(self.shape[0] * self.nbytes)
@@ -153,13 +152,22 @@ class FrameArray:
         return t
 
     def _do(self, what):
+        # (12/26) a handle a thread: the seeds of the look for spots are followed by four threads at once, each reading pieces of frames; with
+        # one handle they read one after the other (a memory map, which this class replaced, let them read side by side)
+        tl = self._tl
         for k in range(len(AGAIN) + 1):
+            f = None
             try:
-                if self._f is None:
-                    self._f = open(self.path, "rb" if self.mode == "r" else "r+b", buffering=0)
-                return what(self._f)
+                f = getattr(tl, "f", None)
+                if f is None or getattr(tl, "gen", -1) != self._gen:
+                    f = open(self.path, "rb" if self.mode == "r" else "r+b", buffering=0)
+                    with self._lock:
+                        gen = self._gen
+                        self._all.append(f)
+                    tl.f, tl.gen = f, gen
+                return what(f)
             except OSError:
-                f, self._f = self._f, None
+                tl.f = None
                 try:
                     if f is not None:
                         f.close()
@@ -208,12 +216,11 @@ class FrameArray:
 
     def __getitem__(self, k):
         t, rest = (k[0], k[1:]) if isinstance(k, tuple) else (k, ())
-        with self._lock:
-            if isinstance(t, slice):
-                a = np.stack([self._read(i) for i in range(*t.indices(self.shape[0]))]) if len(range(*t.indices(self.shape[0]))) \
-                    else np.empty((0,) + self.frame_shape, self.dtype)
-                return a[(slice(None),) + rest] if rest else a
-            a = self._read(self._at(t))
+        if isinstance(t, slice):
+            a = np.stack([self._read(i) for i in range(*t.indices(self.shape[0]))]) if len(range(*t.indices(self.shape[0]))) \
+                else np.empty((0,) + self.frame_shape, self.dtype)
+            return a[(slice(None),) + rest] if rest else a
+        a = self._read(self._at(t))
         return a[rest] if rest else a
 
     def __setitem__(self, k, value) -> None:
@@ -235,14 +242,13 @@ class FrameArray:
                 self._write(i, a)
 
     def flush(self) -> None:
-        with self._lock:
-            if self._f is not None:
-                self._f.flush()
+        pass                                # (written without a buffer: nothing waits to be flushed)
 
     def close(self) -> None:
         with self._lock:
-            f, self._f = self._f, None
-        if f is not None:
+            fs, self._all = self._all, []
+            self._gen += 1                  # (a thread that reads after this opens the file anew)
+        for f in fs:
             try:
                 f.close()
             except OSError:
