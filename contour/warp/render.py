@@ -287,7 +287,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
             keep_w, keep_d = None, ""
             if pc is None and AS_REUSE:
                 try:
-                    keep_d = str(AS.work_dir(tracker) / ("autospots_prep_%d_%x" % (os.getpid(), id(tracker))))
+                    keep_d = str(AS.work_dir(tracker) / ("autospots_prep_%s_%x" % (AS.tag(), id(tracker))))
                     if PCACHE._room(str(Path(keep_d).parent)):
                         keep_w = PCACHE.Writer(keep_d, PCACHE._meta(cut, a, b, "autospots"))
                 except Exception:
@@ -307,7 +307,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                 # look; IWALY c057: 118 of 133 s). The same pictures into the same pool: the models are the ones made before
                 try:
                     from ..core import memguard as MG_
-                    if not MG_.low():
+                    if not MG_.low() and not (cancel and cancel()):
                         if progress is not None:
                             progress(0.0, "피부색 모델 준비 중")
                         RE.prewarm_models(cut, tracker)

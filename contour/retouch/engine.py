@@ -4459,36 +4459,8 @@ def _harmonic_fill(P: np.ndarray, hole: np.ndarray, soft: np.ndarray, valid: np.
     return P + soft * dlt
 
 
-def _line_se(D: int, ang: float) -> np.ndarray:
-    se = np.zeros((D, D), np.uint8)
-    c = (D - 1) / 2.0
-    dx, dy = np.cos(ang) * c, np.sin(ang) * c
-    cv2.line(se, (int(round(c - dx)), int(round(c - dy))), (int(round(c + dx)), int(round(c + dy))), 1, 1)
-    return se
-
-
-def _spot_delta(P: np.ndarray, D: int, dark: bool, sig: float) -> np.ndarray:
-    """What a fleck shorter than D px every way is off its surround by (dark=True: a dark fleck, > 0 on it; else a bright/red one, < 0):
-    the least over 8 directions of a closing (opening) along a D-long line. A spot is bridged along every line and comes out whole; a crease,
-    a fold, the shade down a nose's side, a brow's edge is not bridged along its own length and comes out about 0 (11/30 f204: the crease by
-    the nose's wing was lifted as a spot by a disk-shaped closing)."""
-    Ps = cv2.GaussianBlur(P.astype(np.float32), (0, 0), max(0.5, 0.7 * sig))
-    # (11/30 f128: the scab sits on the bridge's steep slope, a dip of 6 levels where the slope climbs 10 a pixel: along most lines it is no
-    # lowest point and no closing saw it) the slope is taken off first (Ps less its blur at half the spot's size)
-    # (and what moves is held under the skin round it: never past its mean at the spot's size, so a pixel by the bridge's light is not
-    # lifted into the light, which would widen it)
-    cap = cv2.GaussianBlur(Ps, (0, 0), max(1.0, D / 3.0)) - Ps
-    cap = np.maximum(cap, 0.0) if dark else np.maximum(-cap, 0.0)
-    Ps = Ps - cv2.GaussianBlur(Ps, (0, 0), max(1.0, D / 6.0))
-    st_ = []
-    for i in range(8):
-        C = cv2.morphologyEx(Ps, cv2.MORPH_CLOSE if dark else cv2.MORPH_OPEN, _line_se(D, np.pi * i / 8.0))
-        st_.append((C - Ps) if dark else (Ps - C))
-    # the FACE_MARK_DIRS-th least: a scab running into the slope's shade is not bridged one way or two; a crease longer than D only along
-    # its own line, and the neighbouring lines bridge little of it (Ps, D)
-    best = np.sort(np.stack(st_), axis=0)[min(7, max(0, FACE_MARK_DIRS))]
-    best = cv2.GaussianBlur(np.minimum(np.maximum(best, 0.0), cap), (0, 0), 0.8)
-    return best if dark else -best
+# (12/26) _spot_delta (11/30) and its _line_se stood here: called by nothing since the stage that used them was replaced, and reading a constant
+# (FACE_MARK_DIRS) that no longer exists; taken out.
 
 
 def _membrane_delta(P: np.ndarray, hole: np.ndarray, valid: np.ndarray, sig: float, iters: int = 0) -> np.ndarray:
@@ -7672,21 +7644,10 @@ def _skin_edge_ramp(m: np.ndarray, wf: float) -> np.ndarray:
     return cv2.GaussianBlur((t * t * (3.0 - 2.0 * t)).astype(np.float32), (0, 0), max(1.0, 0.25 * rad))
 
 
-def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
-    try:
-        pts = np.rint(lm[27:36, :2]).astype(np.int32)
-        m = np.zeros(shape, np.uint8)
-        cv2.fillConvexPoly(m, cv2.convexHull(pts), 1)
-        d = max(3, int(0.035 * wf) | 1)
-        m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d)))
-        # the nostrils' shadows are the nose's shape: kept out
-        nost = np.zeros(shape, np.uint8)
-        cv2.fillConvexPoly(nost, cv2.convexHull(np.rint(lm[31:36, :2]).astype(np.int32)), 1)
-        m = m.astype(np.float32) * (1.0 - 0.7 * nost.astype(np.float32))
-        return cv2.GaussianBlur(m, (0, 0), max(1.0, 0.02 * wf))
-    except Exception:
-        _up()
-        return None
+# (12/26) A first _nose_area stood here (11/23, for FACE_NOSE_ADD: the hull of the nose's landmarks, the nostrils' hull at 0.3 of it). Since 1.28.1
+# (11/30) the _nose_area further down (the nose with its side walls, wings and nostrils whole, made for FINAL_NOSE) has had the same name and,
+# defined later, has been the one FACE_NOSE_ADD gets too. Everything since was tuned and approved with that; the first one, never called
+# since, is taken out so that the code says what runs.
 
 
 def _neck_level(Y: np.ndarray, m: np.ndarray, hold: Optional[np.ndarray], wf: float, k: float, axis=None) -> np.ndarray:
@@ -10180,7 +10141,10 @@ FOREHEAD_MODE = "close"
 FOREHEAD_CLOSE = (0.045, 0.06, 0.06)
 
 
-def _line_kernel(length: int, ang_deg: float) -> np.ndarray:
+# (12/26) named _line_kernel until now, as the armpit's line kernel above (11/22: a line at an angle from the picture's VERTICAL, summing to 1):
+# defined after it, this one (1.28.0, 11/28: a 0/1 line at an angle from the HORIZONTAL) took its place there too, and from 1.28.0 on the arm's own
+# line (ARMPIT_LINE_HOLD) was judged by a sum across the arm instead of the mean along it. Each has its own name now.
+def _forehead_line_se(length: int, ang_deg: float) -> np.ndarray:
     """a flat line structuring element length px long at ang_deg (picture coordinates)"""
     n = max(3, int(length) | 1)
     k = np.zeros((n, n), np.uint8)
@@ -10212,9 +10176,9 @@ def _forehead_close(Y: np.ndarray, m: np.ndarray, lm, scale: float, wf: float, k
     fillv = cv2.inpaint(np.clip(yc * 255.0 / max(1e-6, float(yc.max())), 0, 255).astype(np.uint8), (1 - inn), 3, cv2.INPAINT_TELEA)
     ys = np.where(inn > 0, yc, fillv.astype(np.float32) * max(1e-6, float(yc.max())) / 255.0)
     ys = cv2.GaussianBlur(ys, (0, 0), max(0.5, 0.0025 * wf))
-    f = cv2.morphologyEx(ys, cv2.MORPH_CLOSE, _line_kernel(lc, ang)) - ys
+    f = cv2.morphologyEx(ys, cv2.MORPH_CLOSE, _forehead_line_se(lc, ang)) - ys
     f = np.maximum(f, 0.0)
-    f = cv2.morphologyEx(f, cv2.MORPH_OPEN, _line_kernel(la, ang + 90.0))
+    f = cv2.morphologyEx(f, cv2.MORPH_OPEN, _forehead_line_se(la, ang + 90.0))
     f = cv2.GaussianBlur(f, (0, 0), max(0.6, 0.003 * wf))
     f = cap * np.tanh(f / cap)
     out = Y.astype(np.float32, copy=True)

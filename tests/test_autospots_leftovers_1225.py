@@ -16,16 +16,20 @@ def test_only_what_a_gone_program_left_is_removed(tmp_path, monkeypatch):
     gone, live = p.pid, os.getppid()
     d = tmp_path / "diap_autospots"
     d.mkdir()
+    host = AS.tag().rsplit("_", 1)[0]
     for pid in (gone, live, os.getpid()):
-        (d / ("autospots_y_%d_1f.tmp" % pid)).write_bytes(b"x")
-        (d / ("autospots_prep_%d_1f.writing" % pid)).mkdir()
+        (d / ("autospots_y_%s_%d_1f.tmp" % (host, pid))).write_bytes(b"x")
+        (d / ("autospots_prep_%s_%d_1f.writing" % (host, pid))).mkdir()
+    (d / ("autospots_y_OTHERPC_%d_1f.tmp" % gone)).write_bytes(b"x")          # (another computer's, on a shared temporary folder: not judged)
+    (d / ("autospots_y_%d_1f.tmp" % gone)).write_bytes(b"x")                  # (a name of before 12/26)
     (d / "other.txt").write_bytes(b"x")
     monkeypatch.setattr(AS, "WORK_FREE_GB", 0.0)
     tr = SimpleNamespace(project=SimpleNamespace(cache_dir=lambda c: str(tmp_path)), cut=None)
     assert Path(AS.work_dir(tr)) == d
     left = sorted(f.name for f in d.iterdir())
-    assert not [n for n in left if "_%d_" % gone in n]
-    assert len([n for n in left if "_%d_" % live in n]) == 2 and len([n for n in left if "_%d_" % os.getpid() in n]) == 2 and "other.txt" in left
+    assert not [n for n in left if "_%s_%d_" % (host, gone) in n]
+    assert len([n for n in left if "_%s_%d_" % (host, live) in n]) == 2 and len([n for n in left if "_%s_%d_" % (host, os.getpid()) in n]) == 2
+    assert "other.txt" in left and "autospots_y_OTHERPC_%d_1f.tmp" % gone in left and "autospots_y_%d_1f.tmp" % gone in left
 
 
 def test_a_look_is_old_after_a_new_analysis_or_another_picture(tmp_path):

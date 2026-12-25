@@ -95,15 +95,25 @@ WORK_WIDTH = 2000           # the score maps of wider pictures are looked at hal
                             # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
 
 
-def _left_behind(name: str) -> bool:
-    """name is a file or folder of this module's (autospots_y_<pid>_..., autospots_prep_<pid>_...) whose program no longer runs."""
+def tag() -> str:
+    """This computer's name and this program's number, for the names of what the look writes while it runs (letters and digits, then the number)."""
+    import platform
     import re
-    m = re.match(r"autospots_(?:y|prep)_(\d+)_", name)
-    if not m or int(m.group(1)) == os.getpid():
+    host = re.sub(r"[^A-Za-z0-9]", "", platform.node() or "")[:24] or "pc"
+    return "%s_%d" % (host, os.getpid())
+
+
+def _left_behind(name: str) -> bool:
+    """name is a file or folder of this module's (autospots_y_<computer>_<pid>_..., autospots_prep_<computer>_<pid>_...) written on this
+    computer by a program that no longer runs. A name of another computer's (a temporary folder on a shared drive) or without a computer's
+    name (written before 12/26) is not judged here: it goes a day on."""
+    import re
+    m = re.match(r"autospots_(?:y|prep)_([A-Za-z0-9]+)_(\d+)_", name)
+    if not m or (m.group(1) + "_" + m.group(2)) == tag() or m.group(1) != tag().rsplit("_", 1)[0]:
         return False
     try:
         from ..track.matte_rev import _alive
-        return not _alive(int(m.group(1)))
+        return not _alive(int(m.group(2)))
     except Exception:
         _up()
         return False
@@ -247,7 +257,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     if _fits(max(1, n) * H * W * 2):
         mm = np.zeros((max(1, n), H, W), np.uint16)
     else:
-        tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%d_%x.tmp" % (os.getpid(), id(tracker)))
+        tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%s_%x.tmp" % (tag(), id(tracker)))
         from ..core.proxy import FrameArray
         mm = FrameArray(tmp, dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
     got = 0
