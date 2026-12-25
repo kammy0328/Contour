@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 from . import gpuops as _GPU   # (11/24) cv2 with its GaussianBlur on the GPU when engine.GPU_MASKS is on (see gpuops)
+from ..core.memguard import up as _up
 cv2 = _GPU.proxy()
 
 from ..track.store import VIS_VISIBLE
@@ -150,6 +151,7 @@ def _turn(lm) -> float:
         a, b = float(np.hypot(*(L[30] - L[2]))), float(np.hypot(*(L[30] - L[14])))
         return abs(a - b) / max(a + b, 1e-6)
     except Exception:
+        _up()
         return 0.0
 
 
@@ -630,6 +632,7 @@ def face_skin_and_protect(rgb_u8: np.ndarray, model, lm: Optional[np.ndarray], p
             if pf is not None:
                 out = np.maximum(out, pf)
         except Exception:
+            _up()
             pass
     # hair strands over the skin, face paint, tattoos, drawn veins: never retouched (soft edged)
     pm = soft_paint(rgb_u8, lm) if lm is not None else None
@@ -840,6 +843,7 @@ def soft_paint(rgb_u8: np.ndarray, lm: Optional[np.ndarray]) -> Optional[np.ndar
                 out[Y0:Y1, X0:X1] = loc
                 return out
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     return _soft_paint_join(pm, sm, rgb_u8, lm, Wf)
@@ -1063,6 +1067,7 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
             if o_ is not None:
                 return o_
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     h, w = rgb_proxy.shape[:2]
@@ -1129,6 +1134,7 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                             except _NeedFull:
                                 raise
                             except Exception:
+                                _up()
                                 pass
             if SIDE_REACH is not None and job.face_w > 0.3:
                 # (v2 review, c025 f0 in profile, c034 f33 / f42 thrown back, c030 f17: the cheek's side, the jaw towards the ear were outside the
@@ -1169,6 +1175,7 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                             side_ = cv2.GaussianBlur(near_.astype(np.float32) / 255.0 * pc_, (k, k), 0) * job.face_w
                             region = np.maximum(region, side_)
                 except Exception:
+                    _up()
                     if __import__("os").environ.get("SIDE_DEBUG"):
                         import traceback
                         traceback.print_exc()
@@ -1199,6 +1206,7 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                         cv2.fillPoly(zz_, [np.round(pz_).astype(np.int32)], 255)
                         own_ = bool((zz_ > 0).any()) and float(np.asarray(person_alpha, np.float32)[zz_ > 0].mean()) < PARSE_OWN_MATTE
             except Exception:
+                _up()
                 own_ = False
         if own_ and parse is not None and parse.get("trust", 0) > 0 and lm is not None and job.face_w > 0.3:
             # the person's matte can miss part of its own face (cut 112, seen from below: half the face was outside
@@ -1213,6 +1221,7 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                     sure = np.clip((parse["skin"].astype(np.float32) - 0.6) / 0.25, 0, 1) * float(parse["trust"])
                     a_ = np.maximum(a_, oz * sure)
             except Exception:
+                _up()
                 pass
         if MATTE_HOLES is not None and lm is not None:
             # (v2 review, c025 f0: the sunlit cheek and jaw in profile were a hole in the person's matte, and nothing of the face was retouched there)
@@ -1260,6 +1269,7 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                         sz_ = sz_ * _linked(via_ * (hz_ > 0), fo_ > 0, max(1.0, 0.01 * Wh_), SKIN_LINK_THR)
                 a_ = np.maximum(np.asarray(a_, np.float32), cv2.GaussianBlur(sz_.astype(np.float32), (0, 0), max(1.0, 0.01 * Wh_)))
             except Exception:
+                _up()
                 pass
         region = region * a_
         if side_ is not None:
@@ -1298,6 +1308,7 @@ def skin_mask(job: SkinJob, rgb_proxy: np.ndarray, sx: float, sy: float, person_
                 m = np.maximum(m, fill_)
                 fill_keep_ = fill_
         except Exception:
+            _up()
             pass
     if lm is not None and np.isfinite(lm[:, :2]).any():
         feat = _features_mask(lm, (h, w))
@@ -1474,6 +1485,7 @@ def _line_hold(roi: np.ndarray, wf: float) -> Optional[np.ndarray]:
         t = cv2.dilate(t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd)))
         return np.clip(cv2.GaussianBlur(t, (0, 0), max(1.0, 0.005 * wf)) * 1.3, 0.0, 1.0)
     except Exception:
+        _up()
         return None
 
 
@@ -1541,6 +1553,7 @@ def _strand_hold(roi: np.ndarray, wf: float, m: np.ndarray) -> Optional[np.ndarr
         t = cv2.dilate(t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd)))
         return np.clip(cv2.GaussianBlur(t, (0, 0), max(0.8, 0.003 * wf)) * 1.4, 0.0, 1.0)
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
         return None

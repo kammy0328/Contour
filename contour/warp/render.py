@@ -143,6 +143,7 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
     keep_ = (M.READER_THREADS, M.ENCODE_THREADS)
     M.READER_THREADS, M.ENCODE_THREADS = PF.ff_decode_threads(), PF.ff_encode_threads()
     consts_before = dict(RE.APPLIED)
+    strict_ = False
     try:
         if project is not None and cut is not None:
             RE.use_consts(project.engine_consts(cut))   # (11/30) the project's and the cut's own constants, saved with the project
@@ -154,6 +155,9 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         except Exception:
             import traceback
             traceback.print_exc()
+        from ..core import memguard as MG_
+        MG_.strict_begin()                # (12/25) memory gone or a frame of the original not read: the frame again, not a stage left out in silence
+        strict_ = True
         auto_back, auto_note = _auto_spots(cut, tracker, out, progress, cancel)
         try:
             rep = _render_cut(project, cut, tracker, out, progress, cancel, ext_writer, preview)
@@ -163,6 +167,8 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
             _drop_kept(tracker)
         if auto_note:
             rep.warnings.append(auto_note)
+        if MG_.missed():
+            rep.warnings.append("읽기·메모리 오류로 보정 일부가 빠졌을 수 있음 (%d번): 다시 렌더하세요. %s" % (len(MG_.missed()), MG_.missed()[0]))
         try:
             rep.accel = (rep.accel + " · " if rep.accel else "") + PF.summary()
         except Exception:
@@ -171,6 +177,8 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
     finally:
         M.READER_THREADS, M.ENCODE_THREADS = keep_
         RE.use_consts(consts_before)
+        if strict_:
+            MG_.strict_end()
         try:
             # (12/05) low mode and the small caches are this render's: the next starts from what the computer has then
             from ..core import memguard as MG
@@ -213,6 +221,20 @@ class _MarksReader:
                 except Exception:
                     self.off = True
         return ok, rf
+
+
+def _again(fn, cancel=None):
+    """fn(), again (memguard.RETRIES times, after a short wait) when memory ran out or a frame of the original was not read."""
+    from ..core import memguard as MG
+    for k in range(int(MG.RETRIES) + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if k >= int(MG.RETRIES) or not (MG.on() and MG.is_passing(e)) or (cancel and cancel()):
+                raise
+            print("made again:", repr(e)[:200], flush=True)
+            MG.squeeze()
+            MG.wait_for(MG.LOW_GB, timeout=MG.WAIT_AGAIN_S, cancel=cancel)
 
 
 def _drop_kept(tracker) -> None:
@@ -274,7 +296,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                     ok_, rf_ = pc.get(t_)
                     if ok_:
                         return RE.late(rf_, tracker)
-                rf_ = RE.prepare(cut, tracker, t_)
+                rf_ = _again(lambda: RE.prepare(cut, tracker, t_), cancel)
                 if keep_w is not None and not keep_off[0]:
                     try:
                         keep_w.put(t_, rf_)
@@ -616,9 +638,17 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             try:
                 return fn()
             except Exception as e:
-                if not (MG.on() and MG.is_oom(e)) or tries >= MG.RETRIES or (cancel and cancel()):
+                if not (MG.on() and MG.is_passing(e)) or tries > MG.RETRIES or (cancel and cancel()):
                     raise
                 tries += 1
+                print("frame", t_, "made again:", repr(e)[:200], flush=True)
+                if tries > MG.RETRIES:
+                    MG.strict_off_for_good()     # (the last time: a stage that fails is left out as outside a render, and the report says so)
+                    continue
+                if not MG.is_oom(e):             # (the original not read, after the reader's own tries: core.media.READ_AGAIN)
+                    mg_["read"] = mg_.get("read", 0) + 1
+                    time.sleep(1.0)
+                    continue
                 mg_["oom"] += 1
                 low_now(f"프레임 {t_}에서 메모리 부족")
                 MG.wait_for(MG.LOW_GB, timeout=MG.WAIT_S if not mg_["waited"] else MG.WAIT_AGAIN_S, tell=tell, cancel=cancel)
@@ -648,7 +678,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     # (the knee look takes its frames from the saved analysis too: what it does to them, the knees' strength through time, is done as ever)
     knee_look = None
     if parallel and n_workers > 1 and getattr(RE.BTN, "KNEE_ENV", False):
-        knee_look = RE.KneeLook(prep_frame, lambda t_: F.build_input(cut, tracker, t_), prep_lock, a, b, tracker.proxy)
+        knee_look = RE.KneeLook(lambda t_: with_retry(t_, lambda: prep_frame(t_)), lambda t_: F.build_input(cut, tracker, t_), prep_lock, a, b, tracker.proxy)
 
     # the raw frames (each frame's masks on their own, most of the serial stage) made ahead in helper processes when the environment asks for them
     # (CONTOUR_RAW_PROCS): retouch.rawpool. What a frame gets is the same; a frame no helper made is made here as before.
@@ -707,14 +737,21 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     steadier = TM.Steadier(subs, maxv) if TM.STEADY else None
     held_fr = {}
 
+    knee_got = {}
+
     def process(t_, planes_):
         with gate.frame(t_):
-            return with_retry(t_, lambda: _process(t_, planes_))
+            try:
+                return with_retry(t_, lambda: _process(t_, planes_))
+            finally:
+                knee_got.pop(t_, None)
 
     def _process(t_, planes_):
         t_p = time.perf_counter()
         if knee_look is not None:
-            rf_, fi_ = knee_look.get(t_)
+            if t_ not in knee_got:             # (handed on once: a frame made again takes what it was given)
+                knee_got[t_] = knee_look.get(t_)
+            rf_, fi_ = knee_got[t_]
         elif pc_reader is not None:
             ok_, rf_ = pc_reader.get(t_)       # (read and unpacked side by side: the folder is not the tracker)
             if ok_:

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import gc
 import os
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -118,6 +119,52 @@ def is_oom(e: BaseException) -> bool:
     if "bad_alloc" in s or "Unable to allocate" in s:
         return True
     return False
+
+
+def is_passing(e: BaseException) -> bool:
+    """An error that says nothing of the frame itself and may be gone a moment later: memory, or a frame of the original that could not be read."""
+    if is_oom(e):
+        return True
+    return type(e).__name__ == "FrameError"
+
+
+_strict = {"n": 0, "lenient": False, "missed": []}
+
+
+def strict_begin() -> None:
+    """(12/25) from here a passing error (is_passing) inside a stage is not swallowed by the stage (up): the frame is made again. A render's time."""
+    with _lock:
+        _strict["n"] += 1
+        if _strict["n"] == 1:
+            _strict["missed"] = []
+            _strict["lenient"] = False
+
+
+def strict_end() -> None:
+    with _lock:
+        _strict["n"] = max(0, _strict["n"] - 1)
+
+
+def strict_off_for_good() -> None:
+    """The retries are used up: stages go on without what failed, as outside a render; what was left out is counted (missed)."""
+    with _lock:
+        _strict["lenient"] = True
+
+
+def missed() -> list:
+    return list(_strict["missed"])
+
+
+def up() -> None:
+    """First line of a stage's `except Exception`: a passing error goes on up while a render is strict; else the stage deals with it as ever."""
+    e = sys.exc_info()[1]
+    if e is None or not _strict["n"] or not is_passing(e):
+        return
+    if not _strict["lenient"]:
+        raise e
+    with _lock:
+        if len(_strict["missed"]) < 200:
+            _strict["missed"].append(repr(e)[:160])
 
 
 def squeeze() -> float:

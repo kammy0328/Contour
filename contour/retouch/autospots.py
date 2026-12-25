@@ -25,6 +25,7 @@ from typing import Callable, Dict, List, Optional
 
 import cv2
 import numpy as np
+from ..core.memguard import up as _up
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
 VERSION = 19
@@ -109,10 +110,12 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
                 if now - f.stat().st_mtime > 86400:
                     shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink()
             except Exception:
+                _up()
                 pass
         if shutil.disk_usage(str(d)).free >= int(need_bytes) + WORK_FREE_GB * 2 ** 30:
             return d
     except Exception:
+        _up()
         pass
     return Path(tracker.project.cache_dir(tracker.cut))
 
@@ -132,6 +135,7 @@ def load(tracker) -> Optional[dict]:
         p = path_for(tracker)
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
     except Exception:
+        _up()
         return None
 
 
@@ -154,6 +158,7 @@ def _wf(L) -> float:
         if L.shape[0] >= 17 and np.isfinite(L[[0, 16], :2]).all():
             return float(np.hypot(*(L[16, :2] - L[0, :2])))
     except Exception:
+        _up()
         pass
     return 0.0
 
@@ -197,6 +202,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             layer = FL.load(tracker)
             maxv = float(MD.plane_layout(pix_fmt, W, H).max_value)
         except Exception:
+            _up()
             layer = None
     def chroma(pl_, k):
         c = np.asarray(pl_[k], np.float32)
@@ -251,6 +257,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                             ps_ = float(win_.mean()) if win_.size else -1.0
                         lids.setdefault((pid_, t), []).append((float(f_["x"]), float(f_["y"]), float(f_["depth"]), float(f_["red"]), ps_))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
             lid_sec[0] += time.time() - tl0_
@@ -271,6 +278,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             try:
                 sk = cv2.resize(np.asarray(RE._mask_unpack(j.masks["skinx"]), np.float32), (ws, hs), interpolation=cv2.INTER_LINEAR)
             except Exception:
+                _up()
                 sk = None
             mole = pm.get("mole")
             skin_c = None
@@ -282,6 +290,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 Lf = np.asarray(st.face[st.index(pid), t], np.float32)[:, :2] * s
                 fz = DT_.fold_zone(Lf, (hs, ws), wf) if np.isfinite(Lf[[8, 27, 30, 31, 35, 48, 54, 57]]).all() else None
             except Exception:
+                _up()
                 fz = None
             r_sk, r_cl, r_mo = max(3, int(SKIN_REACH * wf)), max(3, int(0.045 * wf)), max(3, int(0.02 * wf))
             out = []
@@ -320,6 +329,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         try:
             i0 = st.index(pid)
         except Exception:
+            _up()
             continue
 
         def lm(t, i0=i0):
@@ -327,6 +337,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 L = np.asarray(st.face[i0, t], np.float64)[:, :2]
                 return L if np.isfinite(L).all() else None
             except Exception:
+                _up()
                 return None
         # (the peaks' places in source px)
         seeds = sorted(((p[2], t, (p[0] / s, p[1] / s) + tuple(p[2:])) for (q, t), ps in peaks.items() if q == pid for p in ps if lm(t) is not None),
@@ -460,6 +471,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     try:
         tmp.unlink(missing_ok=True)
     except Exception:
+        _up()
         pass
     for k, tr in enumerate(tracks):
         tr["id"] = "auto%d" % k
@@ -480,6 +492,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
         try:
             i0 = st.index(pid)
         except Exception:
+            _up()
             continue
 
         def lm(t, i0=i0):
@@ -487,6 +500,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
                 L = np.asarray(st.face[i0, t], np.float64)[:, :2]
                 return L if np.isfinite(L).all() else None
             except Exception:
+                _up()
                 return None
         fts = [q for q in range(a, b_) if lm(q) is not None]
         if not fts or float(np.median([_wf(lm(q)) for q in fts])) < LID_WF_MIN:
@@ -741,6 +755,7 @@ def put_marks(cut, tracker, data: dict) -> list:
             pp = cut.params_for(pid)
             i0 = st.index(pid)
         except Exception:
+            _up()
             continue
         old = list(getattr(pp, "face_marks", []) or [])
         add = []

@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 from . import gpuops as _GPU   # (11/24) cv2 with its GaussianBlur on the GPU when engine.GPU_MASKS is on (see gpuops)
+from ..core.memguard import up as _up
 cv2 = _GPU.proxy()
 
 from . import bodyskin as BS
@@ -275,6 +276,7 @@ def _parse_off(m: np.ndarray, parse, lm) -> np.ndarray:
             return m
         return (m * (1.0 - float(min(FOLD_PARSE_GUARD, 1.0)) * (1.0 - np.clip(g, 0, 1)))).astype(m.dtype)
     except Exception:
+        _up()
         return m
 
 
@@ -397,6 +399,7 @@ def _cover_off(m: np.ndarray, cover: Optional[np.ndarray], lm: np.ndarray) -> np
             _n = "%s_%d" % ("cov" if cover is not None else "nocov", int(round(float(m.sum()))))
             np.save(__import__('os').path.join(_dc, "fcov_%s_%d.npy" % (_n, id(m) % 100000)), np.stack([m.astype(np.float32), (np.zeros_like(m, np.float32) if cover is None else np.asarray(cover, np.float32))]))
         except Exception:
+            _up()
             pass
     if FOLD_COVER_GUARD <= 1e-4 or cover is None or lm is None:
         return m
@@ -415,6 +418,7 @@ def _cover_off(m: np.ndarray, cover: Optional[np.ndarray], lm: np.ndarray) -> np
         fs = float(np.clip((fr - FOLD_COVER_SHARE[0]) / max(FOLD_COVER_SHARE[1] - FOLD_COVER_SHARE[0], 1e-3), 0.0, 1.0))
         return (m * (1.0 - np.clip(g * 1.25, 0, 1) * float(FOLD_COVER_GUARD)) * (1.0 - fs * float(FOLD_COVER_GUARD))).astype(m.dtype)
     except Exception:
+        _up()
         return m
 
 
@@ -561,6 +565,7 @@ def wrinkle_masks(lm: np.ndarray, shape, prob: np.ndarray, which: str, fth: floa
                     out[y0:y1, x0:x1] = loc[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0]
                     return out
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     return _wrinkle_masks_full(lm, shape, prob, which, fth, wide, paint)
@@ -629,6 +634,7 @@ def _wrinkle_masks_full(lm: np.ndarray, shape, prob: np.ndarray, which: str, fth
             wgt = 1.0 - float(min(NASO_WING_TOP, 1.0)) * sm * sm * (3.0 - 2.0 * sm)
             out = (out * wgt).astype(out.dtype)
         except Exception:
+            _up()
             pass
     return out
 
@@ -699,6 +705,7 @@ def feature_exclusion(lm: np.ndarray, shape) -> np.ndarray:
         if o_ is not None:
             return o_
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
     return _feature_exclusion_full(lm, shape)
@@ -733,6 +740,7 @@ def tone_mask(lm: Optional[np.ndarray], shape, prob: np.ndarray, alpha: Optional
                 if o_ is not None:
                     return o_
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if body is None and lm is not None:
@@ -743,6 +751,7 @@ def tone_mask(lm: Optional[np.ndarray], shape, prob: np.ndarray, alpha: Optional
                 if o_ is not None:
                     return o_
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     return _tone_mask_full(lm, shape, prob, alpha, scope, face_w, fth, body)
@@ -796,6 +805,7 @@ def under_eye_mask(lm: np.ndarray, shape, prob: np.ndarray, fth: float = 1.5) ->
         if o_ is not None:
             return o_
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
     return _under_eye_mask_full(lm, shape, prob, fth)
@@ -1138,6 +1148,7 @@ def limb_cover(st, t: int, lm: np.ndarray, shape, sx: float, sy: float, p_self: 
             ptrust_ = float(parse["trust"])
             psure_ = np.clip((pskin_ - 0.5) / 0.35, 0.0, 1.0) * ptrust_
         except Exception:
+            _up()
             psure_, pskin_ = None, None
 
     def _behind(q_, draw) -> bool:
@@ -1151,6 +1162,7 @@ def limb_cover(st, t: int, lm: np.ndarray, shape, sx: float, sy: float, p_self: 
                 if np.isfinite(sq_) and np.isfinite(sp_) and sp_ > 0 and sq_ < float(LIMB_OTHER_FAR) * sp_:
                     return True
             except Exception:
+                _up()
                 pass
         if LIMB_OTHER_SKIN is None or psure_ is None:
             return False
@@ -1207,6 +1219,7 @@ def limb_cover(st, t: int, lm: np.ndarray, shape, sx: float, sy: float, p_self: 
                 try:
                     np.save(__import__('os').path.join(_dc, "hand_t%d_q%d_%d_%s_thr%.1f.npy" % (t, q, i0, "trk" if tracked else "raw", thr)), np.concatenate([hh[:, :3] * [sx, sy, 1.0], np.array([[sx, sy, thr]])]))
                 except Exception:
+                    _up()
                     pass
             pts = None
             fore = None
@@ -1483,6 +1496,7 @@ def _armpit_without_hair(ap: np.ndarray, tracker, t: int, p: int, rgb_u8: np.nda
                     no_ = np.maximum(no_, BS._place(pr, "cloth", (h, w)))
                 ns = BS._ss(BS.NOT_SKIN[0], BS.NOT_SKIN[1], no_)
     except Exception:
+        _up()
         ns = None
     try:
         g = BS.garments(tracker, t, p, (w, h))
@@ -1490,6 +1504,7 @@ def _armpit_without_hair(ap: np.ndarray, tracker, t: int, p: int, rgb_u8: np.nda
             g = np.asarray(g, np.float32)
             ns = g if ns is None else np.maximum(ns, g)
     except Exception:
+        _up()
         pass
     if ns is None:
         return ap
@@ -1764,6 +1779,7 @@ def armpit_region(kp: np.ndarray, shape, sx: float, sy: float, parts: bool = Fal
             try:
                 zf = zf * _armpit_wedge(shape, s_, d, tip, sw)
             except Exception:
+                _up()
                 pass
         out.append(zf)
         n_ok += 1
@@ -1973,6 +1989,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
             if o_ is not None:
                 return o_
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     ox_, oy_, _full = _off if _off is not None else (0, 0, None)      # (the region's corner and the whole picture's size: the body's points are in its pixels)
@@ -2058,6 +2075,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
                       * cv2.GaussianBlur(parse["cover"].astype(np.float32), (0, 0), max(1.0, 0.04 * Wf))) * float(parse["trust"])
             f = np.maximum(f, _feather(near_, 0.035 * Wf * fth) * sw_)
         except Exception:
+            _up()
             pass
     pb_ = cv2.GaussianBlur(prob, (0, 0), max(1.0, 0.012 * Wf))
     pc = np.clip(pb_ * 1.6, 0, 1)
@@ -2079,6 +2097,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
             broad = cv2.dilate(cv2.erode(hole, seb), seb)
             pc = np.maximum(pc, float(parse["trust"]) * cv2.GaussianBlur(broad, (0, 0), max(1.0, 0.008 * Wf)))
         except Exception:
+            _up()
             pass
     f = f * pc
     if protect is not None and NECK_PROTECT > 0 and protect.shape == f.shape:
@@ -2093,6 +2112,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
             try:
                 a_ = np.maximum(a_, _ss(0.55, 0.85, cv2.GaussianBlur(parse["neck"].astype(np.float32), (0, 0), max(1.0, 0.015 * Wf))) * float(parse["trust"]))
             except Exception:
+                _up()
                 pass
         f = f * a_
     if rgb is not None and f.max() > 0.01:
@@ -2115,6 +2135,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
                     snb_ = _ss(0.55, 0.85, cv2.GaussianBlur(parse["neck"].astype(np.float32), (0, 0), max(1.0, 0.015 * Wf))) * float(parse["trust"])
                     g = np.maximum(g, snb_)
                 except Exception:
+                    _up()
                     pass
             f = f * g
             if NECK_DARK is not None:
@@ -2131,6 +2152,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
                                   * cv2.GaussianBlur(parse["cover"].astype(np.float32), (0, 0), max(1.0, 0.04 * Wf))) * float(parse["trust"])
                         dg_ = np.maximum(dg_, sn_)
                     except Exception:
+                        _up()
                         pass
                 f = f * dg_
     if parse is not None and parse.get("trust", 0) > 0 and f.max() > 0.01:
@@ -2190,6 +2212,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
                       * cv2.GaussianBlur(parse["cover"].astype(np.float32), (0, 0), max(1.0, 0.04 * Wf))) * float(parse["trust"])
             return f * np.maximum(gs_, sn_)
         except Exception:
+            _up()
             pass
     return f * gs_
 
@@ -2454,6 +2477,7 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 near_ = cv2.dilate(dark_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gr_ + 1, 2 * gr_ + 1)))
                 up = up * (1.0 - near_.astype(np.float32))
     except Exception:
+        _up()
         pass
     rimY_ = rimC_ = None
     if EYE_WHITE_V2_RIM_ALL and lm is not None:
@@ -2465,6 +2489,7 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
             if mC2 is not None:
                 mC2 = mC2 * (1.0 - rimC_)
         except Exception:
+            _up()
             rimY_ = rimC_ = None
     rc = max(1, int(round(r * cs)))
     sec = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rc + 1, 2 * rc + 1))
@@ -2495,6 +2520,7 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 Cr = Cr - f_ * np.clip(Cr - Crl_, 0, EYE_WHITE_V2_CAP[1])
                 Cb = Cb + f_ * np.clip(Cbl_ - Cb, 0, EYE_WHITE_V2_CAP[1])
         except Exception:
+            _up()
             pass
     if EYE_WHITE_V2_DERED > 1e-6:
         # (12/08, IZNA IWALY 1207 JE_#2 / JE_#3, "실핏줄 더 지워져야": the red lines left are softer and wider than the vein opening above) the white's red taken to the
@@ -2525,6 +2551,7 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 Cr = Cr - f_ * np.clip(Cr - crr_, 0, None)
                 Cb = Cb + 0.5 * f_ * np.clip(cbr_ - Cb, 0, None)
         except Exception:
+            _up()
             pass
     if EYE_WHITE_V2_YSMOOTH > 1e-6:
         # (12/09, JE_#2 "눈 핏줄 삭제해", the white under the bangs' shadow: dotted veins that are more luma than red) the white's luma detail evened to its
@@ -2544,6 +2571,7 @@ def _eye_white_apply_v2(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, mY: np.nd
                 Crl_ = cv2.GaussianBlur((Cr * wc_).astype(np.float32), (0, 0), sgc_) / (cv2.GaussianBlur(wc_, (0, 0), sgc_) + 1e-4)
                 Cr = Cr + k * float(np.clip(EYE_WHITE_V2_YSMOOTH, 0, 1)) * rs_(core_) * np.clip(Crl_ - Cr, -EYE_WHITE_V2_CAP[1], 0)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if EYE_WHITE_V2_LIFT > 1e-6:
@@ -2627,6 +2655,7 @@ def _focus_zone(rgb_u8: np.ndarray, lm: np.ndarray) -> Optional[np.ndarray]:
         z = cv2.dilate(sharp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
         return np.clip(cv2.GaussianBlur(z.astype(np.float32), (0, 0), max(1.0, 0.04 * wf)), 0.0, 1.0)
     except Exception:
+        _up()
         return None
 
 
@@ -2675,6 +2704,7 @@ def _sharp_e(px, lm: np.ndarray, t: int) -> Optional[float]:
         lvl = float(Y[m > 0].mean())
         return float(np.percentile(v, 75)) / max(lvl, 0.05)
     except Exception:
+        _up()
         return None
 
 
@@ -2724,6 +2754,7 @@ def _sharp_q(tracker, st, p: int, t: int, px) -> float:
             return 1.0
         return q
     except Exception:
+        _up()
         return 1.0
 
 
@@ -2788,6 +2819,7 @@ def _focus_r(px, lm: np.ndarray, t: int) -> Optional[float]:
             return None
         return (float(r) - lo_) / max(1e-6, hi_ - lo_)        # 0 at the gate's lower end, 1 at its upper end (not clipped, so frames average fairly)
     except Exception:
+        _up()
         return None
 
 
@@ -2894,6 +2926,7 @@ def _focus_w(tracker, st, p: int, t: int, px) -> float:
             print("FOCUS t=%d p=%d x=%.3f -> weight %.3f" % (t, p, x, w_), flush=True)
         return w_
     except Exception:
+        _up()
         import os as _os_f
         if _os_f.environ.get("IWALY_FOCUS_DEBUG"):
             import traceback
@@ -2929,6 +2962,7 @@ def _parse_visible(tracker, pid: int, t: int, face: np.ndarray, px) -> float:
         share = float(fm["skin"][y0:y1, x0:x1][mk > 0].mean())
         return float(np.clip((share - VIS_PARSE_SHARE[0]) / (VIS_PARSE_SHARE[1] - VIS_PARSE_SHARE[0]), 0.0, 1.0)) * float(fm["trust"])
     except Exception:
+        _up()
         return 0.0
 
 
@@ -3002,6 +3036,7 @@ def _face_ramp(st, p: int, t: int, R: int) -> float:
             out = min(out, (k + 1) / float(R + 1)) if k < R else out
         return float(max(0.0, min(1.0, out)))
     except Exception:
+        _up()
         return 1.0
 
 
@@ -3247,6 +3282,7 @@ def prewarm_models(cut, tracker, workers: Optional[int] = None) -> dict:
         try:
             one(t)
         except Exception as e:                    # (model_for reads that picture itself then)
+            _up()
             errs.append(f"{t}: {str(e)[:80]}")
     if todo:
         from concurrent.futures import ThreadPoolExecutor
@@ -3271,6 +3307,7 @@ def _marks_now(jj, pp, st, t: int, tracker, rf) -> None:
             fh_ = _frame_hands(st, t, (int(ph_), int(pw_)), float(px_.sx), float(px_.sy), wfp_, arms=bool(FACE_MARK_ARMS), raw_sure=float(HAND_RAW_SURE)) if np.isfinite(wfp_) else None
             jj.fhands = None if fh_ is None else ((int(ph_), int(pw_)),) + tuple(fh_)
         except Exception:
+            _up()
             jj.fhands = None
 
 
@@ -3284,6 +3321,7 @@ def marks_again(rf, cut, tracker):
         try:
             _marks_now(jj, cut.params_for(jj.pid), st, int(rf.t), tracker, rf)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     return rf
@@ -3339,6 +3377,7 @@ def prepare(cut, tracker, t: int, cache: Optional[dict] = None, steady: bool = T
             return rf
         return _steady(cut, tracker, st, rf, cache)
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
         return _prepare_raw(cut, tracker, t, cache)
@@ -3428,6 +3467,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
     try:
         _body_motions_ahead(cut, tracker, st, rf, cache)
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
     faces = []
@@ -3438,6 +3478,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
                 with _tm("body.steady_area"):
                     j.body = dict(j.body, mask=_steady_bskin(cut, tracker, st, rf, j, cache))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if getattr(j, "bdet", None) is not None:
@@ -3445,6 +3486,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
                 with _tm("body.steady_spots"):
                     j.bdet = _steady_bdet(cut, tracker, st, rf, j, cache)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if j.face is None or not j.masks:
@@ -3462,6 +3504,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
     try:
         far = _det_far_list(cut, tracker, st, faces, t, N, k, cache)     # (before the near ones are fetched: those stay the last used of the raw table)
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
     raws: Dict[int, object] = {}
@@ -3478,6 +3521,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
     try:
         k_names = int(STEADY_NAME_THREADS) if STEADY_NAME_THREADS else max(1, min(8, (os.cpu_count() or 4) * 3 // (4 * n_thr)))
     except Exception:
+        _up()
         k_names = 1
     if int(STEADY_THREADS or _prep_n()) <= 1 and not STEADY_NAME_THREADS:
         k_names = 1                             # (PREP_THREADS 1: everything one after the other, as it was)
@@ -3495,6 +3539,7 @@ def _steady(cut, tracker, st, rf: RetouchFrame, cache) -> RetouchFrame:
                     try:
                         pics_[s_] = np.asarray(tracker.proxy.gray(int(s_)))
                     except Exception:
+                        _up()
                         pics_[s_] = None
                 return pics_[s_]
     with _tm("steady.faces"):
@@ -3568,6 +3613,7 @@ def _box_carried(b, A, shp):
         rx0, rx1 = max(0, int(np.floor(X.min())) - 3), min(int(shp[1]), int(np.ceil(X.max())) + 4)
         ry0, ry1 = max(0, int(np.floor(Y.min())) - 3), min(int(shp[0]), int(np.ceil(Y.max())) + 4)
     except Exception:
+        _up()
         return False
     if rx1 <= rx0 or ry1 <= ry0:
         return None
@@ -3595,6 +3641,7 @@ def _face_known(st, p: int, s: int) -> bool:
                 return True
         return FACE_RAW_FILL is not None and _face_raw_fill(st, p, s) is not None
     except Exception:
+        _up()
         return False
 
 
@@ -3789,6 +3836,7 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
         try:
             _fill_hold_near(k, st, j, t, N, raws, pic, Lt, shp)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     j.__dict__.pop("unheld", None)             # (this frame's copy goes on without them; the raw frame keeps its own)
@@ -3826,6 +3874,7 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
                 try:
                     A, m_ = _motion_by_picture(pic(t), pic(s), A, Lt, shp)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if filled_ and (m_ is None or m_ < float(STEADY_PICTURE[1] if STEADY_PICTURE is not None else 2.0)):
@@ -3980,12 +4029,14 @@ def _steady_face(k, st, j, t: int, N: int, raws: dict, name_threads: int = 1, ch
         try:
             j.det = _det_fuse(j.det, dets)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if j.det is not None and (far or fwd_) and DET_FAR >= 1:
         try:
             j.det = _det_hold(j.det, list(far or []) + fwd_, Lt, raw0_)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
 
@@ -4146,6 +4197,7 @@ def _frame_hands(st, t: int, shape, sx: float, sy: float, wf: float, arms: bool 
                     arms_.append((kq_[e_, :2], kq_[w_, :2]))
         return _hand_area_local(hl_, shape, sx, sy, wf, arms_)
     except Exception:
+        _up()
         return None
 
 
@@ -4211,6 +4263,7 @@ def face_mark_make(L, x: float, y: float, r_px: float, t: int = 0, mid: str = ""
         return dict(id=mid or __import__("uuid").uuid4().hex[:8], kind="remove", tri=[int(i) for i in tri], bary=bary,
                     r=float(np.clip(float(r_px) / wf, 0.003, 0.08)), t0=0, t1=-1, note="", turn=float(face_turn(L)), area=float(ar / (wf * wf)))
     except Exception:
+        _up()
         return None
 
 
@@ -4227,6 +4280,7 @@ def face_mark_place(L, m: dict) -> Optional[Tuple[float, float, float]]:
         c = (np.asarray(m["bary"], np.float64)[:, None] * P).sum(0)
         return float(c[0]), float(c[1]), float(m["r"]) * float(np.hypot(*(L[16] - L[0])))
     except Exception:
+        _up()
         return None
 
 
@@ -4247,6 +4301,7 @@ def face_mark_centres(job, y_per_src: float, wf: float) -> list:
             c = (np.asarray(m["bary"], np.float32)[:, None] * P).sum(0)
             out.append((float(c[0]), float(c[1]), max(1.0, float(m["r"]) * wf), _mark_fade(m, L, P, wf)))
         except Exception:
+            _up()
             continue
     return out
 
@@ -4304,6 +4359,7 @@ def face_mark_disks(job, shape, y_per_src: float, wf: float, grow: float = 1.0, 
                 out = np.zeros(shape, np.float32)
             out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], disk)
         except Exception:
+            _up()
             continue
     return out
 
@@ -4390,6 +4446,7 @@ def _marks_not_mole(job, shape, y_per_src: float, wf: float) -> Optional[np.ndar
             d_ = face_mark_disks(job, shape, y_per_src, wf, float(FACE_MARK_NOT_MOLE))
             c_[key] = None if d_ is None or float(d_.max()) < 0.05 else np.clip(d_, 0.0, 1.0)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
             c_[key] = None
@@ -4453,6 +4510,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
                 ey_ = cv2.dilate(ey_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
                 dl_ = dl_ * (1.0 - np.clip(cv2.GaussianBlur(ey_.astype(np.float32), (0, 0), max(1.0, 0.006 * wf)) * 1.3, 0.0, 1.0))
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     skin_ = None
@@ -4474,6 +4532,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
                 nz = cv2.dilate(nz, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g_ + 1, 2 * g_ + 1)))
                 nose_off = 1.0 - cv2.GaussianBlur(nz.astype(np.float32), (0, 0), max(1.0, 0.5 * g_))
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     fh_ = getattr(job, "fhands", None)
@@ -4490,6 +4549,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
                 dl_ = dl_ * (1.0 - hand_)
             nose_off = (1.0 - hand_) if nose_off is None else nose_off * (1.0 - hand_)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if skin_ is not None:
@@ -4605,6 +4665,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
                 coef, *_ = np.linalg.lstsq(Aq[ring2].astype(np.float64), pb[ring2].astype(np.float64), rcond=None)
                 low = (Aq @ coef.astype(np.float32)).astype(np.float32)
             except Exception:
+                _up()
                 low = None
         if low is None:
             low = cv2.GaussianBlur(pb, (0, 0), max(2.0, rmax))
@@ -4641,6 +4702,7 @@ def _followed_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, M):
         try:
             tx = texture(p, hole, sk)                      # (FACE_MARK_AT_TEX) the disk has the texture of the skin beside it, not the grain alone
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
         if tx is not None:
@@ -4727,6 +4789,7 @@ def _face_marks_fill(Y, Cb, Cr, job, y_per_src: float, wf: float, cs: float, M):
                 if float(disks.max()) < 0.05:
                     return Y, Cb, Cr, None
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     r_ = _roi(disks, int(FACE_MARK_RING * rmax) + 4)
@@ -5022,6 +5085,7 @@ def _body_marks(st, p: int, t: int, pp, v) -> Optional[list]:
     try:
         return BS.marks_at(st, p, t, marks) or None
     except Exception:
+        _up()
         return None
 
 
@@ -5067,6 +5131,7 @@ def _bdet_raw(cut, px, t: int, job, rgb_u8: np.ndarray) -> Optional[dict]:
                     img = sc.piece(t, box_src, sc_scale)
                 scale, from_src = sc_scale, True
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
             img = None
@@ -5257,6 +5322,7 @@ def _body_motion(tracker, j, t: int, s: int, box_t, box_s) -> Optional[dict]:
             w_t = BS.ownership(tracker, t, j.p, size, others=False)[0]
             w_s = BS.ownership(tracker, s, j.p, size, others=False)[0]
         except Exception:
+            _up()
             w_t = w_s = None
         with _tm("body.motion"):
             a, b = BS.motion_pair(_gray(px, t), _gray(px, s), box_t, box_s, w_t, w_s)
@@ -5327,6 +5393,7 @@ def _body_motions_ahead(cut, tracker, st, rf: RetouchFrame, cache) -> None:
                 try:
                     owns[(j.p, f)] = BS.ownership(tracker, f, j.p, size, others=False)[0]
                 except Exception:
+                    _up()
                     owns[(j.p, f)] = None
 
     def one(e):
@@ -5472,6 +5539,7 @@ try:
     from ..track import models as _M
     _M.on_low_gpu_memory(_drop_parser)
 except Exception:
+    _up()
     pass
 
 
@@ -5499,6 +5567,7 @@ def _parse_now(rgb_u8: np.ndarray, lm: np.ndarray) -> Optional[dict]:
         return dict(tex=None, skin=FP.to_image(r["skin"], r["M"], shape), neck=FP.to_image(r["neck"], r["M"], shape),
                     cover=cover, trust=float(np.clip((rel - 0.35) / 0.25, 0, 1)))
     except Exception as e_:
+        _up()
         from ..track import models as M_
         if M_.is_oom(e_):
             # short of GPU memory (an analysis or another program): not for good, again in a while
@@ -5586,6 +5655,7 @@ def _double_faces(st, tracker, t: int) -> set:
     try:
         lab = tracker.labels(t)
     except Exception:
+        _up()
         lab = None
 
     def owns(p):
@@ -5693,6 +5763,7 @@ def kept_over_tracks(cache: Optional[dict]) -> dict:
             out["__bytes__"] = nb
             out["__new__"] = True
     except Exception:
+        _up()
         return {}
     return out
 
@@ -5710,6 +5781,7 @@ def _body_tok(tracker, st, p: int, t: int, reach: int = 0, extra=None) -> tuple:
             import zlib
             mt = zlib.crc32(np.concatenate([np.asarray(x, np.float64).ravel() for x in m]).tobytes())
     except Exception:
+        _up()
         mt = -1
     return (BS.track_token(st, t - r, t + r), mt, extra)
 
@@ -5758,6 +5830,7 @@ def _bdet_people(cut, px, t: int, later: list, cache: Optional[dict]) -> None:
             with _tm("body.spots"):
                 return _bdet_raw(cut, px, t, e[0], e[2])
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
             return failed
@@ -5768,6 +5841,7 @@ def _bdet_people(cut, px, t: int, later: list, cache: Optional[dict]) -> None:
                 from ..warp.render import _vs_for
                 FRM.source_crops(px, vs=_vs_for(cut))
             except Exception:
+                _up()
                 pass
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(BDET_PEOPLE, len(later))) as ex:
@@ -5789,6 +5863,7 @@ def _prime(tracker, st, px, t: int, people) -> None:
         try:
             fn()
         except Exception:
+            _up()
             pass
     ask(lambda: tracker.labels(t))
     ask(lambda: tracker.matte.get(t))
@@ -5800,6 +5875,7 @@ def _prime(tracker, st, px, t: int, people) -> None:
             if st.has(q.id) and st.present[st.index(q.id), t]:
                 SK.model_for(tracker, st.index(q.id))
         except Exception:
+            _up()
             pass
 
 
@@ -5841,6 +5917,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
             try:
                 jf_ = _free_job(cut, tracker, person, p, t, px)      # (PART_FREE) a face the part layer found where the tracker has none
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
                 jf_ = None
@@ -5882,6 +5959,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if fd_ is not None:
                         face = fd_
                 except Exception:
+                    _up()
                     pass
             if FACE_SIZE_OUTLIER is not None:
                 try:
@@ -5889,6 +5967,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if fo_ is not None:
                         face = fo_
                 except Exception:
+                    _up()
                     pass
             # face visibility as a strength: full strength once the face is reasonably sure, so the retouch does
             # not breathe with small confidence changes (a zoom, a turn); it still fades out where the face is
@@ -5932,11 +6011,13 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
             try:
                 job.turn = _turn_steady(st, p, t, TURN_STEADY)
             except Exception:
+                _up()
                 job.turn = None
         if face is not None:
             try:
                 job.slip = _face_slip(st, p, t)
             except Exception:
+                _up()
                 job.slip = None
         fth = pp.feather_factor() if hasattr(pp, "feather_factor") else 1.5
         if face is not None:
@@ -5945,6 +6026,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 try:
                     job.wf_src = _face_size_steady(st, p, t, job.wf_src, int(FACE_SIZE_STEADY))
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if SHARP_ADAPT and getattr(SK, "TEX_FS", False) and v.get("skin", 0.0) > 1e-4:
@@ -6011,6 +6093,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     try:
                         cv_ = limb_cover(st, t, lm, shape, px.sx, px.sy, p, fmaps)
                     except Exception:
+                        _up()
                         cv_ = None
                     if cv_ is not None and fmaps is not None:
                         # the face parser leaves anything in front of the face out of its skin (CelebAMask-HQ
@@ -6037,6 +6120,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     try:
                         state["alpha"] = face_owned(st, t, p, lm, state["alpha"], shape, px.sx, px.sy)
                     except Exception:
+                        _up()
                         pass
                 if MATTE_PARSE and state["alpha"] is not None and lm is not None and fw > 0.3 and fmaps is not None \
                         and float(fmaps.get("trust", 0)) > 0:
@@ -6053,6 +6137,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                             sure = np.clip((fmaps["skin"].astype(np.float32) - 0.6) / 0.25, 0, 1) * float(fmaps["trust"])
                             state["alpha"] = np.maximum(state["alpha"], oz * sure).astype(np.float32)
                     except Exception:
+                        _up()
                         pass
                 fzd_ = 1.0 if FOCUS_ZONE_DOUBT is None else float(np.clip((float(FOCUS_ZONE_DOUBT[1]) - fw) / max(1e-6, float(FOCUS_ZONE_DOUBT[1]) - float(FOCUS_ZONE_DOUBT[0])), 0.0, 1.0))
                 if FOCUS_ZONE and fw_doubt and lm is not None and fw > 0.3 and fzd_ > 0.0:
@@ -6135,12 +6220,14 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                             print("ARMPIT zones t=%d pid=%d: open weights %s, zones (side, centre, radius, shoulder width) %s" % (
                                 t, int(person.id), None if wts_ is None else [round(x, 2) for x in wts_], [(i_[0], (round(i_[1][0]), round(i_[1][1])), round(i_[2]), round(i_[3])) for i_ in zinfo_]), flush=True)
                     except Exception:
+                        _up()
                         pass
                     if zones and ARMPIT_LINE_HOLD > 1e-4:
                         # the hanging arms among the open ones: their own line is left as it is (ARMPIT_LINE_HOLD)
                         try:
                             job.arm_axes = armpit_hold_axes(st, p, t, px.sx, px.sy, zinfo_, wts_, int(ARMPIT_OPEN_SPAN)) or None
                         except Exception:
+                            _up()
                             import traceback
                             traceback.print_exc()
                     if zones:
@@ -6167,6 +6254,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                                 ma_ = ma_ * (1.0 - cv2.GaussianBlur(oth.astype(np.float32) / 255.0, (0, 0), 2.0))
                                 al_ = ma_ if al_ is None else np.maximum(al_, ma_)
                         except Exception:
+                            _up()
                             pass
                         for zi_, zone in enumerate(zones):
                             if wts_ is not None and (zi_ >= len(wts_) or wts_[zi_] <= 1e-3):
@@ -6184,8 +6272,10 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                                 if rs_ and px.sx > 0:
                                     job.wf_arm = float(ARMPIT_FACE_PER_RADIUS) * max(rs_) / float(px.sx)
                             except Exception:
+                                _up()
                                 pass
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             return state["armpit"]
@@ -6205,6 +6295,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     wfp_ = (float(job.wf_src) if job.wf_src > 0 else float(job.wf_arm)) * float(px.sx)
                     state["armpit_fold"] = _armpit_without_hair(ap0, tracker, t, p, base()["rgb"], shape, wfp_)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
                 if ARMPIT_HAND_GUARD > 1e-4:
@@ -6214,6 +6305,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         if g_ is not None and af_ is not None and tuple(af_.shape[:2]) == tuple(shape):
                             state["armpit_fold"] = _times_local(af_, g_[0], g_[1])
                     except Exception:
+                        _up()
                         import traceback
                         traceback.print_exc()
             return state["armpit_fold"]
@@ -6286,6 +6378,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if loc_ is not None:
                         m_ = _times_local(m_, loc_[0], 1.0 - loc_[1])
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if NASO_SHADE_GUARD is not None and m_ is not None and lm is not None and np.isfinite(lm[[0, 16], :2]).all():
@@ -6311,6 +6404,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                                 if float(g_.min()) < 0.999:
                                     m_ = _times_local(m_, r_, g_)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             return m_
@@ -6359,6 +6453,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if a_ is not None:
                         g_ = (a_[0], 1.0 - wgt_ * a_[1])          # (box, 1 - the hands' area there; 1 outside)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
                 state[key] = g_
@@ -6425,6 +6520,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     bsc_ = _nbs(getattr(pp, "body_scope", "all"))
                     plan.append(("bskin", (lambda bsc_=bsc_: mk_body_of(bsc_)), f"{bsc_}:{BS.garment_token(tracker)}", _body_tok(tracker, st, p, t)))
                 except Exception:
+                    _up()
                     pass                    # (the body's block below meets the same and deals with it)
             if len(plan) > 1:
                 from concurrent.futures import ThreadPoolExecutor
@@ -6452,6 +6548,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if loc_ is not None:
                         m = _times_local(m, loc_[0], 1.0 - loc_[1])
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             fh_ = float(SKIN_FOREHEAD_HOLD)
@@ -6463,6 +6560,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         fh_ = max(fh_, float(_ss(float(lo_), float(hi_), np.float32(cov_))))
                         job.forehead_cover = float(cov_)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             job.forehead_hold = fh_
@@ -6479,6 +6577,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if loc_ is not None:
                         m = _times_local(m, loc_[0], 1.0 - float(np.clip(fh_, 0, 1)) * loc_[1])
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if HAND_GUARD > 1e-4 and lm is not None:
@@ -6500,6 +6599,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         inner_ = cv2.GaussianBlur(hl_.astype(np.float32) / 255.0, (0, 0), sg_)[gy0 - cy0:gy1 - cy0, gx0 - cx0:gx1 - cx0]
                         m = _times_local(m, g_[0], 1.0 - (1.0 - g_[1]) * (1.0 - inner_))
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if FACE_NOSE_ADD > 1e-4 and lm is not None and m is not None:
@@ -6513,6 +6613,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                             na_ = na_ * np.clip(al_, 0, 1)
                         m = np.maximum(m, (float(FACE_NOSE_ADD) * na_).astype(np.float32))
                 except Exception:
+                    _up()
                     pass
             if m.max() > 0.01:
                 job.skin = sj
@@ -6523,6 +6624,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if ap2_ is not None and float(ap2_.max()) > 0.05:
                         job.masks["armpit"] = ap2_
                 except Exception:
+                    _up()
                     pass
         if skinx_on:
             sx_ = get("skinx", mk_skinx, f"{job.scope}:{fth:.2f}")
@@ -6535,6 +6637,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         skw_ = skw_ if skw_.shape == sx_.shape else cv2.resize(skw_.astype(np.float32), (sx_.shape[1], sx_.shape[0]), interpolation=cv2.INTER_LINEAR)
                         sx_ = np.maximum(sx_, (kw_ * np.clip(skw_, 0, 1) * (1.0 - feature_exclusion(lm, sx_.shape))).astype(sx_.dtype))
                     except Exception:
+                        _up()
                         import traceback
                         traceback.print_exc()
             if sx_.max() > 0.01:
@@ -6549,6 +6652,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 if pk_:
                     job.masks.update(_part_not(pk_, shape, t, float(px.sx), float(px.sy)))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if face_on:
@@ -6639,6 +6743,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                             pa_ = SK.person_alpha(tracker, t, p, (px.w, px.h))
                             owned = None if pa_ is None else np.clip(pa_.astype(np.float32), 0, 1)
                         except Exception:
+                            _up()
                             owned = None
                     if owned is not None:
                         # (bilinear, on the masks' own grid: the labels' 1280x720 steps are not carried to the picture)
@@ -6684,6 +6789,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                         job.fmarks = _face_marks_on(pp, t)
                         job.fkeeps = _face_marks_on(pp, t, "keep")
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if v["knee_dark"] > 1e-4:
@@ -6716,6 +6822,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                     if unheld_:
                         job.__dict__["unheld"] = unheld_          # (FACE_RAW_FILL_NEAR: _steady_face holds them by the tracked frames beside)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if DET_ON and job.masks and lm is not None and _det_wanted(v):
@@ -6724,6 +6831,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                               f"{job.blemish_size:.3f}:{int(v.get('blemish', 0) > 1e-4)}{int(v.get('neck_lines', 0) > 1e-4)}{int(v.get('neck_bumps', 0) > 1e-4)}:{fth:.2f}"
                               f":sn{int(_spot_net_wanted(job))}")
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
                 job.det = None
@@ -6786,6 +6894,7 @@ def knee_probe(rf: Optional["RetouchFrame"], px) -> Dict[tuple, float]:
             try:
                 m = BS.unpack_mask(pm)
             except Exception:
+                _up()
                 m = None
         if getattr(BTN, "KNEE_V4", False):
             # (v4: the knee is evened on its own skin; only another person in front of it ramps its strength, not the leg's ring)
@@ -6797,6 +6906,7 @@ def knee_probe(rf: Optional["RetouchFrame"], px) -> Dict[tuple, float]:
             try:
                 sup = [float(a_) * BTN.knee_owned_share(_mask_unpack(vis), sc, kn_) for a_, kn_ in zip(sup, tone["knees"])]
             except Exception:
+                _up()
                 pass
         return sup
 
@@ -6940,6 +7050,7 @@ class KneeLook:
                                 sup[key_] = float(sup[key_]) * float(fv_)
                         prev_[j_.pid] = tn_["knees"]
                 except Exception:
+                    _up()
                     pass
                 if rf is not None:
                     for j_ in rf.jobs:
@@ -7046,6 +7157,7 @@ def mouth_open(lm: Optional[np.ndarray]) -> float:
         g = float(np.hypot(*(L[66] - L[62])))
         return float(_ss(MOUTH_OPEN[0], MOUTH_OPEN[1], np.array(g / max(w, 1e-3))))
     except Exception:
+        _up()
         return 0.0
 
 
@@ -7300,6 +7412,7 @@ def _exterior_near(exY: Optional[np.ndarray], lm: Optional[np.ndarray], shape, y
         out[y0:y1, x0:x1] = 1.0 - _ss(float(near), float(near) + float(soft), d)
         return out
     except Exception:
+        _up()
         return None
 
 
@@ -7480,6 +7593,7 @@ def _nose_area(lm: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
         m = m.astype(np.float32) * (1.0 - 0.7 * nost.astype(np.float32))
         return cv2.GaussianBlur(m, (0, 0), max(1.0, 0.02 * wf))
     except Exception:
+        _up()
         return None
 
 
@@ -7797,6 +7911,7 @@ def _det_key(cut, px, t: int, job, lm, rgb_u8) -> Optional[str]:
             try:
                 src_.append(open(mod.__file__, "rb").read())
             except Exception:
+                _up()
                 src_.append(repr(mod).encode())
         src_.append(inspect.getsource(_det_raw_make).encode() + inspect.getsource(_det_fuse).encode())
         _DETC_CODE.append(hashlib.blake2b(b"\0".join(src_), digest_size=16).hexdigest())
@@ -7807,11 +7922,13 @@ def _det_key(cut, px, t: int, job, lm, rgb_u8) -> Optional[str]:
         from ..warp.render import _vs_for
         vs_ = repr(_vs_for(cut))
     except Exception:
+        _up()
         vs_ = "?"
     try:
         st_ = os.stat(str(cut.source))
         srcid = f"{cut.source}|{st_.st_size}|{int(st_.st_mtime)}"
     except Exception:
+        _up()
         srcid = str(getattr(cut, "source", ""))
     h.update(repr((_DETC_CODE[0], sorted(cfg.items()), sorted(scfg.items()), SR.available(), vs_, srcid, int(t), DET_WF_MAX, DET_SRC, DET_SRC_GAIN,
                    float(px.sx), float(px.sy), tuple(rgb_u8.shape), float(job.wf_src), float(job.blemish_size), use_sk, use_nk)).encode())
@@ -7835,6 +7952,7 @@ def _det_raw(cut, px, t: int, job, lm: np.ndarray, rgb_u8: np.ndarray) -> Option
     try:
         key = _det_key(cut, px, t, job, lm, rgb_u8)
     except Exception:
+        _up()
         _DETC["fail"] += 1
         key = None
     if key is None:
@@ -7851,6 +7969,7 @@ def _det_raw(cut, px, t: int, job, lm: np.ndarray, rgb_u8: np.ndarray) -> Option
             _DETC["hit"] += 1
             return d
         except Exception:
+            _up()
             _DETC["fail"] += 1
     d = _det_raw_make(cut, px, t, job, lm, rgb_u8)
     _DETC["miss"] += 1
@@ -7865,6 +7984,7 @@ def _det_raw(cut, px, t: int, job, lm: np.ndarray, rgb_u8: np.ndarray) -> Option
                                     wf=np.array(float(d["wf"])), **{"m_" + k: m for k, m in d["maps"].items()})
         os.replace(tmp, path)
     except Exception:
+        _up()
         _DETC["fail"] += 1
     return d
 
@@ -7905,6 +8025,7 @@ def _det_raw_make(cut, px, t: int, job, lm: np.ndarray, rgb_u8: np.ndarray) -> O
                 # the piece's place in analysis pixels (it was widened to whole source pixels)
                 x0f, y0f, x1f, y1f = bx[0] * px.sx, bx[1] * px.sy, bx[2] * px.sx, bx[3] * px.sy
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
             img = None
@@ -8201,6 +8322,7 @@ def _det_far_list(cut, tracker, st, faces, t: int, N: int, k, cache) -> dict:
                 try:
                     return s, (lru.get(s) if s in lru else _prepare_raw(cut, tracker, s, None))
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
                     return s, None
@@ -8294,6 +8416,7 @@ def _mole_vote(Y, Cr, skin, neck, wf: float, lm) -> np.ndarray:
         if mm is not None and mm.shape == Y.shape:
             out = np.clip(mm, 0.0, 1.0).astype(np.float32)
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
     return out
@@ -8625,6 +8748,7 @@ def late(rf, tracker):
         try:
             job.slip = _face_slip(st, job.p, rf.t) if job.face is not None else None
         except Exception:
+            _up()
             job.slip = None
     return rf
 
@@ -8924,6 +9048,7 @@ def _things(Y: np.ndarray, m: np.ndarray, wf: float, Cb: Optional[np.ndarray] = 
             # colour is not; light paint): the tophat counts like the blackhat
             t = np.maximum(t, _ss(*PAINT_DC, dc) * np.maximum(_ss(0.02, 0.05, dk), _ss(0.02, 0.05, gl)))
     except Exception:
+        _up()
         pass
     if THING_MIN_LEN > 0:
         # a thing is long (a chain, a cord, a strand, a drawn line). Pores, the grain of the skin in a close-up and
@@ -8995,6 +9120,7 @@ def _face_big(face, wf: float, scale: float = 1.0) -> float:
             if L.shape[0] >= 28 and np.isfinite(L[[8, 27]]).all():
                 size = max(size, 1.3 * float(np.linalg.norm(L[8] - L[27])))
     except Exception:
+        _up()
         pass
     return float(_ss(FOLD_SIZE[0], FOLD_SIZE[1], np.array(size)))
 
@@ -9031,6 +9157,7 @@ def _naso_trust(face, wf: float, scale: float) -> float:
         L = np.asarray(face, np.float64)[:, :2] * float(scale)
         return 1.0 if _nose_plausible(L, wf) else float(np.clip(FOLD_TRUST, 0.0, 1.0))
     except Exception:
+        _up()
         return 1.0
 
 
@@ -9088,6 +9215,7 @@ def _naso_presence(Y: np.ndarray, lm, wf: float) -> float:
             print("PRES wf=%.0f sides=%s val=%.4f pres=%.3f" % (wf, [round(x, 4) for x in vals], val, pres), flush=True)
         return pres
     except Exception:
+        _up()
         return 1.0
 
 
@@ -9101,6 +9229,7 @@ def _naso_pres_job(job, Y: np.ndarray, wf: float, scale: float) -> float:
         try:
             job.naso_pres = pj
         except Exception:
+            _up()
             pass
     return float(pj)
 
@@ -9318,6 +9447,7 @@ def _hold_maps(Y: np.ndarray, Cb: Optional[np.ndarray], Cr: Optional[np.ndarray]
             if mr_.sum() > 64:
                 mbase = np.maximum(base, float(HOLD_MOLE_SHADE) * float(np.percentile(rb[mr_], 75)))
         except Exception:
+            _up()
             mbase = base
     mole = _ss(*HOLD_MOLE, cv2.morphologyEx(rb, cv2.MORPH_BLACKHAT,
                                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km))) / mbase)
@@ -9342,6 +9472,7 @@ def _hold_maps(Y: np.ndarray, Cb: Optional[np.ndarray], Cr: Optional[np.ndarray]
                     cm = cv2.dilate(crowd[lab_].astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc)))
                     mole = mole * (1.0 - cm)
         except Exception:
+            _up()
             pass
     deep = np.maximum(deep, mole)
     if EYE_HOLD > 0 and lm is not None and np.isfinite(np.asarray(lm)[36:48, :2]).all():
@@ -9350,6 +9481,7 @@ def _hold_maps(Y: np.ndarray, Cb: Optional[np.ndarray], Cr: Optional[np.ndarray]
             if eh_ is not None:
                 deep = np.maximum(deep, np.clip(EYE_HOLD, 0, 1) * eh_)
         except Exception:
+            _up()
             pass
     yb = cv2.GaussianBlur(roi, (0, 0), max(1.0, 0.01 * wf))
     g = np.hypot(cv2.Sobel(yb, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(yb, cv2.CV_32F, 0, 1, ksize=3)) / 8.0
@@ -9445,6 +9577,7 @@ def _armpit_learned_model():
         mm = _ARMPIT_LM_CACHE[key]
         return mm if mm.get("kind") == "blur" else None
     except Exception:
+        _up()
         return None
 
 
@@ -9544,6 +9677,7 @@ def _armpit_line_hold(Y: np.ndarray, mA: np.ndarray, wA: float, wfA: float, axes
             if fine is not None:
                 score = np.maximum(score, fine)
         except Exception:
+            _up()
             pass
     score = score.astype(np.float32)
     # the direction of the valley: across it is the direction of the strongest curvature
@@ -9730,6 +9864,7 @@ def _lower_lid(Y: np.ndarray, z: np.ndarray, k: float, wf: float, feat: Optional
             if hj is not None and hj.shape == keep.shape:
                 keep = np.maximum(keep, (hj > 0.2).astype(np.uint8))
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     # what is strong (a mole, a lash's tip, a glint) is held with its rim: its edge is in the band's middle range and was softened (c023 p0's mole)
@@ -10776,6 +10911,7 @@ def _lip_flakes(Y, Cr, zY, zC, wf: float, cs: float, k: float, band=None):
                         gm = cv2.dilate(on_[lab_].astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg_, kg_)))
                         gm = np.clip(cv2.GaussianBlur(gm * bg_.astype(np.float32), (0, 0), max(0.6, 0.002 * wf)), 0, 1)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
                     gm = None
@@ -11259,6 +11395,7 @@ def _exterior_guard(exY: np.ndarray, lm: Optional[np.ndarray], shape, y_per_src:
         out[y0:y1, x0:x1] = _ss(g0 * wf, g1 * wf, d)
         return out
     except Exception:
+        _up()
         return None
 
 
@@ -11284,6 +11421,7 @@ def _outline_guard(lm: Optional[np.ndarray], shape, y_per_src: float, wf: float,
         out[y0:y1, x0:x1] = _ss(g0 * wf, g1 * wf, d)
         return out
     except Exception:
+        _up()
         return None
 
 
@@ -11299,6 +11437,7 @@ def neck_dir(mY: np.ndarray, lm: Optional[np.ndarray], scale: float):
                 if n > 4:
                     return (float(v[0] / n), float(v[1] / n))
     except Exception:
+        _up()
         pass
     return neck_axis(lm)
 
@@ -11389,6 +11528,7 @@ def _hair_joined(Y: np.ndarray, mY: np.ndarray, r, width: float, feat: Optional[
         if st_ is not None and st_.shape == line.shape:
             line = line | (st_ > 0.25)
     except Exception:
+        _up()
         pass
     line = line & (mass == 0)
     if feat is not None and feat.shape == Y.shape:
@@ -11485,6 +11625,7 @@ def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optiona
         if fine_lines:
                 fine = SK._strand_map(np.clip(roi, 0, 1) * 255.0, width / 0.018, dark_only=True, gain=1.6)
     except Exception:
+        _up()
         fine = None
     if fine is not None:
         score = np.maximum(score, fine)
@@ -11507,6 +11648,7 @@ def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optiona
             if fine is not None:
                 fine = fine * acr_
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     hj_ = None
@@ -11514,6 +11656,7 @@ def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optiona
         try:
             hj_ = _hair_joined(Y, mY, (y0, y1, x0, x1), width, feat)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
             hj_ = None
@@ -11559,6 +11702,7 @@ def _crease_lift(Y, Cb, Cr, mY, k: float, width: float, axis=None, hold: Optiona
         if dc is not None:
             thing = np.maximum(thing, cv2.dilate(_ss(*PAINT_DC, dc), sed))      # paint, tattoo, drawn lines
     except Exception:
+        _up()
         pass
     free = 1.0 - np.clip(cv2.GaussianBlur(thing, (0, 0), max(1.0, 0.5 * width)) * 1.5, 0, 1)
     lift = lift * free
@@ -12038,6 +12182,7 @@ def _nose_rim(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optio
                     ang, 0, 360, 255, -1)
         return cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), max(0.8, 0.012 * wf))
     except Exception:
+        _up()
         return None
 
 
@@ -12060,6 +12205,7 @@ def _nostril_zone(L: np.ndarray, shape, wf: float) -> Optional[np.ndarray]:
                     ang, 0, 360, 255, -1)
         return cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), max(0.8, 0.008 * wf))
     except Exception:
+        _up()
         return None
 
 
@@ -12160,6 +12306,7 @@ def _nose_shade_pass(Y, Cb, Cr, rf, y_per_src):
                 out.append(Pn)
             Cb, Cr = out
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     return Y, Cb, Cr
@@ -12258,6 +12405,7 @@ def face_turn(lm) -> float:
         a, b = float(np.hypot(*(L[30] - L[2]))), float(np.hypot(*(L[30] - L[14])))
         return abs(a - b) / max(a + b, 1e-6)
     except Exception:
+        _up()
         return 0.0
 
 
@@ -12894,6 +13042,7 @@ def _fold_heal(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, Y0: np.ndarray, ba
                 k0_ = np.maximum(_ss(FINAL_NASO_MAXDARK, 1.6 * FINAL_NASO_MAXDARK, (f0 - cv2.GaussianBlur(r0, (0, 0), 0.8)) / (f0 + 0.02)), _ss(0.20, 0.35, eg_))
                 keep = np.maximum(keep, k0_ * np.clip(na_, 0, 1))
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     keep = cv2.dilate(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
@@ -13295,6 +13444,7 @@ def part_masks(P: dict, lm: Optional[np.ndarray], shape, seed=None) -> Optional[
             Lr[:, :2] -= np.array([x0, y0], np.float32)
             feat = np.maximum(feat, np.clip(feature_exclusion(Lr, feat.shape), 0, 1).astype(np.float32))
         except Exception:
+            _up()
             pass
     ok = g("skin") * (1.0 - non) * (1.0 - feat)
     ins = np.ascontiguousarray(P["inside"][y0:y1, x0:x1]).astype(np.float32) if "inside" in P else None       # (the crop's edge is no skin's edge: faded)
@@ -13371,6 +13521,7 @@ def _part_not(pk: dict, shape, t: int, sx: float, sy: float) -> dict:
                 out[n] = (out[n] * keep).astype(np.float32)
         return out
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
         return pk
@@ -13489,6 +13640,7 @@ def _part_apply(job, M, hY: int, wY: int, wf: float, Y: Optional[np.ndarray] = N
                     nk_ = nk_.copy()
                     nk_[a0:a1, b0:b1] *= 1.0 - np.clip(dk_ * 1.3, 0, 1)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         job.masks["neck"] = _feather_in(nk_.astype(np.float32), 0.5 * c["edge"] * wf)
@@ -13526,6 +13678,7 @@ def _part_apply(job, M, hY: int, wY: int, wf: float, Y: Optional[np.ndarray] = N
                 u_[a0:a1, b0:b1] = _ss(float(uf_[0]), float(uf_[1]), dist)
                 job._part_nrim = u_ if job._part_nrim is None else (job._part_nrim * u_).astype(np.float32)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     return True
@@ -13783,6 +13936,7 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                         eg_ = eg_ * pf_ if en_ is None else np.maximum(eg_ * pf_, en_ * (1.0 - pf_))
                     g = np.maximum(g, eg_)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         gj_ = None
@@ -13796,6 +13950,7 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                         hj_ = hj_ * (mC[c0:c1, d0:d1] > 0.05)
                         gj_ = hj_ if gj_ is None else np.maximum(gj_, hj_)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         bl_ = None
@@ -13815,6 +13970,7 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                 else:
                     bl_ = None
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
                 bl_ = None
@@ -13831,6 +13987,7 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                         gj_ = gj_ * (1.0 - ll_)
                     bl_ = ll_ if bl_ is None else np.maximum(bl_, ll_)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if HAIR_GATE_STRANDS:
@@ -13846,6 +14003,7 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                         st_ = st_ * (1.0 - bl_)
                     g = np.maximum(g, st_)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if HAIR_GATE_GROW:
@@ -13869,6 +14027,7 @@ def _hair_gate_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, marks=None, src=N
                     a_, b_ = HAIR_GATE_FOREHEAD
                     full[c0:c1, d0:d1] = np.maximum(full[c0:c1, d0:d1], _ss(float(a_), float(b_), dd_))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if "teeth" in job.masks and float(job.v.get("teeth", 0.0)) > 1e-4:
@@ -13963,6 +14122,7 @@ def _face_axes(L) -> Optional[Tuple[np.ndarray, np.ndarray]]:
         d /= n
         return np.array([d[1], -d[0]], np.float32), d.astype(np.float32)
     except Exception:
+        _up()
         return None
 
 
@@ -14265,6 +14425,7 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None, f
                             bm_ = np.clip(cv2.GaussianBlur(bm_, (0, 0), max(1.0, 0.4 * kg_)) * 1.5, 0.0, 1.0)
                             zc = zc * (1.0 - bm_)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # a spot stands out of the skin round it on every side: what a closing (the dark) or an opening (the red) at the spot's size takes
@@ -14401,6 +14562,7 @@ def _red_spots_pass(Y, Cb, Cr, rf, y_per_src: float, M, table=None, base=None, f
                     kd_ = max(1, int(round(float(bl_[6]) * wf)))
                     sm_ = cv2.dilate(sm_.astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kd_ + 1, 2 * kd_ + 1)))
                 except Exception:
+                    _up()
                     sm_ = None
         n_, lab, st, _ = cv2.connectedComponentsWithStats((sp > lo_t).astype(np.uint8), connectivity=8)
         if n_ <= 1 and Kh_ is None:
@@ -14778,6 +14940,7 @@ def _tone_patch(Y, Cb, Cr, cx: float, cy: float, rx: float, ry: float, ang: floa
                 m = m * (1.0 - _ss(tl, 1.6 * tl, oth))
                 hole = hole & (oth <= 1.6 * tl)
         except Exception:
+            _up()
             pass
     if not hole.any() or int(val.sum()) < 16:
         return
@@ -14842,6 +15005,7 @@ def tone_mark_place(L, m: dict) -> Optional[Tuple[float, float, float, float, fl
         u, _ = ax
         return float(c[0]), float(c[1]), float(m["rx"]) * wf, float(m["ry"]) * wf, float(np.arctan2(u[1], u[0]) + np.radians(float(m.get("ang", 0.0))))
     except Exception:
+        _up()
         return None
 
 
@@ -14905,6 +15069,7 @@ def _lips_only(L, shape, wf: float, Y=None, Cb=None, Cr=None, which: str = "lip"
         out[y0:y1, x0:x1] = cv2.GaussianBlur(z.astype(np.float32), (0, 0), max(0.8, 0.004 * wf))
         return out
     except Exception:
+        _up()
         return None
 
 
@@ -14991,6 +15156,7 @@ def _tone_marks_pass(Y, Cb, Cr, rf, y_per_src: float, M):
                         dd_ = np.sqrt((uu_ / max(2.0, pl[2])) ** 2 + (vv_ / max(2.0, pl[3])) ** 2)
                         _keep_extra(job, (hY, wY), (yy0, yy1, xx0, xx1), (1.0 - _ss(1.0, 1.0 + float(m.get("soft", TONE_MARK_SOFT)), dd_)) * okm[yy0:yy1, xx0:xx1])
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
     return Y, Cb, Cr
@@ -15041,6 +15207,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                                     nm = nm.copy()
                                     nm[c0:c1, d0:d1] *= 1.0 - float(np.clip(NOSE_PIMPLE, 0, 1)) * np.clip(kp_, 0.0, 1.0)
                         except Exception:
+                            _up()
                             import traceback
                             traceback.print_exc()
                     s_ = max(1.0, FINAL_NOSE_SIG * wf)
@@ -15118,6 +15285,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                                 own_ = (bb2_[0] > bb[0]) | ((bb2_[0] >= bb[0]) & (fine_ > 0.5))      # a pimple's own fill also where the small pass marks it as much
                                 bb = (np.maximum(bb[0], bb2_[0]), np.where(own_, bb2_[1], bb[1]))
                     except Exception:
+                        _up()
                         import traceback
                         traceback.print_exc()
                 if bb is not None:
@@ -15131,6 +15299,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                             if na_ is not None:
                                 bm = bm * (1.0 - float(np.clip(FINAL_BUMP_NOSE, 0, 1)) * np.clip(na_, 0, 1))
                         except Exception:
+                            _up()
                             pass
                     if BUMP_NOSTRIL > 1e-4 and lmY is not None and np.isfinite(lmY[31:36, :2]).all():
                         # (1.27.1, LNGSHOT BEEP BEEP BTv1 c026 f29: "흰색 점 오류": a nose wing's lit edge taken for a bump's top and the nostril beside it
@@ -15142,6 +15311,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                             nm_ = cv2.GaussianBlur(cv2.dilate(nm_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kn_, kn_))).astype(np.float32) / 255.0, (0, 0), max(1.0, 0.25 * kn_))
                             bm = bm * (1.0 - nm_)
                         except Exception:
+                            _up()
                             pass
                     dbf_ = bm * (bf - Y)
                     if BUMP_LIFT_CAP is not None:
@@ -15174,6 +15344,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                             dbf_ = np.where(dbf_ < 0, np.maximum(dbf_, np.minimum(0.0, ref_ - Y)),
                                             np.minimum(dbf_, np.maximum(0.0, ref_ + 2.0 * float(BUMP_FLOOR[1]) - Y)))
                         except Exception:
+                            _up()
                             pass
                     Y = Y + dbf_
             if FINAL_WHITE > 1e-4 and spot_reg is not None and lmY is not None and job.wf_src > 0:
@@ -15183,6 +15354,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                         wmk_, wfill_ = wm_
                         Y = Y + float(np.clip(FINAL_WHITE, 0, 1)) * wmk_ * (_fill_from(Y, wmk_, wf) - Y)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             in_band_ = FINAL_NASO_IN_BAND > 1e-4
@@ -15242,6 +15414,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                     else:
                         Y = _line_restore(Y, Y0, ns_, max(2.0, NECK_STRAND_SIG * wf))
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if mgive is not None and mgive.max() > 1e-3:
@@ -15293,6 +15466,7 @@ def process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame,
                 with _tm("apply.jaw_shade_keep"):
                     out = (_jaw_shade_keep(out[0], Y0, rf, y_per_src),) + tuple(out[1:])
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         return out
@@ -15409,6 +15583,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     job._neck_applied = True        # (the layer's neck in place of NECK_APPLY's and of the feathering of the band)
                     job._neck_soft = True
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if NECK_APPLY is not None and job.face is not None and "skin" in job.masks and wf > 0 and not getattr(job, "_neck_applied", False) \
@@ -15423,6 +15598,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     job.masks["skin"] = np.maximum(M(job.masks["skin"], (hY, wY)).astype(np.float32), na_)
                 job._neck_applied = True
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if NECK_MASK_FEATHER and "neck" in job.masks and wf > 0 and not getattr(job, "_neck_soft", False):
@@ -15448,6 +15624,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     job.masks["skin"] = sk0_ + nz_ * (_feather_in(sk0_, float(NECK_MASK_FEATHER) * wf) - sk0_)
                 job._neck_soft = True
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if NASO_EMPTY_BAND is not None and v.get("nasolabial", 0) > 1e-4 and job.face is not None and "skin" in job.masks:
@@ -15457,6 +15634,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     job.masks["naso"] = nb_
                     job.naso_lost = True
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         det = {}
@@ -15466,6 +15644,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             try:
                 det = _det_place(job, rf, (hY, wY)) if job.det else _det_now(job, Y, Cb, Cr, wf, y_per_src, M)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
                 det = {}
@@ -15477,6 +15656,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 with _tm("apply.body_area"):
                     bmY = BS.refine(job.body["mask"], job.body.get("model"), Y, Cb, Cr, rows=_ph(hY))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
                 bmY = None
@@ -15504,6 +15684,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                             org=tuple(getattr(rf, "piece_xy", (0, 0))),
                                             full=(int(getattr(rf, "full_w", wY)), int(getattr(rf, "full_h", hY))))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         attenuation = (job.tone or {}).get("knee_attenuation")
@@ -15523,6 +15704,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 area_ = BS.unpack_mask(pm_, (hY, wY)) if isinstance(pm_, dict) else np.clip(M(pm_, (hY, wY)), 0, 1)
                 area_ = _with_holes(np.maximum(area_, bmY))
             except Exception:
+                _up()
                 area_ = bmY
         knee_skin = bmY
         if job.tone and "reviewed_skin" in job.tone:
@@ -15566,6 +15748,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         # Older tone-only projects can use the original local skin reader.
                         Y, Cb, Cr = BTN.knee_tone(Y, Cb, Cr, regK, kn_, v["knee_tone"], cs, gains=job.tone.get("gain"))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         if job.tone and job.tone.get("knees") and v.get("knee_fold", 0) > 1e-4 and allowK is not None:
@@ -15578,6 +15761,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         Y, Cb, Cr = BTN.knee_fold(Y, Cb, Cr, knee_skin, M(visible, (hY, wY)),
                                                  knees, v["knee_fold"], gains=job.tone.get("gain"))
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
         if allowK is not None and (Y is not k_in_[0] or Cb is not k_in_[1] or Cr is not k_in_[2]):
@@ -15601,6 +15785,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 with _tm("apply.leg_bruise"):
                     Y, Cb, Cr = LBR.clean_planes(Y, Cb, Cr, regL, legsY, float(np.clip(v["leg_bruise"], 0, 1)))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 0d. belly creases (1.25): the folds a bent trunk makes, filled from the skin round them; none found, nothing changed
@@ -15615,6 +15800,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             allowB = allowB * (1.0 - np.clip(M(job.masks[nm_], (hY, wY)), 0, 1))
                     Y, Cb, Cr = _keep_in(b_in_, (Y, Cb, Cr), allowB)       # (12/07: the belly's stage kept to the body's area too)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 0a. face spots marked by hand (FACE_MARKS): filled first, as found spots are
@@ -15635,6 +15821,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             if kd_ in det and getattr(det[kd_], "shape", None) == keep_.shape:
                                 det[kd_] = det[kd_] * keep_
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 0. blemishes (first, so smoothing never smears a spot around)
@@ -15661,6 +15848,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         det = dict(det)
                         det["red"] = det["red"] * (1.0 - float(np.clip(MOLE_KEEP, 0, 1)) * mk_)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if BLEMISH_JAW_HOLD and job.face is not None:
@@ -15671,6 +15859,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     if jh2_ is not None:
                         dk_ = dk_ * jh2_
                 except Exception:
+                    _up()
                     pass
             S_ = np.maximum(dk_, det["bump"])
             R_ = det["red"]
@@ -15680,6 +15869,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     if sg_ is not None:
                         S_ = S_ * (1.0 - sg_)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if prot_ is not None:
@@ -15695,6 +15885,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         lbY_ = lip_band(np.asarray(job.face, np.float32)[:, :2] * y_per_src, (hY, wY), wf)
                         Y, Cr = _lip_flakes(Y, Cr, lzY_, lzC_, wf, cs, float(np.clip(v["lip_flakes"], 0, 1)), band=lbY_)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if MOUTH_SPOTS is not None and job.face is not None and reg is not None:
@@ -15704,6 +15895,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         Y = _mouth_spots(Y, mz_ * np.clip(cv2.dilate(reg, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(0.04 * wf) + 1,) * 2)) * 1.5, 0, 1)
                                          * (1.0 if prot_ is None else (1.0 - prot_)), wf, min(1.0, MOUTH_SPOTS_K + k))   # (the skin mask stops short of the lips: the corner's skin counts)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if NOSE_PIMPLE > 1e-4 and R_ is not None and reg is not None:
@@ -15729,6 +15921,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         Cb = Cb + (Cbb_ - Cb) * take_
                         Cr = Cr + (Crb_ - Cr) * take_
                 except Exception:
+                    _up()
                     pass
         elif "skinx" in job.masks and v.get("blemish", 0) > 1e-4:
             k = float(np.clip(v["blemish"], 0, 1))
@@ -15759,6 +15952,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         if float(dkz_.max()) < 0.02:
                             dkz_ = None
                 except Exception:
+                    _up()
                     dkz_ = None
             try:
                 th_ = _things(Y, mY, wf, Cb, Cr)
@@ -15795,6 +15989,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             cv2.MORPH_ELLIPSE, (2 * rc_ + 1, 2 * rc_ + 1))))
                     mC = mC * (1.0 - np.clip(thC, 0, 1))
             except Exception:
+                _up()
                 pass
             # the nose's sides and the bridge: smoothed much less (strong smoothing flattened the nose's own
             # shading sideways, a band of blur across the face at the nose)
@@ -15809,6 +16004,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         SK._TLS.shape = nhs_          # the wide passes of the texture smoothing spare the nose
                         SK._TLS.rim = _nose_rim(job.face, (hY, wY), y_per_src, wf) if NOSE_RIM is not None else (1.0 - nhs_)
             except Exception:
+                _up()
                 pass
             if dkz_ is not None:
                 mY = mY * (1.0 - dkz_)
@@ -15828,6 +16024,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         if loc_ is not None:
                             mY, mC = _hold_yc(mY, mC, loc_, (hY, wY), (hC, wC))
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             fh_ = float(SKIN_FOREHEAD_HOLD if getattr(job, "forehead_hold", None) is None else job.forehead_hold)
@@ -15844,6 +16041,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         if loc_ is not None:
                             mY, mC = _hold_yc(mY, mC, (loc_[0], float(np.clip(fh_, 0, 1)) * loc_[1]), (hY, wY), (hC, wC))
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if SKIN_FS_G is not None and len(SKIN_FS_G) == len(SK.FS_S):
@@ -15856,6 +16054,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     mY = mY * er_
                     mC = mC * M(er_, (hC, wC))
                 except Exception:
+                    _up()
                     pass
             r = SK.radius_px(job.skin, y_per_src)
             try:
@@ -15869,6 +16068,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         pm_ = pm_ * (1.0 - dkz_)
                     SK._TLS.pitm = pm_.astype(np.float32)
             except Exception:
+                _up()
                 pass
             if hasattr(SK, "_TLS"):
                 SK._TLS.wf = float(wf)                 # the face width without rounding (band widths follow it smoothly)
@@ -15913,6 +16113,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 with _tm("apply.body_smooth"):
                     Y, Cb, Cr = _body_smooth(Y, Cb, Cr, mB, job, y_per_src, cs, src)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 1c. the armpit's creases (ARMPIT_FOLD): the thin fold where a raised arm meets the chest, inside the armpit's own skin
@@ -15940,6 +16141,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         print("ARMPIT apply pid=%d: face width %.0f px (stage size %.0f px, Job.wf_arm %.0f), small-face gate %.2f, mask > 0.5: %d px, > 0.05: %d px" % (
                             int(job.pid), float(wf), float(wfA), float(job.wf_arm), kA, int((mA > 0.5).sum()), int((mA > 0.05).sum())), flush=True)
                 except Exception:
+                    _up()
                     pass
                 if kA > 1e-4:
                     with _tm("apply.armpit"):
@@ -15993,8 +16195,10 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                             int(job.pid), [(round(a_[0]), round(a_[1], 2), round(a_[2]), round(a_[3]), round(a_[4])) for a_ in job.arm_axes],
                                             0 if Hl_ is None else int((Hl_ > 0.5).sum()), 0 if Hl_ is None else int((Hl_ > 0.05).sum())), flush=True)
                                 except Exception:
+                                    _up()
                                     pass
                             except Exception:
+                                _up()
                                 import traceback
                                 traceback.print_exc()
                         if ARMPIT_LONG_KEEP > 1e-4:
@@ -16004,11 +16208,13 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                 if Hn_ is not None:
                                     Y = _line_restore(Y, Y_arm0, Hn_ * float(np.clip(ARMPIT_LONG_KEEP, 0.0, 1.0)), max(2.0, 3.0 * wA))
                             except Exception:
+                                _up()
                                 import traceback
                                 traceback.print_exc()
             except _ArmpitDone:
                 pass
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 2. wrinkles
@@ -16063,6 +16269,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                 dh_ = np.clip(hd_ * (1.0 - nz_) * float(NASO_DEEP_NOSE), 0, 1)
                                 nh_ = (1.0 - dh_) if nh_ is None else nh_ * (1.0 - dh_)
                         except Exception:
+                            _up()
                             pass
                     if nh_ is not None:
                         mY = mY * nh_
@@ -16095,6 +16302,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     try:
                         Y = _valley_cap(Y_fv_, Y, np.clip(band, 0, 1).astype(np.float32), wf)
                     except Exception:
+                        _up()
                         import traceback
                         traceback.print_exc()
                 mC = M(mY, (hC, wC))
@@ -16117,6 +16325,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     if lz_ is not None:
                         mfl = mfl * (1.0 - lz_)
                 except Exception:
+                    _up()
                     pass
                 Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mfl, float(np.clip(FACE_LINES, 0, 1)), max(1.5, 0.012 * wf),
                                          None, jaw_hold(job.face, (hY, wY), y_per_src, wf), feat=feat_dark(job.face, (hY, wY), y_per_src, wf), hair_check=True)
@@ -16139,10 +16348,12 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         if lz_ is not None:
                             mfz = mfz * (1.0 - lz_)
                     except Exception:
+                        _up()
                         pass
                     Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mfz, float(np.clip(FROWN_LINES, 0, 1)), max(1.5, 0.014 * wf),
                                              None, None, feat=feat_dark(job.face, (hY, wY), y_per_src, wf), hair_check=True)
             except Exception:
+                _up()
                 pass
         # 2a5. (HAIR_SCALP) a bare patch of the scalp in the hair above the face (the parting): filled with the hair round it
         if HAIR_SCALP is not None and job.face is not None and job.wf_src > 0 and v.get("blemish", 0) >= float(HAIR_SCALP[0]) - 1e-6:
@@ -16150,6 +16361,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 Y, Cb, Cr = _hair_scalp(Y, Cb, Cr, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, cs,
                                         M(job.masks["skin"], (hY, wY)) if "skin" in job.masks else None)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 2a''. forehead lines (이마주름): the thin horizontal lines above the brows
@@ -16195,18 +16407,21 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                         else:
                                             Cr = Pq_
                         except Exception:
+                            _up()
                             import traceback
                             traceback.print_exc()
                     if FOREHEAD_BLOT is not None and kft_ > 1e-4:
                         try:
                             Y, Cb, Cr = _forehead_blot(Y, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), (Cb, Cr, cs))          # (FOREHEAD_BLOT) the old pimples' marks
                         except Exception:
+                            _up()
                             import traceback
                             traceback.print_exc()
                     if FOREHEAD_HAIRLINE is not None and kft_ > 1e-4:
                         try:
                             Y, Cb, Cr = _forehead_hairline(Y, Cb, Cr, fhz_, mfh, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), cs)       # (FOREHEAD_HAIRLINE) the foundation's line
                         except Exception:
+                            _up()
                             import traceback
                             traceback.print_exc()
                     mln_ = mfh                                  # the lines' mask: the even mask where that is wider (FOREHEAD_EVEN_WIDE)
@@ -16217,6 +16432,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                 try:
                                     mev_ = _forehead_even_mask(Y, Cb, Cr, fhz_, mfh, None if hd_ is None else np.maximum(hd_, he_), lmY, wf, cs)
                                 except Exception:
+                                    _up()
                                     import traceback
                                     traceback.print_exc()
                                     mev_ = mfh
@@ -16227,6 +16443,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             if FOREHEAD_WHITE is not None:
                                 Y, Cb, Cr = _forehead_whites(Y, Cb, Cr, mev_, wf, min(1.0, kft_ / FOREHEAD_BLOT_FULL), cs)       # (FOREHEAD_WHITE) whiteheads
                         except Exception:
+                            _up()
                             import traceback
                             traceback.print_exc()
                     if kfh_ <= 1e-4:
@@ -16240,9 +16457,11 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         try:
                             Y, Cb, Cr = _feather_change(fh0_, (Y, Cb, Cr), freg_, wf, FOREHEAD_FEATHER)
                         except Exception:
+                            _up()
                             import traceback
                             traceback.print_exc()
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 2a4. 오돌토돌 정리 (texture_level): the skin's and the neck's relief levelled
@@ -16259,6 +16478,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     try:
                         mt_ = np.maximum(mt_, _texture_reach(Y, mt_, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf))
                     except Exception:
+                        _up()
                         pass
                 if "neck" in job.masks:
                     mt_ = np.maximum(mt_, M(job.masks["neck"], (hY, wY)))
@@ -16269,6 +16489,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     try:
                         exF_ = feature_exclusion(np.asarray(job.face, np.float32)[:, :2] * y_per_src, (hY, wY))
                     except Exception:
+                        _up()
                         exF_ = None
                 if exF_ is not None:
                     if TEXTURE_FEAT_GROW > 0:
@@ -16298,6 +16519,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                                 fz2_ = cv2.GaussianBlur(fz2_.astype(np.float32), (0, 0), max(1.0, ke_ / 3.0))
                                 he2_ = he_ * (1.0 - fz2_)
                         except Exception:
+                            _up()
                             he2_ = he_
                     mt_ = mt_ * (1.0 - np.maximum(hd_, he2_))
                 hl_ = None
@@ -16312,6 +16534,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             hl_ = cv2.dilate(hl_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pd_ + 1, 2 * pd_ + 1)))
                             hl_ = cv2.GaussianBlur(hl_.astype(np.float32), (0, 0), max(1.0, pd_ / 2.0))
                     except Exception:
+                        _up()
                         hl_ = None
                 hk_ = None
                 if TEXTURE_LINE_HOLD and job.face is not None:
@@ -16327,9 +16550,11 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             hk_ = cv2.dilate(hk_, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (rk_, rk_)))
                             hk_ = cv2.GaussianBlur(hk_.astype(np.float32), (0, 0), max(1.0, rk_ / 6.0))
                     except Exception:
+                        _up()
                         hk_ = None
                 Y = _level(Y, mt_, wf, float(np.clip(v["texture_level"], 0, 1)), TEXTURE_WIDE, TEXTURE_FINE, TEXTURE_CAP, hold_bright=hl_, hold_dark=hk_)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 2a5. (UNDER_NOSE) the bumps on the skin between the nose and the upper lip levelled
@@ -16338,6 +16563,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 with _tm("apply.under_nose"):
                     Y = _under_nose(Y, job, (hY, wY), y_per_src, wf, float(np.clip(v["bumps"], 0, 1)), M)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 2b. dark circles: lift the under-eye shading to the cheek's level, cool/purple cast to skin colour
@@ -16360,10 +16586,12 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         if lz_ is not None:
                             mue_ = mue_ * (1.0 - lz_)
                     except Exception:
+                        _up()
                         pass
                     Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mue_, float(np.clip(UNDER_EYE_LINES * k, 0, 1)), max(1.5, UNDER_EYE_LINE_W * wf),
                                              None, None, feat=feat_dark(job.face, (hY, wY), y_per_src, wf), hair_check=True)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
         # 2b'. the lower lid's fine texture (LOWER_LID): the skin mask leaves the lower lid out
@@ -16376,6 +16604,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         if zl_ is not None:
                             Y = _lower_lid(Y, zl_, kl_, wf, feat_dark(job.face, (hY, wY), y_per_src, wf))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 2b''. the line under the lower lid's bag (BAG_LINE)
@@ -16386,6 +16615,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     with _tm("apply.bag_line"):
                         Y, Cb, Cr = _bag_line(Y, np.asarray(job.face, np.float32)[:, :2] * y_per_src, wf, kb_, (Cb, Cr))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 2c. shine
@@ -16436,6 +16666,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                             Cb = Cb + (kt_ * dCb_) * wNc_
                             Cr = Cr + (kt_ * dCr_) * wNc_
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 3b. neck lines
@@ -16454,6 +16685,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     if cg_ is not None:
                         mN = mN * cg_
                 except Exception:
+                    _up()
                     pass
             try:
                 nd_, ne_ = _hold_maps(Y, Cb, Cr, mN, wf, lmj, y_per_src)
@@ -16464,6 +16696,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 if nt_ is not None:
                     mN = mN * (1.0 - nt_)
             except Exception:
+                _up()
                 pass
             jh_ = jaw_hold(lmj, (hY, wY), y_per_src, wf)
             ex_ = det.get("line") if det else None
@@ -16475,16 +16708,19 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 try:
                     acw_ = _across_weight(Y, mN, neck_axis(lmj), wf)
                 except Exception:
+                    _up()
                     acw_ = None
             jhc_ = jh_
             if NECK_CREASE_JAW != 1.0 and lmj is not None:
                 try:
                     jhc_ = jaw_hold(lmj, (hY, wY), y_per_src, wf, NECK_CREASE_JAW)
                 except Exception:
+                    _up()
                     jhc_ = jh_
             try:
                 nax_ = neck_axis(lmj) if NECK_ALONG is not None else None
             except Exception:
+                _up()
                 nax_ = None
             Y, Cb, Cr = _crease_lift(Y, Cb, Cr, mN, k, max(1.5, 0.018 * wf), None, jhc_, extra=ex_,
                                      feat=feat_dark(lmj, (hY, wY), y_per_src, wf), hair_check=True,
@@ -16499,12 +16735,14 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 try:
                     ax_ = neck_axis(lmj)
                 except Exception:
+                    _up()
                     ax_ = None
                 Y = _ring_fill(Y, mN, jh_, wf, NECK_RING * k, ax_)
             if NECK_LEVEL > 1e-4:
                 try:
                     ax2_ = neck_axis(lmj)
                 except Exception:
+                    _up()
                     ax2_ = None
                 Y = _neck_level(Y, mN, jh_, wf, NECK_LEVEL * k, ax2_)
             bw_ = acw_                                                       # the broad steps only where the structure lies across the neck
@@ -16514,6 +16752,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 try:
                     ju_ = jaw_under(lmj, (hY, wY), y_per_src, wf, NECK_UNDER_CHIN)
                 except Exception:
+                    _up()
                     ju_ = None
                 if ju_ is not None:
                     bw_ = ju_ if bw_ is None else bw_ * ju_
@@ -16531,6 +16770,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 try:
                     Y = _neck_tophat(Y, mN if jhc_ is None else mN * jhc_, wf, k)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
             if getattr(job, "_part_ok", None) is not None and _part_cfg().get("line_level") is not None:
@@ -16554,6 +16794,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         Y = Y.astype(np.float32, copy=True)
                         Y[a0:a1, b0:b1] = np.minimum(Yn, top)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
         # 3b'. goose bumps on the neck: softened, never wiped
@@ -16566,6 +16807,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                     if cg_ is not None:
                         mNb_ = mNb_ * cg_
                 except Exception:
+                    _up()
                     pass
             if det and "bump" in det:
                 # the raised bumps the detector is sure of go (as with 잡티 제거, but on the neck and at this
@@ -16585,6 +16827,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                         tw_ = Lf_[27:36, :2].mean(0) * y_per_src                 # the nose: the face's middle, which a hand on the chin leaves
                 Y, Cb, Cr = _feather_change(nk0_, (Y, Cb, Cr), M(job.masks["neck"], (hY, wY)), wf, NECK_FEATHER, tw_, NECK_TOP_HOLD, NECK_DEEP_HOLD)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         # 3c. redness
@@ -16651,6 +16894,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 kk_ = k * float(np.clip(EYE_WHITE_CLEAN, 0, 1)) * float(np.clip(getattr(job, "face_w", 1.0), 0, 1))
                 Y, Cb, Cr = EC.clean_planes(Y, Cb, Cr, lmY_, kk_, EC.MIN_EYE_PX)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
         elif "eyew" in job.masks and v["eye_white"] > 1e-4 and EYE_WHITE_V2 > 1e-4:
@@ -16659,6 +16903,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 try:
                     lmw_ = np.asarray(job.face, np.float32)[:, :2] * y_per_src
                 except Exception:
+                    _up()
                     lmw_ = None
             mC2_ = M(job.masks["eyew2"], (hC, wC)) if job.masks.get("eyew2") is not None else None
             mYv_ = mY
@@ -16728,6 +16973,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
         try:
             Y, Cb, Cr = _hair_gate_pass(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, y_per_src, M, marks_filled_, src, dY0_)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if TONE_MARKS is not None or SKIN_CAST is not None or SKIN_HUE is not None or RED_SPOTS is not None or LID_SPOTS is not None:
@@ -16741,12 +16987,14 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             if SKIN_CAST is not None or SKIN_HUE is not None:
                 Y, Cb, Cr = _skin_cast_pass(Y, Cb, Cr, rf, y_per_src, M)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if PART_MASKS is not None:
         try:
             Y, Cb, Cr = _part_takeback(Y, Cb, Cr, Y_in, Cb_in, Cr_in, rf, M, src, dY0_, marks_filled_)
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     if holds:
@@ -16780,6 +17028,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             if dY0_ is not None and src["dY"].shape == k_.shape:
                 src["dY"] = src["dY"] + k_ * (dY0_ - src["dY"])
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     # (NOSE_SHADE_KEEP) the shade beside the nose wings keeps its shape: what the stages changed there at the shade's scale is taken back
@@ -16796,6 +17045,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
                 if src is not None and "dY" in src and src["dY"].shape == w_.shape:
                     src["dY"] = src["dY"] - w_ * _shade_band(src["dY"], w_, wf_)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
     # (12/08, IZNA IWALY 1207 JE_#2 / SR_#3 / MAI_#4: a mole or a mark the spot finder took, a dot the smoothing blurred) the operator's keep marks
@@ -16829,6 +17079,7 @@ def _process_ycc(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, rf: RetouchFrame
             if dY0_ is not None and src["dY"].shape == k_.shape:
                 src["dY"] = src["dY"] + k_ * (dY0_ - src["dY"])
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
     return Y, Cb, Cr
@@ -16946,6 +17197,7 @@ def _apply_scale(j, y_per_src: float, plane_wh, al: int):
             if ws.denominator == 1 and hs.denominator == 1 and int(ws) % al == 0 and int(hs) % al == 0 and int(ws) >= 8 * al and int(hs) >= 8 * al:
                 return s
     except Exception:
+        _up()
         return None
     return None
 
@@ -17052,6 +17304,7 @@ def apply_on_pieces(planes, rf: "RetouchFrame", y_per_src: float, boxes: list, o
             try:
                 js_ = _scaled_piece(out, rf, j, (x0, y0, x1, y1), (W, H), y_per_src, al_, s_, scaled, maxv)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
                 js_ = None
@@ -17101,6 +17354,7 @@ def roi_job_ok(j, why: bool = False):
             return no("body marks / arm axes")
         return True
     except Exception as e:
+        _up()
         return no("error " + repr(e))
 
 
@@ -17312,6 +17566,7 @@ def lid_spots_found(planes: List[np.ndarray], max_value: float, pix_fmt: str, rf
             rf2.jobs.append(jj_)
         _red_spots_pass(Y, Cb, Cr, rf2, y_per_src, M, {"*": {}}, LID_SPOTS_ON, found=found)
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
         return []
@@ -17339,6 +17594,7 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
             try:
                 boxes_ = roi_pieces(planes, rf, y_per_src)
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
                 boxes_ = None
@@ -17346,6 +17602,7 @@ def apply_planes(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
                 try:
                     boxes_ = scale_whole_boxes(planes, rf, y_per_src)
                 except Exception:
+                    _up()
                     import traceback
                     traceback.print_exc()
                     boxes_ = None
@@ -17523,6 +17780,7 @@ def frame_spots(planes: List[np.ndarray], subsample, max_value: float, pix_fmt: 
             out[ci] = np.clip(np.rint(P[ci]), 0, max_value).astype(pl.dtype) if np.issubdtype(pl.dtype, np.integer) else P[ci].astype(pl.dtype)
         return out
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
         return planes
@@ -17593,6 +17851,7 @@ def frame_smooth(planes: List[np.ndarray], subsample, max_value: float, pix_fmt:
             out[ci] = np.clip(np.rint(P[ci]), 0, max_value).astype(pl.dtype) if np.issubdtype(pl.dtype, np.integer) else P[ci].astype(pl.dtype)
         return out
     except Exception:
+        _up()
         import traceback
         traceback.print_exc()
         return planes
@@ -17613,10 +17872,12 @@ def _env_consts() -> dict:
             with open(raw[1:], encoding="utf-8") as f:
                 raw = f.read()
         except Exception:
+            _up()
             return {}
     try:
         d = _json.loads(raw)
     except Exception:
+        _up()
         return {}
     done = {}
     for k, v in (d.items() if isinstance(d, dict) else ()):
