@@ -3163,6 +3163,88 @@ def _face_size_outlier(st, p: int, t: int):
     return near[-1][1] if -1 in near else near[1][1]
 
 
+# (12/25, LNGSHOT BEEP c044 f0, the check of whole cuts: the first frame of a fast pan, a face behind another person's shoulder) landmarks torn in two:
+# the eyes, the brows and one end of the jaw lay 0.59 face widths off, on the cap, the nose, the mouth and the chin in place (the analysis' steadying
+# chooses point by point between the frame's own landmarks and the ones carried from the frames after it, and took some from each). The parser saw no
+# face there, and the skin mask went over the cap's knit and the shirt of the person in front, smoothed for a frame. A frame whose landmarks are the
+# shape of the nearest frame's but for a block of points moved together by FACE_TORN[1] face widths or more ([2] points of the brows, nose and eyes in
+# it at least; the block's points within [0] of each other; both parts together [3] of all the points) gets that frame's shape, laid where the
+# picture says: on the part whose brows, nose and eyes look like that frame's. None = off
+FACE_TORN = (0.04, 0.15, 6, 0.9)
+
+
+def _torn_parts(A: np.ndarray, B: np.ndarray):
+    """(M1, M2): the similarities that lay the shape A (68, 2) on the two parts of B's torn landmarks, or None (B is not torn)."""
+    tol, far, n_in, share = float(FACE_TORN[0]), float(FACE_TORN[1]), int(FACE_TORN[2]), float(FACE_TORN[3])
+    wf = float(np.hypot(*(A[16] - A[0])))
+    if wf < 8.0:
+        return None
+    A, B = np.asarray(A, np.float64), np.asarray(B, np.float64)
+    # quick: a shape that fits as a whole is not torn (nearly every frame)
+    M0, _ = cv2.estimateAffinePartial2D(A.astype(np.float32), B.astype(np.float32), method=cv2.RANSAC, ransacReprojThreshold=tol * wf)
+    if M0 is None:
+        return None
+    res = B - (A @ M0[:, :2].T + M0[:, 2])
+    r = np.hypot(res[:, 0], res[:, 1]) / wf
+    one = r < 1.25 * tol
+    off = r >= far
+    if int(off.sum()) < n_in + 2 or int(one.sum()) < n_in + 2 or float((one | off).mean()) < share:
+        return None
+    mid = np.median(res[off], 0)
+    two = off & (np.hypot(*(res - mid).T) < 2.0 * tol * wf)
+    if int(two[17:48].sum()) < n_in or float((one | two).mean()) < share:
+        return None
+    M2 = np.array(M0, np.float64)
+    M2[:, 2] += mid
+    return np.asarray(M0, np.float64), M2
+
+
+def _face_torn(st, p: int, t: int, px):
+    """Landmarks (68, 3) for frame t whose own are torn in two (FACE_TORN), else None."""
+    if FACE_TORN is None or not getattr(st, "has_face", False):
+        return None
+    T = st.present.shape[1]
+    f0 = np.asarray(st.face[p, t], np.float64)
+    if not np.isfinite(f0[:, :2]).all():
+        return None
+    votes = []
+    for u in (t - 1, t + 1, t - 2, t + 2):
+        if u < 0 or u >= T or not st.present[p, u] or not np.isfinite(st.face[p, u, :, :2]).all():
+            continue
+        if hasattr(st, "connected") and not st.connected(min(u, t), max(u, t)):
+            continue
+        fu = np.asarray(st.face[p, u], np.float64)
+        two = _torn_parts(fu[:, :2], f0[:, :2])
+        if two is None:
+            return None                 # the shape of a frame beside it: whole (or it is that other frame that is torn)
+        votes.append((u, fu, two))
+    if not votes:
+        return None
+    u, fu, two = votes[0]
+    k = np.array([px.sx, px.sy], np.float64)
+    ga, gb = (cv2.cvtColor(np.asarray(px.frame(int(q))), cv2.COLOR_RGB2GRAY) for q in (u, t))
+    a = fu[:, :2] * k
+    z = 96.0 / max(1.0, float(np.hypot(*(a[16] - a[0]))))         # both looked at 96 px a face wide
+    q = a[17:48] * z
+    lo, hi = q.min(0) - 8, q.max(0) + 8
+    size = tuple(int(v) for v in np.ceil(hi - lo))
+
+    def pic(g, M):
+        """The brows, nose and eyes of frame u's shape cut out of g, M: frame u's source px -> g's source px."""
+        # out px -> u's proxy px -> u's source px -> (M) -> source px -> proxy px
+        P = np.array([[1 / z, 0, lo[0] / z], [0, 1 / z, lo[1] / z], [0, 0, 1.0]])
+        S = np.diag([k[0], k[1], 1.0])
+        W = S @ np.vstack([M, [0, 0, 1.0]]) @ np.linalg.inv(S) @ P
+        g_ = cv2.GaussianBlur(g, (0, 0), 0.4 / z) if z < 0.9 else g
+        return cv2.warpAffine(g_, W[:2], size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+    ref = pic(ga, np.eye(3)[:2])
+    ncc = [float(cv2.matchTemplate(pic(gb, M), ref, cv2.TM_CCOEFF_NORMED)[0, 0]) for M in two]
+    M = two[int(np.argmax(ncc))]
+    out = np.asarray(st.face[p, t], np.float32).copy()
+    out[:, :2] = fu[:, :2] @ M[:, :2].T + M[:, 2]
+    return out
+
+
 # (11/28, the third check of the 1128 renders: c038 f45..48, 률's profile in plain sight, the cheek the client asked to clean at 01:21..01:23: the tracker kept
 # no landmarks for four frames (visibility 0) while both face models had the face, 4 % apart and as sure as on the frames round it, and the retouch went off
 # for those frames, between frames that had it) a face the tracker dropped for at most FACE_RAW_FILL[0] frames between frames it has is taken from the face
@@ -5949,7 +6031,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
         face = None
         fw = 0.0
         fw_doubt = False
-        filled_ = False
+        filled_ = torn_ = False
         bridge_ = _face_bridge(st, p, t, FACE_GAP_BRIDGE) if (FACE_GAP_BRIDGE > 0 and p not in doubles) else None
         if st.has_face and np.isfinite(st.face[p, t, :, :2]).all() and p not in doubles:
             face = st.face[p, t]
@@ -5969,6 +6051,13 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 except Exception:
                     _up()
                     pass
+            if FACE_TORN is not None:
+                try:
+                    to_ = _face_torn(st, p, t, px)           # (FACE_TORN) the eyes flung off the nose and mouth on this one frame
+                    if to_ is not None:
+                        face, torn_ = to_, True
+                except Exception:
+                    _up()
             # face visibility as a strength: full strength once the face is reasonably sure, so the retouch does
             # not breathe with small confidence changes (a zoom, a turn); it still fades out where the face is
             # really doubtful (heavily covered, carried by motion alone for many frames)
@@ -6079,10 +6168,13 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 state["rgbf"] = state["rgb"].astype(np.float32) / 255.0
                 from ..track import facelayer as FL
                 layer = FL.load(tracker)
-                fmaps = layer.maps(person.id, t, shape) if (layer is not None and lm is not None) else None
+                # (FACE_TORN: the analysis' maps were made round the torn landmarks; the parser looks again round the mended ones)
+                fmaps = layer.maps(person.id, t, shape) if (layer is not None and lm is not None and not torn_) else None
                 centre = layer.colour(person.id, t) if (layer is not None and lm is not None) else None
                 if fmaps is None and lm is not None and PARSE_NOW:
                     fmaps = _parse_now(state["rgb"], lm)
+                if fmaps is None and torn_ and layer is not None and lm is not None:
+                    fmaps = layer.maps(person.id, t, shape)
                 state["parse"] = fmaps
                 state["model"] = SK.frame_model_for(tracker, p, t, state["rgb"], lm, centre)
                 state["prob"], state["protect"] = SK.face_skin_and_protect(state["rgb"], state["model"], lm if fw > 0.3 else None,
