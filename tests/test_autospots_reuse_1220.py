@@ -52,3 +52,17 @@ def test_marks_again_sets_the_marks_of_now():
     class J:
         pass
     assert RE.marks_again(None, None, None) is None
+
+
+def test_the_models_pictures_are_read_ahead_before_the_look_prepares_a_frame(monkeypatch):
+    """(12/26) WANNA GO teaser: the look's first frame read 40 pictures one after the other (162 s) because the look ran before prewarm_models."""
+    from contour.retouch import autospots as AS, engine as RE
+    monkeypatch.setattr(AS, "load", lambda tracker: None)
+    seen = []
+    pw, pr = RE.prewarm_models, RE.prepare
+    monkeypatch.setattr(RE, "prewarm_models", lambda *a, **k: (seen.append("prewarm"), pw(*a, **k))[1])
+    monkeypatch.setattr(RE, "prepare", lambda *a, **k: (seen.append("prepare"), pr(*a, **k))[1])
+    with BU.NoModels():
+        prj = _project()
+        _render(prj, prj.cuts[0])
+    assert "prepare" in seen and seen[0] == "prewarm"

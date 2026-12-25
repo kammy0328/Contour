@@ -300,6 +300,20 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                     ra = None
             keep_off = [False]
             ra_stat = [None]
+            if pc is None:
+                # (12/26) the pictures of the people's skin colour models read side by side first, as the render does before it prepares a frame
+                # (engine.prewarm_models, 1.26.3). The look ran before that: the thread that made its first frame read them one after the other,
+                # "40 s a person" (WANNA GO teaser, 4 people, 6 frames: 162 of the look's 173 s, against 43 s for the whole render without the
+                # look; IWALY c057: 118 of 133 s). The same pictures into the same pool: the models are the ones made before
+                try:
+                    from ..core import memguard as MG_
+                    if not MG_.low():
+                        if progress is not None:
+                            progress(0.0, "피부색 모델 준비 중")
+                        RE.prewarm_models(cut, tracker)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
 
             def prep(t_):
                 if pc is not None:
