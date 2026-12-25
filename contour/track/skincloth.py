@@ -188,9 +188,14 @@ def get(tracker, t: int) -> Optional[np.ndarray]:
         lru.move_to_end(t)
         return lru[t]
     try:
-        raw = np.fromfile(str(_dir(tracker) / f"{t:06d}.png"), np.uint8)
-        im = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
-    except Exception:
+        from ..core import memguard as MG
+        fn_ = _dir(tracker) / f"{t:06d}.png"
+        # (12/25) read again when the disk or the network fails (a frame with no file was not looked at: None, as before)
+        raw = MG.read_again(lambda: np.fromfile(str(fn_), np.uint8), "피부색 옷 " + fn_.name) if fn_.is_file() else None
+        im = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE) if raw is not None else None
+    except Exception as e_:
+        if type(e_).__name__ == "FrameError":
+            raise
         im = None
     if im is not None and im.shape != (tracker.matte.h, tracker.matte.w):
         im = None

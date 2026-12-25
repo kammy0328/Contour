@@ -162,10 +162,34 @@ def save(tracker, data: dict) -> None:
     tmp.replace(p)
 
 
-def current(data: Optional[dict], a: int, b: int, persons) -> bool:
-    """data was made for this range, these people and these settings (a choice set by the operator is kept by the caller)."""
-    return bool(data) and data.get("range") == [int(a), int(b)] and sorted(data.get("persons", [])) == sorted(int(p) for p in persons) \
+def made_from(cut) -> dict:
+    """What a look's spots hold for beside its range and people: the cut's analysis (a new one may number the people otherwise and moves the
+    landmarks the spots were found by) and the picture's file."""
+    src = ""
+    try:
+        info = cut.info
+        st = os.stat(info.path if info.kind == "video" else info.seq_pattern % info.seq_start)
+        src = "%d:%d" % (st.st_size, int(st.st_mtime))
+    except Exception:
+        _up()
+        src = ""
+    return dict(analysis=int(getattr(cut, "analysis_version", 0) or 0), source=src)
+
+
+def current(data: Optional[dict], a: int, b: int, persons, cut=None) -> bool:
+    """data was made for this range, these people and these settings (a choice set by the operator is kept by the caller).
+
+    (12/25) and, with cut, for this analysis and this file of the picture: a cut analysed again, or its picture replaced by another grade,
+    kept the spots of before (on the people as they were numbered then). A look saved before this says neither and counts as current; a file
+    that cannot be asked now (the NAS) does not make it old."""
+    ok = bool(data) and data.get("range") == [int(a), int(b)] and sorted(data.get("persons", [])) == sorted(int(p) for p in persons) \
         and data.get("settings") == settings()
+    if not ok or cut is None or "made_from" not in data:
+        return ok
+    was, now = data.get("made_from") or {}, made_from(cut)
+    if was.get("analysis") != now["analysis"]:
+        return False
+    return not (was.get("source") and now["source"] and was["source"] != now["source"])
 
 
 def _wf(L) -> float:

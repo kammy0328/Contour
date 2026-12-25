@@ -26,3 +26,20 @@ def test_only_what_a_gone_program_left_is_removed(tmp_path, monkeypatch):
     left = sorted(f.name for f in d.iterdir())
     assert not [n for n in left if "_%d_" % gone in n]
     assert len([n for n in left if "_%d_" % live in n]) == 2 and len([n for n in left if "_%d_" % os.getpid() in n]) == 2 and "other.txt" in left
+
+
+def test_a_look_is_old_after_a_new_analysis_or_another_picture(tmp_path):
+    f = tmp_path / "a.mov"
+    f.write_bytes(b"12345")
+    cut = SimpleNamespace(info=SimpleNamespace(path=str(f), kind="video"), analysis_version=3)
+    d = dict(range=[0, 9], persons=[0], settings=AS.settings())
+    assert AS.current(d, 0, 9, [0], cut)                         # (saved before 12/25: says nothing of it)
+    d["made_from"] = AS.made_from(cut)
+    assert AS.current(d, 0, 9, [0], cut) and AS.current(d, 0, 9, [0])
+    cut.analysis_version = 4
+    assert not AS.current(d, 0, 9, [0], cut)
+    cut.analysis_version = 3
+    f.write_bytes(b"1234567")
+    assert not AS.current(d, 0, 9, [0], cut)
+    f.unlink()
+    assert AS.current(d, 0, 9, [0], cut)                         # (the file cannot be asked now: not old for that)

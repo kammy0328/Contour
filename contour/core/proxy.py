@@ -357,6 +357,7 @@ class Proxy:
     # ------------------------------------------------------------------ access
     def frame(self, i: int) -> np.ndarray:
         i = int(np.clip(i, 0, self.n - 1)) + self.offset
+        err = None
         for k in range(3):
             self.open()
             mm = self._mm
@@ -364,9 +365,14 @@ class Proxy:
                 break
             try:
                 return mm.read(i)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e_:
                 self._mm = None             # (a read that failed: a new handle, then black after three tries)
+                err = e_
                 time.sleep(0.05 * (k + 1))
+        if err is not None:
+            # (12/25) in a render: the frame again (memguard.lost), not its masks made from a black picture without a word
+            from . import memguard as MG
+            MG.lost("프록시 프레임 %d" % i, err)
         return np.zeros((self.h, self.w, 3), np.uint8)
 
     def gray(self, i: int) -> np.ndarray:
@@ -513,9 +519,22 @@ class MatteStore:
                 return None
             mm = self._mm = _FrameFile(self.path, (self.h, self.w))
         try:
-            return mm.read(int(np.clip(i, 0, self.n - 1)))
-        except (OSError, ValueError):
+            from . import memguard as MG
+            # (12/25) read again when the disk or the network fails; in a render the frame is then made again, not made without the matte
+            def rd():
+                f_ = self._mm
+                if f_ is None:
+                    f_ = self._mm = _FrameFile(self.path, (self.h, self.w))
+                try:
+                    return f_.read(int(np.clip(i, 0, self.n - 1)))
+                except (OSError, ValueError):
+                    self._mm = None         # (a new handle for the next try)
+                    raise
+            return MG.read_again(rd, "%s 프레임 %d" % (self.path.name, i))
+        except (OSError, ValueError) as e_:
             self._mm = None
+            if type(e_).__name__ == "FrameError":
+                raise
             return None
 
     def close(self):

@@ -167,6 +167,46 @@ def up() -> None:
             _strict["missed"].append(repr(e)[:160])
 
 
+READ_WAITS = (0.2, 1.0, 3.0)      # seconds before a file that could not be read is read again
+
+
+def lost(what: str, e: Optional[BaseException] = None) -> None:
+    """A file a frame is made from could not be read (the disk or the network, after the tries of read_again). While a render is strict: FrameError,
+    the frame is made again; with the retries used up, or outside a render: counted, and the caller goes on without it as it always did."""
+    if not _strict["n"]:
+        return
+    if not _strict["lenient"]:
+        from .frames import FrameError
+        raise FrameError("%s: 읽지 못했습니다 (%s)" % (what, repr(e)[:160])) from e
+    with _lock:
+        if len(_strict["missed"]) < 200:
+            _strict["missed"].append("%s: %s" % (what, repr(e)[:120]))
+
+
+def read_again(fn: Callable[[], object], what: str = ""):
+    """fn() (a read of a file of the analysis: a layer, a matte, a proxy), again after a wait when the disk or the network failed it (12/25: a
+    project on the NAS answering late made a frame's layer empty for the whole render, or the face layer None, without a word). A file that
+    is not there is not waited for. A file that reads but is not what it should be (cut short, damaged) is read again too: a read the network
+    cut short looks the same; still so after the tries, its error goes to the caller as before. A read that fails to the end: lost(), then the
+    error."""
+    import zipfile
+    import zlib
+    last = None
+    waits = READ_WAITS if _strict["n"] else READ_WAITS[:1]      # (outside a render: one more try, the window does not wait seconds)
+    for k in range(len(waits) + 1):
+        try:
+            return fn()
+        except FileNotFoundError:
+            raise
+        except (OSError, zipfile.BadZipFile, zlib.error, EOFError) as e:
+            last = e
+            if k < len(waits):
+                time.sleep(waits[k])
+    if isinstance(last, OSError):
+        lost(what, last)
+    raise last
+
+
 def squeeze() -> float:
     """The caches made small and the cycle collector run: what this process can give back now. Returns the GB this process held less
     after it (0 when not known)."""

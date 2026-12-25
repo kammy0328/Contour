@@ -274,7 +274,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
         persons = sorted(int(p_.id) for p_ in cut.targets())
         old = AS.load(tracker)
         data, note = old, ""
-        if not AS.current(old, a, b, persons):
+        if not AS.current(old, a, b, persons, cut):
             pf = _proc_format(cut, out)
             from ..retouch import prepcache as PCACHE
             from ..retouch import rawahead as RA
@@ -345,6 +345,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                 # (12/25) how the frames were made, kept with the look's times: made ahead in threads (hit), in line (miss), not made ahead for
                 # want of memory (held) or for an error (failed). WANNA GO teaser: 173 s of preparing for 6 frames the render alone made in 40
                 data.setdefault("timing", {})["ahead"] = ra_stat[0] if ra_stat[0] is not None else "none"
+                data["made_from"] = AS.made_from(cut)
             except Exception:
                 pass
             data = AS.keep_choices(old, data)
