@@ -284,6 +284,22 @@
    "relink": [
     "Y:\\_삭제\\2611_LNGSHOT_WANNAGO\\MAIN\\EDIT"
    ]
+  },
+  "illit": {
+   "path": "Y:\\DIAP_TEST\\other_cuts\\prj\\ILLIT_POP_HOLIDAY_BT.dpprj",
+   "job": "2612 ILLIT POP HOLIDAY (12/17 색보정본 4444XQ)",
+   "relink": [
+    "Y:\\2612_ILLIT_POP_HOLIDAY\\EDIT\\1217",
+    "Y:\\_삭제\\_ARCHIVE_복사검증_20261223\\2612_ILLIT_POP_HOLIDAY\\EDIT\\1217"
+   ]
+  },
+  "zb1": {
+   "path": "Y:\\DIAP_TEST\\other_cuts\\prj\\ZB1_KJW_LIVE.dpprj",
+   "job": "2612 ZB1 KJW LIVE (12/09 CutFix 4444XQ)",
+   "relink": [
+    "Y:\\2612_ZB1_KJW_LIVE\\EDIT\\1209",
+    "Y:\\_삭제\\_ARCHIVE_복사검증_20261223\\2612_ZB1_KJW_LIVE\\EDIT\\1209"
+   ]
   }
  },
  "cases": [
@@ -1563,6 +1579,48 @@
    "vals": {},
    "spots": [],
    "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "illit_c025_lid",
+   "project": "illit",
+   "cut": "c025",
+   "frames": [
+    322,
+    327
+   ],
+   "issue": "4:4:4에서 눈 밑 주름선의 짙은 구간을 머리카락으로 보고 되돌려 갈색 토막이 남음 → HAIR_GATE_LID_LINES",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "m106 (#91)"
+  },
+  {
+   "id": "illit_c053_mole",
+   "project": "illit",
+   "cut": "c053",
+   "frames": [
+    20,
+    25
+   ],
+   "issue": "와이드한 얼굴의 코 위 옅은 점이 흐려짐 → FINAL_MOLE_NOSE",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "m108 (#91)"
+  },
+  {
+   "id": "zb1_016_philtrum",
+   "project": "zb1",
+   "cut": "016_1209_KJW-LIVE-04-2_(CutFix)_4444XQ",
+   "frames": [
+    30,
+    33
+   ],
+   "issue": "UNDER_NOSE가 인중의 골과 능선을 평평하게 만듦 → UNDER_NOSE philtrum",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "m107 (#91)"
   }
  ],
  "presets": {

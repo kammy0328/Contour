@@ -48,3 +48,26 @@ def test_another_colours_edge_is_no_lid_line():
     w = E._lid_limits(ll, z, cb, z, WF)
     assert float(w[150].max()) < 0.05 and float(w[40].min()) > 0.95
     assert float(E._lid_limits(ll, z, z + 3 / 255.0, z, WF).min()) > 0.99       # what a lid's own line changes by
+
+
+def test_a_strand_from_the_hair_along_the_lid_is_kept():
+    """(12/25, BEEP c084) a dark strand joined to the hair beside the face, along the lid: no lid line. The same line joined to nothing is one"""
+    L = _face()
+    H, W = 700, 700
+    Y = np.full((H, W), 0.5, np.float32)
+    skin = np.ones((H, W), np.float32)
+    eye = L[36:42]
+    y = int(eye[:, 1].max() + 0.08 * WF)
+    x1 = int(eye[:, 0].mean())
+    ll = np.zeros((H, W), np.float32)
+    ll[y - 25:y + 25, int(eye[:, 0].min()) - 20:int(eye[:, 0].max()) + 20] = 1.0
+    line = Y.copy()
+    line[y - 4:y + 5, 60:x1] = 0.22
+    hair = line.copy()
+    hair[:, :62] = 0.05
+    skin[:, :62] = 0.0
+    r = (0, H, 0, W)
+    a = E._lid_hair(hair, skin, L, 1.0, WF, r, ll)
+    assert a is not None and float(a[y, x1 - 20]) > 0.9 and float(a[y + 60, x1 - 20]) < 0.05
+    line[:, :62] = 0.5
+    assert E._lid_hair(line, np.ones_like(skin), L, 1.0, WF, r, ll) is None
