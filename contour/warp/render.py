@@ -158,9 +158,18 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         from ..core import memguard as MG_
         MG_.strict_begin()                # (12/25) memory gone or a frame of the original not read: the frame again, not a stage left out in silence
         strict_ = True
+        try:
+            pre_w = _layers_ready(cut, tracker, progress, cancel) if cut is not None else []
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            pre_w = []
         auto_back, auto_note = _auto_spots(cut, tracker, out, progress, cancel)
         try:
             rep = _render_cut(project, cut, tracker, out, progress, cancel, ext_writer, preview)
+            for w_ in reversed(pre_w):
+                if w_ not in rep.warnings:
+                    rep.warnings.insert(0, w_)
         finally:
             from ..retouch import autospots as AS
             AS.restore(auto_back)
@@ -290,6 +299,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                 except Exception:
                     ra = None
             keep_off = [False]
+            ra_stat = [None]
 
             def prep(t_):
                 if pc is not None:
@@ -318,7 +328,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                 rd.close()
                 if ra is not None:
                     try:
-                        RA.stop_for_render(tracker)
+                        ra_stat[0] = RA.stop_for_render(tracker)
                     except Exception:
                         pass
                 if keep_w is not None:
@@ -331,6 +341,12 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                         traceback.print_exc()
             if data is None:
                 return [], ""
+            try:
+                # (12/25) how the frames were made, kept with the look's times: made ahead in threads (hit), in line (miss), not made ahead for
+                # want of memory (held) or for an error (failed). WANNA GO teaser: 173 s of preparing for 6 frames the render alone made in 40
+                data.setdefault("timing", {})["ahead"] = ra_stat[0] if ra_stat[0] is not None else "none"
+            except Exception:
+                pass
             data = AS.keep_choices(old, data)
             note = "자동 잡티: %d곳 찾음 (%.0f초)" % (len(data["tracks"]), data.get("seconds", 0))
             try:
@@ -347,16 +363,14 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
         return [], "자동 잡티: 찾지 못해 건너뜀 (" + str(e)[:120] + ")"
 
 
-def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progress: Progress = None,
-               cancel: Optional[Callable[[], bool]] = None, ext_writer=None,
-               preview: Optional[Callable[[int, np.ndarray], None]] = None) -> RenderReport:
-    """ext_writer: write the frames into this (an edited timeline's output) instead of a file of its own;
-    it is neither closed nor aborted here, and no mattes are written.
-    preview(frame, rgb): about once a second, a small picture of the frame just written."""
-    rep = RenderReport()
-    t_start = time.time()
-    from ..core import perf as _PF
-    clock = _PF.StageClock()
+def _layers_ready(cut: Cut, tracker, progress: Progress = None, cancel: Optional[Callable[[], bool]] = None) -> List[str]:
+    """What a frame's preparation reads beside the tracks, made where the cut has none yet: the face layer, the look for skin-coloured clothes, the
+    part layer. Returns the lines for the report.
+
+    (12/25) Called before the look for spots too: that look prepares every frame of the range and the render takes those frames as they are
+    (AS_REUSE). It ran before these layers were made, so the first render of a cut that had none prepared its frames without them (other masks
+    than every render after it, and than the delivery's), and said that the layer had been made."""
+    warn: List[str] = []
     # the face layer (parsing, steady skin colour) for cuts analysed before it existed
     try:
         from ..track import facelayer as FL, faceparse as FP
@@ -376,14 +390,14 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             if need_:
                 miss_ = SC.models_missing()
                 if miss_:
-                    rep.warnings.append("몸 피부: SAM 3.1 모델이 없어 피부색 옷 확인을 건너뛰고 몸 파서의 구분만으로 "
+                    warn.append("몸 피부: SAM 3.1 모델이 없어 피부색 옷 확인을 건너뛰고 몸 파서의 구분만으로 "
                                         "보정했습니다 (설정 > 모델 관리)")
                 else:
                     SC.run(tracker, need_, (lambda f, m: progress(0.0, m)) if progress else None, cancel)
     except Exception as e:
         import traceback
         traceback.print_exc()
-        rep.warnings.append("몸 피부: 피부색 옷을 확인하지 못해 몸 파서의 구분만으로 보정했습니다 (" + str(e)[:140] + ")")
+        warn.append("몸 피부: 피부색 옷을 확인하지 못해 몸 파서의 구분만으로 보정했습니다 (" + str(e)[:140] + ")")
     # (12/04, 1.30.0) a cut whose constants use the part layer (PART_MASKS) and has none (a new project, or one made by a job that kept it
     # elsewhere): before, the render went on with the old masks and said nothing. Now the layer is made first, the work range's frames and
     # the targets only, faces without landmarks too when PART_FREE is on; with SAM 3.1 missing, it is said
@@ -398,19 +412,35 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             miss_ = [] if not PLY.has(tracker) else PLY.missing(tracker, tg_, range(a_, b_))
             if not PLY.has(tracker) or miss_:
                 if not PLY.can_build():
-                    rep.warnings.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
+                    warn.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
                 else:
                     if miss_:
-                        rep.warnings.append("부위 레이어: 비어 있거나 손상된 %d곳을 채움" % len(miss_))
+                        warn.append("부위 레이어: 비어 있거나 손상된 %d곳을 채움" % len(miss_))
                     r_ = PLY.build(tracker, (lambda f, m: progress(0.0, m)) if progress else None, cancel, persons=tg_,
                                    frames=sorted({t_ for t_, _ in miss_}) if miss_ else range(a_, b_),
                                    free=getattr(RE, "PART_FREE", None) is not None)
                     if r_ is None and not (cancel and cancel()):
-                        rep.warnings.append("부위 레이어를 만들지 못했습니다. 부위 레이어 없이 렌더했습니다")
+                        warn.append("부위 레이어를 만들지 못했습니다. 부위 레이어 없이 렌더했습니다")
     except Exception as e:
         import traceback
         traceback.print_exc()
-        rep.warnings.append("부위 레이어: 만들지 못해 레이어 없이 렌더했습니다 (" + str(e)[:140] + ")")
+        warn.append("부위 레이어: 만들지 못해 레이어 없이 렌더했습니다 (" + str(e)[:140] + ")")
+    return warn
+
+
+def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progress: Progress = None,
+               cancel: Optional[Callable[[], bool]] = None, ext_writer=None,
+               preview: Optional[Callable[[int, np.ndarray], None]] = None) -> RenderReport:
+    """ext_writer: write the frames into this (an edited timeline's output) instead of a file of its own;
+    it is neither closed nor aborted here, and no mattes are written.
+    preview(frame, rgb): about once a second, a small picture of the frame just written."""
+    rep = RenderReport()
+    t_start = time.time()
+    from ..core import perf as _PF
+    clock = _PF.StageClock()
+    for w_ in _layers_ready(cut, tracker, progress, cancel):      # (made before the look for spots as a rule: nothing left to make here then)
+        if w_ not in rep.warnings:
+            rep.warnings.append(w_)
     info = cut.info
     a, b = cut.work_range
     n = b - a

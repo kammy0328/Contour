@@ -95,6 +95,20 @@ WORK_WIDTH = 2000           # the score maps of wider pictures are looked at hal
                             # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
 
 
+def _left_behind(name: str) -> bool:
+    """name is a file or folder of this module's (autospots_y_<pid>_..., autospots_prep_<pid>_...) whose program no longer runs."""
+    import re
+    m = re.match(r"autospots_(?:y|prep)_(\d+)_", name)
+    if not m or int(m.group(1)) == os.getpid():
+        return False
+    try:
+        from ..track.matte_rev import _alive
+        return not _alive(int(m.group(1)))
+    except Exception:
+        _up()
+        return False
+
+
 def work_dir(tracker, need_bytes: int = 0) -> Path:
     """(12/20) Where the look keeps what it writes while it runs (the frames' brightness, the frames it prepares for the render): the computer's
     own temporary folder when it has room for it and a margin (a project on the NAS: 17 MB a 4K frame written over the network and read back),
@@ -107,7 +121,9 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
         now = time.time()
         for f in d.iterdir():                  # (what a render that stopped halfway left there, a day on)
             try:
-                if now - f.stat().st_mtime > 86400:
+                # (12/25) at once when the program that wrote it is gone (its number is in the name): three renders that ended halfway left
+                # 2.4 GB each in the temporary folder for a day
+                if now - f.stat().st_mtime > 86400 or _left_behind(f.name):
                     shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink()
             except Exception:
                 _up()
@@ -502,7 +518,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel, level)
     if tmp is not None:
         mm.close()
-    del mm
+    mm = None
     try:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
