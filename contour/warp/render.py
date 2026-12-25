@@ -160,7 +160,7 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         strict_ = True
         try:
             pre_w = _layers_ready(cut, tracker, progress, cancel) if cut is not None else []
-            if cut is not None and tracker is not None and not (cancel and cancel()):
+            if cut is not None and getattr(tracker, "__dict__", None) is not None and not (cancel and cancel()):
                 tracker.__dict__["_layers_ready_for"] = (id(cut), tuple(cut.work_range))
         except Exception:
             import traceback
@@ -186,8 +186,7 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
             from ..retouch import autospots as AS
             AS.restore(auto_back)
             _drop_kept(tracker)
-            if tracker is not None:
-                tracker.__dict__.pop("_layers_ready_for", None)
+            (getattr(tracker, "__dict__", None) or {}).pop("_layers_ready_for", None)
         if auto_note:
             rep.warnings.append(auto_note)
         if MG_.missed():
@@ -499,7 +498,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     clock = _PF.StageClock()
     # (made by render_cut before the look for spots as a rule, which says so on the tracker: not looked through a second time then, a part
     # layer's every frame is asked for on the NAS)
-    if tracker is None or tracker.__dict__.pop("_layers_ready_for", None) != (id(cut), tuple(cut.work_range)):
+    if (getattr(tracker, "__dict__", None) or {}).pop("_layers_ready_for", None) != (id(cut), tuple(cut.work_range)):
         for w_ in _layers_ready(cut, tracker, progress, cancel):
             if w_ not in rep.warnings:
                 rep.warnings.append(w_)
