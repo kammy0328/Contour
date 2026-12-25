@@ -1621,6 +1621,50 @@
    "vals": {},
    "spots": [],
    "fixed_in": "m107 (#91)"
+  },
+  {
+   "id": "beep_c044_torn",
+   "project": "beep",
+   "cut": "c044",
+   "frames": [
+    0,
+    5
+   ],
+   "issue": "첫 프레임에서 뒤 멤버 얼굴 점이 둘로 찢어져(눈·눈썹만 0.59 얼굴폭 밀림) 보정이 털모자·앞사람 셔츠로 번짐 → FACE_TORN",
+   "consts": [
+    "LNG"
+   ],
+   "vals": {},
+   "spots": [
+    [
+     0,
+     1650,
+     900,
+     500
+    ]
+   ],
+   "fixed_in": "m115 (1.39.1)"
+  },
+  {
+   "id": "illit_c016_nosetip",
+   "project": "illit",
+   "cut": "c016",
+   "frames": [
+    6,
+    11
+   ],
+   "issue": "고개 숙인 얼굴(코 받침 점이 콧대 위로 잡힘)의 코끝 아래 그늘을 잡티로 보고 21레벨 밝힘 → NOSE_TIP_UNDER",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     8,
+     2440,
+     680,
+     300
+    ]
+   ],
+   "fixed_in": "1.39.1"
   }
  ],
  "presets": {

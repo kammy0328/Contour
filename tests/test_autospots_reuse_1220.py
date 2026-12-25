@@ -92,3 +92,20 @@ def test_the_memory_measure_is_taken_before_the_look_and_said_once(monkeypatch):
         assert seen and seen[0] == (False, True), "fewer side by side before the look's first frame"
         assert sum(1 for w in rep.warnings if "동시 처리를 줄이고" in w) == 1
         assert not MG.reduced()
+
+
+def test_the_layers_are_looked_through_once_and_before_the_look(monkeypatch):
+    """(12/25, 12/26) the face layer, the look for skin-coloured clothes and the part layer are made before the look for spots prepares a frame,
+    and the render does not look through them a second time."""
+    from contour.retouch import autospots as AS, engine as RE
+    from contour.warp import render as RD
+    monkeypatch.setattr(AS, "load", lambda tracker: None)
+    seen = []
+    lr, pr = RD._layers_ready, RE.prepare
+    monkeypatch.setattr(RD, "_layers_ready", lambda *a, **k: (seen.append("layers"), lr(*a, **k))[1])
+    monkeypatch.setattr(RE, "prepare", lambda *a, **k: (seen.append("prepare"), pr(*a, **k))[1])
+    with BU.NoModels():
+        prj = _project()
+        _, _, tr = _render(prj, prj.cuts[0])
+    assert seen[0] == "layers" and seen.count("layers") == 1 and "prepare" in seen
+    assert "_layers_ready_for" not in tr.__dict__
