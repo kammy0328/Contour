@@ -15303,7 +15303,7 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                 ag_ = _mole_agree(job, rf, (hY, wY), wf) if mm is not None else None
                 if ag_ is not None and ag_.shape == mm.shape:
                     mm = mm * ag_
-                if FINAL_MOLE_SURE and FINAL_MOLE_AGREE and job.det and "mole" in job.det.get("maps", {}):
+                if FINAL_MOLE_SURE and FINAL_MOLE_AGREE and "mole" in ((getattr(job, "det", None) or {}).get("maps") or {}):
                     ms_ = _final_moles(Y0, Cr0Y, spot_reg, wf, lmY, depth=FINAL_MOLE_SURE[:2], soft=True, red=float(FINAL_MOLE_SURE[2]))
                     as_ = _mole_agree(job, rf, (hY, wY), wf) if ms_ is not None else None
                     if as_ is not None and as_.shape == ms_.shape:
