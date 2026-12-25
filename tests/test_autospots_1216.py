@@ -210,3 +210,88 @@ def test_a_spot_followed_over_part_of_the_face_s_time_is_left(monkeypatch):
     monkeypatch.setattr(MT, "follow", part)
     d = _scan(hair_peak=False)
     assert d["tracks"] == [] and any("cover" in x["why"] for x in d["dropped"])
+
+
+def test_following_side_by_side_and_skipping_dropped_paths_give_the_same_tracks(monkeypatch):
+    # (12/23) FOLLOW_THREADS and SEEN_SKIP are for speed only
+    def strip(d):
+        return [(tr["pid"], tr["seed"], tr["path"], tr["mole"]) for tr in d["tracks"]]
+    monkeypatch.setattr(AS, "FOLLOW_THREADS", 1)
+    monkeypatch.setattr(AS, "SEEN_SKIP", False)
+    ref = [strip(_scan()), strip(_scan(cloth=True))]
+    monkeypatch.setattr(AS, "FOLLOW_THREADS", 4)
+    monkeypatch.setattr(AS, "SEEN_SKIP", True)
+    assert [strip(_scan()), strip(_scan(cloth=True))] == ref
+
+
+def test_a_side_spot_that_comes_into_view_with_a_turn_is_taken_out(monkeypatch):
+    # (12/23, LNGSHOT BEEP c038: a pimple on the side of the cheek seen from the head's profile on, the face frontal before it)
+    from contour.retouch import engine as RE
+    frames = _frames()
+    rng = np.random.default_rng(1)
+    tex = cv2.GaussianBlur(rng.normal(0, 1, (H, W + 200)).astype(np.float32), (0, 0), 1.6)
+    for t in range(4):                                         # f0..f3: the spot out of view
+        frames[t][0] = (600.0 + 25.0 * tex[:, 6 * t:6 * t + W]).astype(np.uint16)
+
+    def scan(**kw):
+        cut = SimpleNamespace(info=SimpleNamespace(width=W, height=H))
+        import tempfile
+        d_ = tempfile.mkdtemp()
+        tracker = SimpleNamespace(store=_Store(), project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
+        fr = iter([list(f) for f in frames])
+
+        def rf(t):
+            r = _rf(t)
+            if t < 4:
+                r.jobs[0].det["maps"]["dark"][:] = 0
+                cv2.circle(r.jobs[0].det["maps"]["dark"], (140 + 6 * t, 110), 4, 255, -1)
+            return r
+        return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, N, rf)
+    monkeypatch.setattr(AS, "THERE_SHARE", 0.3)
+    monkeypatch.setattr(RE, "face_turn", lambda lm: 0.05 if float(np.asarray(lm)[30, 0]) < 200 + 6 * 3.5 else 0.6)
+    monkeypatch.setattr(AS, "COVER_TURN", None)
+    d0 = scan()
+    assert not any(AS.removed(tr) for tr in d0["tracks"]) and any(x.get("why") == ["cover"] for x in d0["dropped"])
+    monkeypatch.setattr(AS, "COVER_TURN", (0.25, 0.15))
+    d1 = scan()
+    assert any(AS.removed(tr) for tr in d1["tracks"])
+    monkeypatch.setattr(RE, "face_turn", lambda lm: 0.05)    # the same pose all along: it went away on a still face, left
+    d2 = scan()
+    assert not any(AS.removed(tr) for tr in d2["tracks"])
+
+
+def test_a_spot_that_comes_into_view_out_of_a_fast_move_is_taken_out(monkeypatch):
+    # (12/23, LNGSHOT BEEP c038: the head whips into the shot, 60..180 px a frame, the pimple a smear the finder does not see, then still)
+    from contour.retouch import engine as RE
+    frames = _frames()
+    rng = np.random.default_rng(1)
+    tex = cv2.GaussianBlur(rng.normal(0, 1, (H, W + 200)).astype(np.float32), (0, 0), 1.6)
+    for t in range(4):                                         # f0..f3: the spot not seen
+        frames[t][0] = (600.0 + 25.0 * tex[:, 6 * t:6 * t + W]).astype(np.uint16)
+
+    def scan(step):
+        cut = SimpleNamespace(info=SimpleNamespace(width=W, height=H))
+        import tempfile
+        d_ = tempfile.mkdtemp()
+        st = _Store()
+        for t in range(4):                                     # f0..f3: the face coming in from the left, `step` px a frame
+            st.face[0][t][:, 0] -= step * (4 - t)
+        tracker = SimpleNamespace(store=st, project=SimpleNamespace(cache_dir=lambda c: d_), cut=None)
+        fr = iter([list(f) for f in frames])
+
+        def rf(t):
+            r = _rf(t)
+            if t < 4:
+                r.jobs[0].det["maps"]["dark"][:] = 0
+            return r
+        return AS.scan(cut, tracker, lambda: next(fr, None), "yuv444p10le", 0, N, rf)
+    monkeypatch.setattr(AS, "THERE_SHARE", 0.3)
+    monkeypatch.setattr(RE, "face_turn", lambda lm: 0.05)
+    monkeypatch.setattr(AS, "COVER_FAST", None)
+    d0 = scan(30)
+    assert not any(AS.removed(tr) for tr in d0["tracks"]) and any(x.get("why") == ["cover"] for x in d0["dropped"])
+    monkeypatch.setattr(AS, "COVER_FAST", 0.08)
+    d1 = scan(30)
+    assert any(AS.removed(tr) for tr in d1["tracks"])
+    d2 = scan(4)                                               # a slow move: it went away on a face in view, left
+    assert not any(AS.removed(tr) for tr in d2["tracks"])

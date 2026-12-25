@@ -1,7 +1,7 @@
 r"""DIAP regression set (회귀 검수 세트): the frames of past jobs where a problem was fixed, rendered again with the code of now and held against
 the result the user approved, so a fix for a new job does not bring an old job's problem back.
 
-Runs on the PC (C:\DIAP_Test\regress, DIAP's own python, the GPU). The cases are tools/regress/cases.json of the code that is tested.
+Runs on the PC (Y:\DIAP_TEST\PC\DIAP_Test\regress, DIAP's own python, the GPU). The cases are tools/regress/cases.json of the code that is tested.
 
     python rg.py snap                      freeze the cases' inputs: the project file (the cases' cuts only), the cuts' analysis and proxies
                                            into snap\<project key>\ (once; a case whose input is there already is left alone)
@@ -34,7 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(os.environ.get("RG_ROOT", r"C:\DIAP_Test\regress"))
+ROOT = Path(os.environ.get("RG_ROOT", r"Y:\DIAP_TEST\PC\DIAP_Test\regress"))
 SNAP = ROOT / "snap"
 CODE_DIR = ROOT / "code"
 # (12/13, C: ran full) the runs' renders can go elsewhere (the user: the NAS test folder): RG_RUNS. Snapshots, baseline and code stay under ROOT
@@ -42,7 +42,7 @@ RUNS = Path(os.environ["RG_RUNS"]) if os.environ.get("RG_RUNS") else ROOT / "run
 BASE = ROOT / "baseline"
 PASSED = ROOT / "passed"
 APP = os.environ.get("DIAP_APP", "") or r"C:\Program Files\Diap\app"
-MODEL_SOURCES = [APP, r"C:\DIAP_Test\iwaly_batch\code_code_j2825b"]
+MODEL_SOURCES = [APP, r"Y:\DIAP_TEST\PC\DIAP_Test\iwaly_batch\code_code_j2825b"]
 
 SAME_LEVEL = 1.0          # 8-bit levels: rounding of the 10-bit file and of the filters
 PRESENT_MIN = 0.6         # a person's retouch on a frame at least this share of the approved one's ...
@@ -90,7 +90,7 @@ def setup_code(tag: str) -> Path:
         tmp.rename(code)
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["CONTOUR_NO_UPDATE"] = "1"
-    sys.path.insert(0, r"C:\DIAP_Test\worker")
+    sys.path.insert(0, r"Y:\DIAP_TEST\PC\DIAP_Test\worker")
     try:
         import cudapath
         cudapath.setup()
@@ -207,6 +207,25 @@ def snap(cases: dict):
         done.write_text(json.dumps(old, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+RELINK_ROOTS = [r"Y:\_삭제"]      # (12/23) where finished jobs' folders are put before they are deleted
+
+
+def relink_cut(cut, pdef: dict) -> None:
+    """(12/23) A source moved after the snapshot was made (a finished job's originals put in Y:\\_삭제 before deleting): looked for
+    by its file name under the project's 'relink' folders; the cut read from there (the snapshot is not changed)."""
+    from contour.core.frames import source_present
+    if source_present(cut.info):
+        return
+    src = cut.info.path or cut.source
+    cands = [os.path.join(r, os.path.basename(src)) for r in pdef.get("relink", [])]
+    cands += [os.path.join(r, os.path.splitdrive(src)[1].lstrip("\\/")) for r in RELINK_ROOTS]      # the same path under Y:\_삭제
+    for cand in cands:
+        if os.path.exists(cand):
+            say("relink", cut.name, src, "->", cand)
+            cut.source = cut.info.path = cand
+            return
+
+
 # ------------------------------------------------------------------------------------------------ one case
 def consts_of(cases: dict, case: dict) -> dict:
     out = {}
@@ -235,6 +254,7 @@ def one(case_id: str, tag: str, run: str):
         sp = SNAP / case["project"] / Path(pdef["path"]).name
         prj = Project.load(str(sp))
         cut = next(c for c in prj.cuts if c.name == case["cut"])
+        relink_cut(cut, pdef)
         pre = cases.get("presets", {}).get(case.get("preset", "")) if case.get("preset") else None
         if pre:            # a batch's values that were only in memory (2611 IWALY: iwaly_cut.py over every target of the cut)
             from contour.core.params import default as _default, skin_basic_values

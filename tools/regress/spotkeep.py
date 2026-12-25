@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(r"C:\DIAP_Test\regress")
+ROOT = Path(r"Y:\DIAP_TEST\PC\DIAP_Test\regress")
 sys.path.insert(0, str(ROOT))
 import rg  # noqa: E402
 
@@ -69,6 +69,7 @@ def one(sid: str, tag: str, run: str):
         sp = rg.SNAP / proj / Path(pdef["path"]).name
         prj = Project.load(str(sp))
         cut = next(c for c in prj.cuts if c.name == cutname)
+        rg.relink_cut(cut, pdef)
         for pid, vals in (case.get("vals") or {}).items():
             pp = cut.params_for(int(pid))
             for k, v in vals.items():

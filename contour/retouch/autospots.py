@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
-VERSION = 17
+VERSION = 19
 PEAK = 0.75                 # a frame's spot score (dark or raised, steadied) from which a place is a candidate
 PEAK_N = 40                 # at most this many candidates a person and frame
 NEAR = 0.053                # x the face width: a detection this near the followed place is the same spot (16 px on c038's 300 px face)
@@ -71,6 +71,10 @@ COVER_EDGE = 2              # (12/20) frames: a spot to take out is followed fro
 # followed on the picture (marktrack) over the face's whole time in the range (COVER_EDGE); whether a spot is there on a frame is what the finder
 # says, not marktrack's darkness (a red pimple is hardly darker: m76 had c008's followed on 1 frame of 38), and the mark is on, alike, on every
 # frame of the path. The mark's radius LID_RADIUS face widths (the brow is near). False: none (as before)
+FOLLOW_THREADS = 4         # (12/23) seeds followed ahead side by side (1: one after the other, as before; the same tracks either way)
+COVER_FAST = 0.08           # (12/23) face move a frame / face width: frames outside a spot's seen time moving faster do not count for the whole-time rule. None: as before
+COVER_TURN = (0.25, 0.15)   # (12/23) (face turn difference, the spot's distance off the nose / face width): see the whole-time rule. None: as before
+SEEN_SKIP = True            # (12/23) a seed on the path of a spot already dropped for what it is (not for being lost) is not followed again. False: as before
 LID_AUTO = True
 LID_SUPPORT = 0.3
 LID_RED = 1.25
@@ -115,7 +119,7 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
 
 def settings() -> dict:
     return dict(v=VERSION, peak=PEAK, n=PEAK_N, near=NEAR, tracks=TRACKS_MAX, there=[THERE_MIN, THERE_SHARE], support=SUPPORT_MIN,
-                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX,
+                skin=[SKIN_MIN, SKIN_REACH], mole=list(MOLE), work=WORK_WIDTH, cover=COVER_EDGE, size=SIZE_MAX, lip=LIP_GAP, jump=JUMP, fold=FOLD_MAX, colour=COLOR_MAX, nose=NOSE_GAP, dark=DARK_MIN, line=LINE_MAX, seen=SEEN_SKIP, cover_turn=None if COVER_TURN is None else list(COVER_TURN), cover_fast=COVER_FAST,
                 lid=[LID_AUTO, LID_SUPPORT, LID_RED, LID_DEPTH, LID_PARSE, LID_RADIUS, LID_NEAR, LID_LINE, LID_WF_MIN, list(LID_EYE_GAP), LID_ON, LID_ON_OUTER, LID_RED_Q])
 
 
@@ -182,6 +186,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
     lid_sec = [0.0]
+    tm_ = {"read": 0.0, "prep": 0.0, "peaks": 0.0}        # (12/23) where the look's time goes, in the result's "timing"
     persons = set()
     layer = None
     maxv = 1.0
@@ -201,7 +206,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             del mm
             tmp.unlink(missing_ok=True)
             return None
+        tr0_ = time.time()
         pl_ = read_planes()
+        tm_["read"] += time.time() - tr0_
         if pl_ is None:
             break
         mm[t - a] = np.asarray(_luma(pl_, pix_fmt)).astype(np.uint16, copy=False)
@@ -214,7 +221,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             cb_, cr_ = chroma(pl_, 1) / mx_, chroma(pl_, 2) / mx_
         if progress and (t - a) % 4 == 0:
             progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
+        tp0_ = time.time()
         rf = prep(t)
+        tm_["prep"] += time.time() - tp0_
         big_ = [jj for jj in (getattr(rf, "jobs", []) or []) if float(getattr(jj, "wf_src", 0.0) or 0.0) >= 0.9 * LID_WF_MIN]
         if LID_AUTO and big_:
             tl0_ = time.time()
@@ -245,6 +254,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 import traceback
                 traceback.print_exc()
             lid_sec[0] += time.time() - tl0_
+        tk0_ = time.time()
         for j in getattr(rf, "jobs", []) or []:
             pid = int(getattr(j, "pid", -1))
             if pid < 0 or not getattr(j, "det", None):
@@ -297,7 +307,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 out.append((int(xx), int(yy), round(v, 3), round(mv, 3), round(skv, 3), round(ext, 4), round(fv, 3), round(cd, 4)))
                 cv2.circle(S, (int(xx), int(yy)), r_cl, 0, -1)
             peaks[(pid, t)] = out
+        tm_["peaks"] += time.time() - tk0_
     b_ = a + got
+    tf0_ = time.time()
     mm.flush()
     tracks: List[dict] = []
     dropped: List[dict] = []
@@ -320,62 +332,128 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         seeds = sorted(((p[2], t, (p[0] / s, p[1] / s) + tuple(p[2:])) for (q, t), ps in peaks.items() if q == pid for p in ps if lm(t) is not None),
                        key=lambda x: -x[0])
         mine = 0
-        for sc, t, p in seeds:
-            if mine >= TRACKS_MAX or (cancel and cancel()):
-                break
-            L_ = lm(t)
-            near = NEAR * (_wf(L_) or 300.0)
-            if any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
-                continue
-            path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
-            there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
-            sup, mo, skn, exs, fds, cds = 0, [], [], [], [], []
-            for q, v in path.items():
-                for pk in peaks.get((pid, int(q)), []):
-                    if np.hypot(pk[0] / s - v[0], pk[1] / s - v[1]) < near:
-                        sup += 1
-                        mo.append(pk[3])
-                        skn.append(pk[4])
-                        exs.append(pk[5])
-                        fds.append(pk[6])
-                        cds.append(pk[7])
-                        break
-            share = there / max(1, len(path))
-            skin = float(np.median(skn)) if skn else 0.0
-            ext = float(np.median(exs)) if exs else 1.0
-            lip = _lip_gap(lm, path)
-            nose = _nose_gap(lm, path)
-            dark, line = _darkness(frame_y, lm, path)
-            fold = float(np.median(fds)) if fds else 0.0
-            col = float(np.median(cds)) if cds else 0.0
-            why = [w_ for w_, bad in (("there", there < THERE_MIN or share < THERE_SHARE), ("support", sup < SUPPORT_MIN), ("skin", skin < SKIN_MIN),
-                                       ("size", ext > SIZE_MAX), ("lip", lip < LIP_GAP), ("fold", fold > FOLD_MAX), ("colour", col > COLOR_MAX),
-                                       ("nose", nose < NOSE_GAP), ("dark", dark < DARK_MIN),
-                                       ("line", line > LINE_MAX)) if bad]
-            if why:
-                if sup >= SUPPORT_MIN and len(dropped) < 40:
-                    dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=why, there=round(share, 3), support=sup,
-                                        skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4),
-                                        nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2)))
-                continue
-            is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
-            if not is_mole and COVER_EDGE is not None:
-                # (12/20, ILLIT c040 p2: a dot on the neck followed f7..f28 of a face seen f0..f35 was taken out from f12 and left before: it went
-                # away in the middle of the shot) a spot is taken out only when it is followed over the whole time the face is in the range
-                # (its first and last frames within COVER_EDGE of the face's); else it is left as the picture has it, alike on every frame
-                # (m72 on c040: the path was followed f0..f28 but seen at its place f10..f24 only, and taken out from f12, 19 px off the dot on
-                # f10, f11: the frames that count are those the spot is seen at its place on, with no gap among them longer than COVER_EDGE)
-                fts_ = [q for q in range(a, b_) if lm(q) is not None]
-                pts_ = sorted(int(q) for q, v in path.items() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
-                gap_ = max([y_ - x_ - 1 for x_, y_ in zip(pts_, pts_[1:])] or [0])
-                if fts_ and (not pts_ or pts_[0] > fts_[0] + int(COVER_EDGE) or pts_[-1] < fts_[-1] - int(COVER_EDGE) or gap_ > int(COVER_EDGE)):
-                    if len(dropped) < 40:
-                        dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=["cover"], there=round(share, 3), support=sup,
-                                            span=[pts_[0], pts_[-1]] if pts_ else [], gap=gap_, face=[fts_[0], fts_[-1]]))
+        seen_ = {}
+
+        def taken(t, p, pid=pid):
+            near_ = NEAR * (_wf(lm(t)) or 300.0)
+            if any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near_ for tr in tracks):
+                return True
+            return bool(SEEN_SKIP and any(str(t) in sp_ and np.hypot(sp_[str(t)][0] - p[0], sp_[str(t)][1] - p[1]) < near_ for sp_ in seen_.get(pid, [])))
+
+        def fol(t, p, lm=lm):
+            return _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
+        # (12/23) the seeds' following done ahead, side by side (FOLLOW_THREADS): a path depends on its seed alone, so the same paths come out as
+        # one after the other; a seed taken meanwhile by a track is not used (its following is thrown away)
+        pool_ = futs_ = None
+        if FOLLOW_THREADS and FOLLOW_THREADS > 1 and len(seeds) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            pool_, futs_ = ThreadPoolExecutor(max_workers=int(FOLLOW_THREADS)), {}
+        try:
+            for k_, (sc, t, p) in enumerate(seeds):
+                if mine >= TRACKS_MAX or (cancel and cancel()):
+                    break
+                L_ = lm(t)
+                near = NEAR * (_wf(L_) or 300.0)
+                if taken(t, p):
+                    f_ = futs_.pop(k_, None) if futs_ is not None else None
+                    if f_ is not None:
+                        f_.cancel()
                     continue
-            tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
-                               there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2), mole=is_mole, choice=None))
-            mine += 1
+                if pool_ is not None:
+                    j_ = k_
+                    while len(futs_) < 2 * int(FOLLOW_THREADS) and j_ < len(seeds):
+                        if j_ not in futs_ and (j_ == k_ or not taken(seeds[j_][1], seeds[j_][2])):
+                            futs_[j_] = pool_.submit(fol, seeds[j_][1], seeds[j_][2])
+                        j_ += 1
+                    path = futs_.pop(k_).result()
+                else:
+                    path = fol(t, p)
+                there = sum(1 for v in path.values() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+                sup, mo, skn, exs, fds, cds = 0, [], [], [], [], []
+                for q, v in path.items():
+                    for pk in peaks.get((pid, int(q)), []):
+                        if np.hypot(pk[0] / s - v[0], pk[1] / s - v[1]) < near:
+                            sup += 1
+                            mo.append(pk[3])
+                            skn.append(pk[4])
+                            exs.append(pk[5])
+                            fds.append(pk[6])
+                            cds.append(pk[7])
+                            break
+                share = there / max(1, len(path))
+                skin = float(np.median(skn)) if skn else 0.0
+                ext = float(np.median(exs)) if exs else 1.0
+                lip = _lip_gap(lm, path)
+                nose = _nose_gap(lm, path)
+                dark, line = _darkness(frame_y, lm, path)
+                fold = float(np.median(fds)) if fds else 0.0
+                col = float(np.median(cds)) if cds else 0.0
+                why = [w_ for w_, bad in (("there", there < THERE_MIN or share < THERE_SHARE), ("support", sup < SUPPORT_MIN), ("skin", skin < SKIN_MIN),
+                                           ("size", ext > SIZE_MAX), ("lip", lip < LIP_GAP), ("fold", fold > FOLD_MAX), ("colour", col > COLOR_MAX),
+                                           ("nose", nose < NOSE_GAP), ("dark", dark < DARK_MIN),
+                                           ("line", line > LINE_MAX)) if bad]
+                if why:
+                    if SEEN_SKIP and not (set(why) & {"there", "support"}):
+                        # (12/23, ILLIT c038: one fold followed 23 times from its seeds on other frames, 278 s of a 518 s look) a spot dropped for what it
+                        # is (a fold, its colour, a line, by the lips or nose...) is not followed again from another seed on its path
+                        seen_.setdefault(pid, []).append(path)
+                    if sup >= SUPPORT_MIN and len(dropped) < 40:
+                        dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=why, there=round(share, 3), support=sup,
+                                            skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4),
+                                            nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2)))
+                    continue
+                is_mole = bool(len(mo) >= MOLE[0] and float(np.median(mo)) >= MOLE[1])
+                if not is_mole and COVER_EDGE is not None:
+                    # (12/20, ILLIT c040 p2: a dot on the neck followed f7..f28 of a face seen f0..f35 was taken out from f12 and left before: it went
+                    # away in the middle of the shot) a spot is taken out only when it is followed over the whole time the face is in the range
+                    # (its first and last frames within COVER_EDGE of the face's); else it is left as the picture has it, alike on every frame
+                    # (m72 on c040: the path was followed f0..f28 but seen at its place f10..f24 only, and taken out from f12, 19 px off the dot on
+                    # f10, f11: the frames that count are those the spot is seen at its place on, with no gap among them longer than COVER_EDGE)
+                    fts_ = [q for q in range(a, b_) if lm(q) is not None]
+                    pts_ = sorted(int(q) for q, v in path.items() if (v[2] if len(v) > 2 else 1.0) >= 0.5)
+                    gap_ = max([y_ - x_ - 1 for x_, y_ in zip(pts_, pts_[1:])] or [0])
+                    if COVER_TURN and pts_ and fts_:
+                        # (12/23, LNGSHOT BEEP c038: a pimple on the side of the cheek comes into view as the head turns to its profile, f42, and goes
+                        # as it turns back; the face is there from f0 frontal, so the whole-time rule dropped it and it was never taken out) before the
+                        # spot is first seen and after it is last seen, the frames where the head is turned far otherwise than while it is seen do
+                        # not count, for a spot on the side of the face (off the nose by COVER_TURN[1] of the face width): there it is out of view,
+                        # and it comes and goes with the turn, not in the middle of a still face
+                        tn_ = {q: RE.face_turn(lm(q)) for q in fts_}
+                        t_seen = float(np.median([tn_[q] for q in pts_ if q in tn_] or [0.0]))
+                        sides_ = []
+                        for q in pts_:
+                            Lq = lm(q)
+                            if Lq is not None and str(q) in path:
+                                sides_.append(abs(float(path[str(q)][0]) - float(Lq[30, 0])) / max(1.0, _wf(Lq) or 1.0))
+                        if sides_ and float(np.median(sides_)) >= float(COVER_TURN[1]):
+                            fts_ = [q for q in fts_ if pts_[0] <= q <= pts_[-1] or abs(tn_[q] - t_seen) < float(COVER_TURN[0])]
+                    if COVER_FAST and pts_ and fts_:
+                        # (12/23, the same c038 with COVER_TURN: still dropped for the frames f37..41 and f74..82, where the head whips into and out
+                        # of the shot, 60..180 px a frame, and the spot is a smear the finder does not see) before the spot is first seen and after it
+                        # is last seen, the frames where the face moves more than COVER_FAST of its width a frame do not count: a spot taken out from
+                        # the frame the move slows down is not seen to go in the blur
+                        def _nose_(q):
+                            Lq = lm(q)
+                            return None if Lq is None else (np.asarray(Lq, np.float64)[30, :2], float(_wf(Lq) or 0.0))
+                        nz_ = {q: _nose_(q) for q in fts_}
+                        def _fast_(q):
+                            c_ = nz_.get(q)
+                            if c_ is None or c_[1] <= 1.0:
+                                return False
+                            sp_ = [float(np.hypot(*(c_[0] - nz_[r][0]))) for r in (q - 1, q + 1) if nz_.get(r) is not None]
+                            return bool(sp_) and max(sp_) / c_[1] >= float(COVER_FAST)
+                        fts_ = [q for q in fts_ if pts_[0] <= q <= pts_[-1] or not _fast_(q)]
+                    if fts_ and (not pts_ or pts_[0] > fts_[0] + int(COVER_EDGE) or pts_[-1] < fts_[-1] - int(COVER_EDGE) or gap_ > int(COVER_EDGE)):
+                        if len(dropped) < 40:
+                            dropped.append(dict(pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1)], why=["cover"], there=round(share, 3), support=sup,
+                                                span=[pts_[0], pts_[-1]] if pts_ else [], gap=gap_, face=[fts_[0], fts_[-1]]))
+                        continue
+                tracks.append(dict(_p=path, pid=pid, seed=[int(t), round(p[0], 1), round(p[1], 1), round(float(sc), 3)], frames=len(path),
+                                   there=round(share, 3), support=sup, skin=round(skin, 3), size=round(ext, 4), lip=round(lip, 3), fold=round(fold, 3), colour=round(col, 4), nose=round(nose, 3), dark=round(dark, 4), line=round(line, 2), mole=is_mole, choice=None))
+                mine += 1
+        finally:
+            if pool_ is not None:
+                pool_.shutdown(wait=True, cancel_futures=True)
     if LID_AUTO and lids:
         _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel)
     del mm
@@ -390,7 +468,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     for (q_, t_), ps_ in lids.items():
         lid_seen.setdefault(str(int(t_)), []).extend([[int(q_), round(p_[0], 1), round(p_[1], 1), round(p_[3], 2)] for p_ in ps_])
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
-                seconds=round(time.time() - t0_, 1), lid_seconds=round(lid_sec[0], 1), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
+                seconds=round(time.time() - t0_, 1), lid_seconds=round(lid_sec[0], 1),
+                timing=dict({k: round(v, 1) for k, v in tm_.items()}, follow=round(time.time() - tf0_, 1), frames=int(got)), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
 
 
 def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None) -> None:

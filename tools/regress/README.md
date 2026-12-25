@@ -10,9 +10,9 @@
 | `rg.py` | PC에서 실행: 입력 고정(snap), 렌더(run), 비교(compare), 승인(approve), 통과 기록(gate) |
 | `pack.py` | 커밋된 코드를 PC용 zip으로 (`dist/regress/<tree>.zip`) |
 | `gate.py` | 릴리스 워크플로: 이 `contour/` 코드로 세트를 통과한 기록(`passed.json`)이 없으면 릴리스 중단 |
-| `passed.json` | PC의 통과 기록 (`C:\DIAP_Test\regress\passed\<tree>.json`)을 옮겨 적은 것 |
+| `passed.json` | PC의 통과 기록 (`Y:\DIAP_TEST\PC\DIAP_Test\regress\passed\<tree>.json`)을 옮겨 적은 것 |
 
-PC 폴더: `C:\DIAP_Test\regress` (`snap` 고정 입력, `code` 코드 zip, `runs` 실행 결과, `baseline` 승인된 결과, `approvals.json` 승인 기록).
+PC 폴더(12/23부터 NAS, C 드라이브에는 아무것도 만들지 않음): `Y:\DIAP_TEST\PC\DIAP_Test\regress` (`snap` 고정 입력, `code` 코드 zip, `runs` 실행 결과, `baseline` 승인된 결과, `approvals.json` 승인 기록).
 
 ## 판정
 
@@ -27,7 +27,7 @@ PC 폴더: `C:\DIAP_Test\regress` (`snap` 고정 입력, `code` 코드 zip, `run
 
 ## 순서
 
-1. `python tools/regress/pack.py` → zip을 PC `C:\DIAP_Test\regress\code\`로
+1. `python tools/regress/pack.py` → zip을 PC `Y:\DIAP_TEST\PC\DIAP_Test\regress\code\`로
 2. PC: `rg.py run <tree> <이름>` → `rg.py compare <이름>` → `runs\<이름>\report.html`
 3. 회귀 0, 변화는 시트 확인 후 `rg.py approve <이름> [케이스...]`
 4. `rg.py gate <이름>` → `passed\<tree>.json`을 `passed.json`에 추가해서 커밋

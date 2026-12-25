@@ -183,14 +183,18 @@
  "projects": {
   "beep": {
    "path": "Y:\\2611_LNGSHOT_BEEP_BEEP\\DIAP_BT\\LNGSHOT_BEEP_BEEP_BT.dpprj",
-   "job": "2611 LNGSHOT BEEP BEEP (11/27~ 납품, 색보정 마스터)"
+   "job": "2611 LNGSHOT BEEP BEEP (11/27~ 납품, 색보정 마스터)",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT\\1127",
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
+   ]
   },
   "wannago": {
    "path": "Y:\\2611_LNGSHOT_WANNAGO\\Teaser\\DIAP_BT\\LNGSHOT_WANNAGO_TEASER_BT.dpprj",
    "job": "2611 LNGSHOT WANNA GO 티저"
   },
   "iwaly_c048": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c048\\prj\\IWALY_c048.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c048\\prj\\IWALY_c048.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -198,7 +202,7 @@
    ]
   },
   "iwaly_c036": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c036\\prj\\IWALY_c036.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c036\\prj\\IWALY_c036.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -206,7 +210,7 @@
    ]
   },
   "iwaly_c033": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c033\\prj\\IWALY_c033.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c033\\prj\\IWALY_c033.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -214,7 +218,7 @@
    ]
   },
   "iwaly_c045": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c045\\prj\\IWALY_c045.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c045\\prj\\IWALY_c045.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -222,7 +226,7 @@
    ]
   },
   "iwaly_c057": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c057\\prj\\IWALY_c057.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c057\\prj\\IWALY_c057.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -230,7 +234,7 @@
    ]
   },
   "iwaly_c021": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c021\\prj\\IWALY_c021.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c021\\prj\\IWALY_c021.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -238,7 +242,7 @@
    ]
   },
   "iwaly_c051": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c051\\prj\\IWALY_c051.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c051\\prj\\IWALY_c051.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -246,7 +250,7 @@
    ]
   },
   "iwaly_c043": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c043\\prj\\IWALY_c043.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c043\\prj\\IWALY_c043.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -254,7 +258,7 @@
    ]
   },
   "iwaly_c004": {
-   "path": "C:\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c004\\prj\\IWALY_c004.dpprj",
+   "path": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\iwaly_batch\\cuts\\IWALY_c004\\prj\\IWALY_c004.dpprj",
    "job": "2611 IZNA IWALY",
    "relink": [
     "Y:\\2611_IZNA_IWALY\\toBT",
@@ -263,17 +267,23 @@
   },
   "beep_prep": {
    "path": "Y:\\2611_LNGSHOT_BEEP_BEEP\\DIAP_PREP\\LNGSHOT_BEEP_BEEP_PREP.dpprj",
-   "job": "2611 LNGSHOT BEEP BEEP (11/26 검수, 로그 편집본)"
+   "job": "2611 LNGSHOT BEEP BEEP (11/26 검수, 로그 편집본)",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
+   ]
   },
   "sunrise": {
    "path": "Y:\\2611_MG_SUNRISE\\DIAP_BT\\MG_SUNRISE_BT.dpprj",
    "job": "2611 MG SUNRISE (12/03 BTv2 2차 피드백, PART_MASKS)",
-   "parts": "C:\\DIAP_Test\\sunrise\\parts"
+   "parts": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\sunrise\\parts"
   },
   "wannago_main": {
    "path": "Y:\\2611_LNGSHOT_WANNAGO\\MAIN\\DIAP_BT\\LNGSHOT_WANNAGO_MAIN_BT.dpprj",
    "job": "2611 LNGSHOT WANNA GO 본편 (12/04 BTv1, PART_MASKS, 컷별 engine_const)",
-   "parts": "C:\\DIAP_Test\\wannago_main\\parts"
+   "parts": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\wannago_main\\parts",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_WANNAGO\\MAIN\\EDIT"
+   ]
   }
  },
  "cases": [

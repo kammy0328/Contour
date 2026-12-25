@@ -77,6 +77,7 @@ RUN_GAP = 0.01              # of the face width: gaps this long in a valley's ru
 TWO_SIDED = (0.3, 0.65)      # share of a valley's depth it must also have against its darker side (a shadow's foot has none)
 BUMP_MAX = (0.22, 0.34)     # a bright dot this much over the skin (relative) is glitter, a glint, a drop: not a bump
 NET_KEEP_RULE_BUMP = True  # True: with the learned detector (large faces) the rule detector's raised spots are kept too (the net missed a lit bump, IWALY c029 f4)
+STEP_MIN_LEN = 0.1          # (12/23) of the face width: a strong-edge blob shorter than this across is not protected as an edge (a pimple's relief). None: as before
 GLINT = (0.22, 0.40)        # a small bright dot this much over the skin (relative) is protected from every fill (a glint, glitter)
 DARK_MAX = (0.45, 0.65)     # a dot this much darker than the skin is a thing (a stud, a painted dot), not a blemish
 
@@ -582,7 +583,17 @@ def protect(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, region: np.ndarray, w
     gx = cv2.Sobel(rq, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(rq, cv2.CV_32F, 0, 1, ksize=3)
     step = np.hypot(gx, gy) / 8.0 * w / (base + 0.02)        # Sobel's 3x3 kernel sums to 8 per unit of slope
-    thing = np.maximum(thing, cv2.dilate(_ss(0.35, 0.7, step), sed))
+    stp = _ss(0.35, 0.7, step)
+    if STEP_MIN_LEN:
+        # (12/23, LNGSHOT BEEP c038 f43: a pimple on a cheek in side light, its lit top and its shadow a step as strong as an outline, was
+        # protected whole and left; so were raised bumps beside it) a strong edge is a line: a step blob shorter than STEP_MIN_LEN of the face
+        # width across is a spot's own relief, not protected for that
+        n_, lab_, st_, _c = cv2.connectedComponentsWithStats((stp > 0.05).astype(np.uint8), connectivity=8)
+        if n_ > 1:
+            short_ = np.maximum(st_[:, 2], st_[:, 3]) < float(STEP_MIN_LEN) * wf
+            short_[0] = False
+            stp = np.where(short_[lab_], 0.0, stp).astype(np.float32)
+    thing = np.maximum(thing, cv2.dilate(stp, sed))
     out[y0:y1, x0:x1] = np.clip(cv2.GaussianBlur(thing, (0, 0), max(1.0, 0.5 * w)) * 1.5, 0, 1)
     return out
 

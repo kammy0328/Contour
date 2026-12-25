@@ -35,7 +35,38 @@ STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01
 # (12/18, root fix for ILLIT's shaking necks, c008 c014 c027: the neck lines' fill differs a little from frame to frame and over two or three
 # frames, which a median of three (one before, one after) does not take out) the frames steadied over: 3 (one each side, as before) or 5
 STEADY_WIN = 5
+# (12/23, LNGSHOT BEEP c034 f10 on the regression set: orange and dark blotches with hard edges in the shade under the jaw, the 11/29 patches
+# again since STEADY_MIN went down to (0.3, 1.0) on 12/18: where the neighbours' retouch, carried by an untrustworthy flow over the smooth shade,
+# was scattered, the median took one frame's here and another's there) a frame's retouch goes to the neighbours' only where they agree among
+# themselves (their spread, against how far this frame is from them, under [0]: wholly; over [1]: not at all). A blink (c087 f32) is a frame the
+# neighbours agree against. None: as before
+STEADY_AGREE = (0.5, 1.0)
+# (12/23, the same c034 f10, at the root: the neck's dark shade has no texture, so the flow there, the neighbours 15..48 px off in a fast move,
+# is filled in from round it and its forward and backward agree all the same: the neighbours' retouch was carried from other places of the shade
+# and taken as theirs) the neighbour is trusted less where the source has no texture (gradient energy of the flow picture under [0]..[1]) and the
+# flow is long ([2]..[3] px of the source): wholly not where both. None: as before
+STEADY_FLAT = (3.0, 8.0, 6.0, 18.0)
 STEADY_MIN = (0.3, 1.0)      # (12/18, ILLIT: the neck shook and the brows flickered by 1..3 levels; was 1.0, 3.5) (STEADY_NEAR) 8-bit levels of the luma: this frame's retouch is taken towards the median from [0] off it, wholly from [1]
+
+
+def _flat_trust(Lm: np.ndarray, fw: np.ndarray, f: float) -> np.ndarray:
+    """(STEADY_FLAT) 1 where the flow from this frame can be checked (texture under it, or a short move), down to 0 on a flat shade with a long move"""
+    if not STEADY_FLAT:
+        return np.ones(Lm.shape[:2], np.float32)
+    L_ = Lm.astype(np.float32)
+    g = cv2.GaussianBlur(np.hypot(cv2.Sobel(L_, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(L_, cv2.CV_32F, 0, 1, ksize=3)), (0, 0), 4)
+    tex = np.clip((g - STEADY_FLAT[0]) / max(1e-6, STEADY_FLAT[1] - STEADY_FLAT[0]), 0.0, 1.0)
+    mv = np.hypot(fw[..., 0], fw[..., 1]) / max(1e-6, float(f))
+    big = np.clip((mv - STEADY_FLAT[2]) / max(1e-6, STEADY_FLAT[3] - STEADY_FLAT[2]), 0.0, 1.0)
+    return (1.0 - big * (1.0 - tex)).astype(np.float32)
+
+
+def _agree(spread: np.ndarray, dev: np.ndarray) -> np.ndarray:
+    """(STEADY_AGREE) 1 where the neighbours agree among themselves far better than this frame agrees with them (a blink: taken to them), 0
+    where they are as far apart as this frame is from them (no common retouch to take: this frame's own kept)."""
+    r = spread / np.maximum(dev, 1e-3)
+    t = np.clip((r - STEADY_AGREE[0]) / max(1e-6, STEADY_AGREE[1] - STEADY_AGREE[0]), 0.0, 1.0)
+    return (1.0 - t * t * (3.0 - 2.0 * t)).astype(np.float32)
 
 
 def _luma(planes, maxv: float) -> np.ndarray:
@@ -105,7 +136,7 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
         fw = _flow(L[1], L[k])
         bw = _flow(L[k], L[1])
         tr = _trust(fw, bw, STEADY_FB)
-        tr = cv2.erode(tr, np.ones((3, 3), np.uint8))
+        tr = cv2.erode(tr, np.ones((3, 3), np.uint8)) * _flat_trust(L[1], fw, f)
         if STEADY_NEAR:
             tr = cv2.GaussianBlur(tr, (0, 0), 1.5) * tr        # soft inside, none where it was not trusted
         pulls.append((fw, tr))
@@ -143,6 +174,8 @@ def steady(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, maxv:
                 dev = cv2.GaussianBlur(np.abs(b - med) / lv, (0, 0), 1.5)
                 wgt = np.clip((dev - STEADY_MIN[0]) / max(1e-6, STEADY_MIN[1] - STEADY_MIN[0]), 0.0, 1.0).astype(np.float32)
                 wgt = wgt * wgt * (3.0 - 2.0 * wgt)
+                if STEADY_AGREE:
+                    wgt = wgt * _agree(cv2.GaussianBlur(np.abs(a - c) / lv, (0, 0), 1.5), dev)
             pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
             wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
             med = b + wk * (np.where(pk == 1, b, np.where(pk == 0, a, c)) - b)
@@ -183,7 +216,7 @@ def steady_win(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, m
         fw = _flow(L[m], L[k])
         bw = _flow(L[k], L[m])
         tr = _trust(fw, bw, STEADY_FB * (1.0 + 0.5 * (abs(k - m) - 1)))
-        tr = cv2.erode(tr, np.ones((3, 3), np.uint8))
+        tr = cv2.erode(tr, np.ones((3, 3), np.uint8)) * _flat_trust(L[m], fw, f)
         tr = cv2.GaussianBlur(tr, (0, 0), 1.5) * tr
         pulls[k] = (fw, tr)
     res = []
@@ -220,6 +253,10 @@ def steady_win(src: List[List[np.ndarray]], out: List[List[np.ndarray]], subs, m
             dev = cv2.GaussianBlur(np.abs(d1 - med) / lv, (0, 0), 1.5)
             wgt = np.clip((dev - STEADY_MIN[0]) / max(1e-6, STEADY_MIN[1] - STEADY_MIN[0]), 0.0, 1.0).astype(np.float32)
             wgt = wgt * wgt * (3.0 - 2.0 * wgt)
+            if STEADY_AGREE:
+                nb_ = np.stack([ds[k] for k in range(n) if k != m], 0)
+                spr_ = np.median(np.abs(nb_ - np.median(nb_, 0)[None]), 0)
+                wgt = wgt * _agree(cv2.GaussianBlur(2.0 * spr_ / lv, (0, 0), 1.5), dev)
         pk = pick if pick.shape == d1.shape else cv2.resize(pick, (pw, ph), interpolation=cv2.INTER_NEAREST)
         wk = wgt if wgt.shape == d1.shape else cv2.resize(wgt, (pw, ph), interpolation=cv2.INTER_LINEAR)
         sel = np.take_along_axis(st, pk[None].astype(np.int64), 0)[0]
