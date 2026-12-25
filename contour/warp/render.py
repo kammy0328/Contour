@@ -313,6 +313,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                     ra = None
             keep_off = [False]
             ra_stat = [None]
+            pw_stat = None
             if pc is None:
                 # (12/26) the pictures of the people's skin colour models read side by side first, as the render does before it prepares a frame
                 # (engine.prewarm_models, 1.26.3). The look ran before that: the thread that made its first frame read them one after the other,
@@ -323,7 +324,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                     if not MG_.low() and not (cancel and cancel()):
                         if progress is not None:
                             progress(0.0, "피부색 모델 준비 중")
-                        RE.prewarm_models(cut, tracker)
+                        pw_stat = RE.prewarm_models(cut, tracker)
                 except Exception:
                     import traceback
                     traceback.print_exc()
@@ -372,6 +373,8 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                 # (12/25) how the frames were made, kept with the look's times: made ahead in threads (hit), in line (miss), not made ahead for
                 # want of memory (held) or for an error (failed). WANNA GO teaser: 173 s of preparing for 6 frames the render alone made in 40
                 data.setdefault("timing", {})["ahead"] = ra_stat[0] if ra_stat[0] is not None else "none"
+                if pw_stat is not None:
+                    data["timing"]["prewarm"] = pw_stat      # (12/26: the pictures of the skin colour models read first; frames, seconds)
                 data["made_from"] = AS.made_from(cut)
             except Exception:
                 pass

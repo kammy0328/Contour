@@ -230,6 +230,11 @@ def _fits(need_bytes: int) -> bool:
         return False
     try:
         from ..core import memguard as MG
+        # (12/26) not when the render started short of memory (render._memory_start, taken before the look since 12/26: low, or fewer side by
+        # side): RAM_LEFT_GB is one number for every picture, and a 4K frame with four people wants 9.6 GB free to run at full width; with
+        # 8 GB free the look took 2 GB more for its frames' brightness from a render that was already holding back. The file as before
+        if MG.low() or MG.reduced():
+            return False
         f = MG.free_gb()
     except Exception:
         _up()
@@ -806,12 +811,17 @@ def keep_choices(old: Optional[dict], new: dict) -> dict:
     if not old:
         return new
     for tr in new.get("tracks", []):
-        for o in old.get("tracks", []):
-            if o.get("choice") is None or int(o.get("pid", -1)) != int(tr["pid"]):
-                continue
-            q = str(tr["seed"][0])
-            if q in o.get("path", {}) and np.hypot(o["path"][q][0] - tr["path"][q][0], o["path"][q][1] - tr["path"][q][1]) < 24:
-                tr["choice"] = o["choice"]
+        q = str(tr["seed"][0])
+        # (12/26) the same person's first; then by the place alone: since 12/25 a cut analysed again is looked through again, and a new analysis
+        # may number the people otherwise. The choice ("이 잡티는 유지") is of a place in the picture, and went with the old number
+        for same in (True, False):
+            for o in old.get("tracks", []):
+                if o.get("choice") is None or (int(o.get("pid", -1)) == int(tr["pid"])) != same:
+                    continue
+                if q in o.get("path", {}) and np.hypot(o["path"][q][0] - tr["path"][q][0], o["path"][q][1] - tr["path"][q][1]) < 24:
+                    tr["choice"] = o["choice"]
+                    break
+            if tr.get("choice") is not None:
                 break
     return new
 

@@ -77,7 +77,14 @@ class _FrameFile:
             if self._f is None:
                 self._f = open(self.path, "rb", buffering=0)
             self._f.seek(int(i) * self.nbytes)
-            n = self._f.readinto(memoryview(a).cast("B"))
+            # (12/26) read to the frame's end: a read may give less than was asked for with more to come (a network drive); one call was made
+            # and a short answer taken for a failed read, tried again by the callers after their waits
+            v, n = memoryview(a).cast("B"), 0
+            while n < self.nbytes:
+                k = self._f.readinto(v[n:])
+                if not k:
+                    break
+                n += k
         if n != self.nbytes:
             raise OSError(f"{self.path.name}: frame {i}: {n} of {self.nbytes} bytes")
         return a
@@ -228,6 +235,14 @@ class FrameArray:
         with self._lock:
             many = isinstance(t, slice)
             ts = list(range(*t.indices(self.shape[0]))) if many else [self._at(t)]
+            if many and rest:
+                # (12/26) a piece of each frame of a stretch (x[2:5, 10:20] = ...): the stretch read, set as an array is set, written back. No
+                # caller does this (they write whole frames, one at a time); before, a value a frame raised ValueError here where np.memmap took it
+                block = np.stack([self._read(i) for i in ts]) if ts else np.empty((0,) + self.frame_shape, self.dtype)
+                block[(slice(None),) + rest] = value
+                for j, i in enumerate(ts):
+                    self._write(i, block[j])
+                return
             each = many and np.ndim(value) >= len(self.shape)            # (a stretch of frames: one after the other)
             if each and len(value) not in (1, len(ts)):
                 raise ValueError(f"{len(value)} frames for {len(ts)}")

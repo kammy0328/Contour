@@ -84,3 +84,63 @@ def test_threads_read_side_by_side_each_on_a_handle_of_its_own(tmp_path):
     assert not a._all and np.array_equal(a[3], ref[3])         # (read after close: opened anew)
     a.close()
     (tmp_path / "a").unlink()                                   # (nothing holds the file)
+
+
+def test_random_reads_and_writes_as_an_array(tmp_path):
+    """(12/26) 3,000 reads and writes with random indices (negative ones, steps, a stretch of frames with a piece of each): what an array of
+    the same shape gives, an error where it gives one. Found: a piece of each frame of a stretch (x[2:5, 3] = a row a frame) raised here."""
+    import random
+    rnd = random.Random(7)
+
+    def rslice(n):
+        if rnd.random() < 0.15:
+            return slice(None)
+        a, b = rnd.randint(-n - 2, n + 2), rnd.randint(-n - 2, n + 2)
+        return slice(a if rnd.random() < 0.8 else None, b if rnd.random() < 0.8 else None, rnd.choice([None, None, None, 1, 2, 3, -1, -2]))
+
+    def ridx(n):
+        return rnd.randint(-n, n - 1) if rnd.random() < 0.6 else rslice(n)
+
+    for shape, dt in (((6, 7, 9), np.uint16), ((4, 5, 6, 3), np.uint8)):
+        fa, ref = PX.FrameArray(tmp_path / ("f%d" % len(shape)), dt, "w+", shape), np.zeros(shape, dt)
+        for _ in range(1500):
+            nd = rnd.randint(1, len(shape))
+            key = tuple(ridx(shape[i]) for i in range(nd))
+            key = key[0] if nd == 1 and rnd.random() < 0.5 else key
+            if rnd.random() < 0.45:
+                val = rnd.randint(0, 200) if rnd.random() < 0.3 else np.random.default_rng(rnd.randint(0, 9999)).integers(0, 250, ref[key].shape).astype(dt)
+                fa[key] = val
+                ref[key] = val
+            else:
+                got = fa[key]
+                assert np.shape(got) == ref[key].shape and np.array_equal(got, ref[key]), key
+            t = rnd.randint(-shape[0], shape[0] - 1)
+            k2 = tuple(ridx(shape[1 + i]) for i in range(rnd.randint(1, len(shape) - 1)))
+            assert np.array_equal(fa.frame(t)[k2], ref[t][k2]), (t, k2)
+        assert np.array_equal(fa[:], ref)
+        fa.close()
+
+
+def test_a_frame_given_in_pieces_is_read_to_its_end(tmp_path):
+    """(12/26) a read that gives less than was asked for, with more to come, is not a failed read: the rest is read."""
+    shape = (6, 5, 3)
+    data = np.arange(4 * 6 * 5 * 3, dtype=np.uint8).reshape((4,) + shape)
+    (tmp_path / "p.raw").write_bytes(data.tobytes())
+    ff = PX._FrameFile(tmp_path / "p.raw", shape)
+    ff.read(0)
+    real = ff._f
+
+    class Pieces:
+        def seek(self, at):
+            return real.seek(at)
+
+        def readinto(self, v):
+            return real.readinto(v[:7])          # seven bytes a call
+
+        def close(self):
+            real.close()
+    ff._f = Pieces()
+    assert np.array_equal(ff.read(2), data[2]) and np.array_equal(ff.read(3), data[3])
+    with pytest.raises(OSError):
+        ff.read(4)                               # past the file's end: still an error
+    ff.close()

@@ -41,3 +41,21 @@ def test_kept_in_memory_only_with_room(monkeypatch):
     assert AS._fits(2 ** 30) and not AS._fits(3 * 2 ** 30)
     monkeypatch.setattr(MG, "free_gb", lambda: 6.5)
     assert not AS._fits(2 ** 30)
+
+
+def test_not_kept_in_memory_by_a_render_short_of_memory(monkeypatch):
+    """(12/26) a render that started holding back (fewer side by side, or low mode) keeps the look's frames in the file, whatever is free."""
+    from contour.core import memguard as MG
+    monkeypatch.setattr(MG, "free_gb", lambda: 20.0)
+    monkeypatch.setattr(MG, "_setting", lambda: False)
+    was = dict(MG._state)
+    try:
+        MG.set_reduced(False)
+        assert AS._fits(2 ** 30)
+        MG.set_reduced(True)
+        assert not AS._fits(2 ** 30)
+        MG.set_reduced(False)
+        MG._state["low"] = True
+        assert not AS._fits(2 ** 30)
+    finally:
+        MG._state.update(was)

@@ -372,6 +372,11 @@ def _frames(ff, path, w, h, ss=None, n=None):
             yield np.frombuffer(buf, np.uint16).reshape(3, h, w)
     finally:
         p.kill()
+        try:                        # (12/26) its pipe closed and its end taken: three ffmpeg a case were left for Python to clear away
+            p.stdout.close()
+            p.wait(timeout=10)
+        except Exception:
+            pass
 
 
 def _lv(x):

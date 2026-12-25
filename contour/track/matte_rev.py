@@ -86,12 +86,16 @@ def _alive(pid: int) -> bool:
     if os.name == "nt":
         try:
             import ctypes
-            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))     # PROCESS_QUERY_LIMITED_INFORMATION
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            h = k32.OpenProcess(0x1000, False, int(pid))                         # PROCESS_QUERY_LIMITED_INFORMATION
             if not h:
-                return False
+                # (12/26) "access denied" (5) is a program that runs, as another user or with more rights; only "no such program" is gone.
+                # Since 12/25 the look for spots removes at once what a program that is gone left in the temporary folder (autospots.
+                # _left_behind): a running render's frames must not count as left behind because it could not be asked
+                return ctypes.get_last_error() == 5
             code = ctypes.c_ulong()
-            ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-            ctypes.windll.kernel32.CloseHandle(h)
+            ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+            k32.CloseHandle(h)
             return bool(ok) and code.value == 259                                # STILL_ACTIVE
         except Exception:
             return True
