@@ -15382,6 +15382,35 @@ def _final_pass(Y, Cb, Cr, Y0, Cb0, Cr0, rf, y_per_src, M, spots=None, red_wide=
                         kn_ = float(np.clip(REDNESS_WIDE_NOSE, 0, 1)) * nC
                         Cb = Cb + kn_ * rw_[0]
                         Cr = Cr + kn_ * rw_[1]
+            if SK.NOSE_TIP_UNDER is not None and lmY is not None and job.wf_src > 0:
+                # (12/25, skin.NOSE_TIP_UNDER: ILLIT c016 f8) a bowed head: the shade under the nose's tip is the nose's shape, every stage's change
+                # there is given back (the masks of a frame prepared before this did not leave it out, and the nose's area follows the landmarks)
+                try:
+                    tu_ = SK.tip_under(lmY)
+                    if tu_ is not None:
+                        g_ = 0.02 * wf
+                        tm_ = np.zeros((hY, wY), np.uint8)
+                        cv2.ellipse(tm_, (int(round(tu_[0][0])), int(round(tu_[0][1]))), (max(1, int(round(tu_[2] + g_))), max(1, int(round(tu_[3] + g_)))),
+                                    tu_[1], 0, 360, 255, -1)
+                        r_ = _roi(tm_, int(0.05 * wf) + 3)
+                        if r_ is not None:
+                            a0, a1, b0, b1 = r_
+                            tw_ = cv2.GaussianBlur(tm_[a0:a1, b0:b1].astype(np.float32) / 255.0, (0, 0), max(0.8, 0.012 * wf))
+                            yb_ = cv2.GaussianBlur(Y0[a0:a1, b0:b1], (0, 0), max(1.5, 0.06 * wf))
+                            dk_ = (yb_ - Y0[a0:a1, b0:b1]) / np.maximum(yb_, 1e-6)         # how much darker than the skin round it
+                            lo_, hi_ = float(SK.NOSE_TIP_UNDER[3]), float(SK.NOSE_TIP_UNDER[4])
+                            dk_ = cv2.GaussianBlur(np.clip((dk_ - lo_) / max(1e-6, hi_ - lo_), 0.0, 1.0), (0, 0), max(0.8, 0.008 * wf))
+                            tw_ = tw_ * np.clip(dk_ * 1.5, 0.0, 1.0)
+                            Y[a0:a1, b0:b1] = Y[a0:a1, b0:b1] + tw_ * (Y0[a0:a1, b0:b1] - Y[a0:a1, b0:b1])
+                            tf_ = np.zeros((hY, wY), np.float32)
+                            tf_[a0:a1, b0:b1] = tw_
+                            tC_ = M(tf_, (hC, wC))
+                            Cb = Cb + tC_ * (Cb0 - Cb)
+                            Cr = Cr + tC_ * (Cr0 - Cr)
+                except Exception:
+                    _up()
+                    import traceback
+                    traceback.print_exc()
             # where moles and bumps are looked for: the skin, and the landmarks' outline of the face (the skin mask leaves out spots of a strong
             # colour or a hard edge as "things": c029 f4's bump lay outside it)
             spot_reg = skin

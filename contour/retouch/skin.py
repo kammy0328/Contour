@@ -290,6 +290,37 @@ def _features_mask(lm: np.ndarray, shape: Tuple[int, int]) -> np.ndarray:
     return m
 
 
+# (12/25, ILLIT POP HOLIDAY c016 f8, three of four faces: heads bowed, soft) the landmarks of the nose's base (31..35) lay up on the bridge between
+# the eyes and the bridge's own (27..30) ran down to the tip: the nostrils' ellipse sat on the bridge, and the shade under the tip, which is the
+# nose's shape on a bowed head, was taken for dark spots and lifted 21 levels (a nose with no underside). Where the tip (30) lies further down
+# the face (from the eyes' middle towards the mouth's) than the base's points by NOSE_TIP_UNDER[0] of the face width or more, the shade under
+# the tip is kept: in an ellipse about the tip, [1] x [2] of the face width (half axes, along and across the eyes' line), what is darker than the
+# skin round it by [3] .. [4] of its brightness gets every stage's change given back (engine._final_pass). A crease beside the wing, less dark
+# than that, is retouched as before (ILLIT c012 f17, a face turned away: the ellipse reaches it). None = off
+NOSE_TIP_UNDER = (0.07, 0.13, 0.05, 0.08, 0.18)
+
+
+def tip_under(pts: np.ndarray):
+    """((x, y), angle in degrees, rx, ry) of the ellipse over the shade under the nose's tip where the tip lies below the base's landmarks
+    (NOSE_TIP_UNDER), else None. pts: (68, 2+) px."""
+    if NOSE_TIP_UNDER is None:
+        return None
+    P = np.asarray(pts, np.float64)[:, :2]
+    if P.shape[0] < 68 or not np.isfinite(P[[0, 16, 30]]).all() or not np.isfinite(P[31:68]).all():
+        return None
+    wf = float(np.hypot(*(P[16] - P[0])))
+    eyes, mouth = P[36:48].mean(0), P[48:68].mean(0)
+    dn = mouth - eyes
+    n = float(np.hypot(*dn))
+    if wf < 8.0 or n < 0.15 * wf:
+        return None
+    dn = dn / n
+    if float((P[30] - P[31:36].mean(0)) @ dn) < float(NOSE_TIP_UNDER[0]) * wf:
+        return None
+    ang = float(np.degrees(np.arctan2(-dn[0], dn[1])))          # the eyes' line: across the way down
+    return (float(P[30, 0]), float(P[30, 1])), ang, float(NOSE_TIP_UNDER[1]) * wf, float(NOSE_TIP_UNDER[2]) * wf
+
+
 def build_skin_model(rgb_frames: List[np.ndarray], faces: List[np.ndarray]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Robust Gaussian of (Cr, Cb) from face skin pixels (features removed)."""
     samples = []
