@@ -66,3 +66,29 @@ def test_the_models_pictures_are_read_ahead_before_the_look_prepares_a_frame(mon
         prj = _project()
         _render(prj, prj.cuts[0])
     assert "prepare" in seen and seen[0] == "prewarm"
+
+
+def test_the_memory_measure_is_taken_before_the_look_and_said_once(monkeypatch):
+    """(12/26) The look for spots prepared its frames at full width before the render measured the memory free (8 GB free: 4 people side by
+    side and 5 frames ahead)."""
+    from contour.core import memguard as MG
+    from contour.retouch import autospots as AS, engine as RE
+    monkeypatch.setattr(AS, "load", lambda tracker: None)
+    monkeypatch.setattr(MG, "_setting", lambda: False)
+    seen = []
+    pr = RE.prepare
+    monkeypatch.setattr(RE, "prepare", lambda *a, **k: (seen.append((MG.low(), MG.reduced())), pr(*a, **k))[1])
+    with BU.NoModels():
+        monkeypatch.setattr(MG, "free_gb", lambda: 2.5)
+        prj = _project()
+        _, rep, _ = _render(prj, prj.cuts[0])
+        assert seen and seen[0][0] is True, "low mode before the look's first frame"
+        assert sum(1 for w in rep.warnings if "한 사람·한 프레임씩" in w) == 1
+        assert not MG.low()
+        del seen[:]
+        monkeypatch.setattr(MG, "free_gb", lambda: 4.1)
+        prj = _project()
+        _, rep, _ = _render(prj, prj.cuts[0])
+        assert seen and seen[0] == (False, True), "fewer side by side before the look's first frame"
+        assert sum(1 for w in rep.warnings if "동시 처리를 줄이고" in w) == 1
+        assert not MG.reduced()

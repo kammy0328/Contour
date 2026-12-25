@@ -164,6 +164,16 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
             import traceback
             traceback.print_exc()
             pre_w = []
+        try:
+            if cut is not None and tracker is not None:
+                def low_pre(reason):
+                    if MG_.set_low(True, reason):
+                        pre_w.append("메모리 부족 대응: " + reason + " → 한 사람·한 프레임씩, 미리 만들기 끔, 캐시 축소 (결과는 같고 느려짐)")
+                    MG_.squeeze()
+                _memory_start(cut, cut.info.width, cut.info.height, pre_w, low_pre)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         auto_back, auto_note = _auto_spots(cut, tracker, out, progress, cancel)
         try:
             rep = _render_cut(project, cut, tracker, out, progress, cancel, ext_writer, preview)
@@ -376,6 +386,36 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
         import traceback
         traceback.print_exc()
         return [], "자동 잡티: 찾지 못해 건너뜀 (" + str(e)[:120] + ")"
+
+
+def _memory_start(cut: Cut, W: int, H: int, warn: List[str], low_now: Callable[[str], None]) -> None:
+    """The measure of memory a render starts with (12/05, core.memguard): low mode (low_now(reason)) when one frame's work does not fit what is
+    free, fewer side by side (reduced) when a render at full width would not fit; said in warn.
+
+    graded (j3039b: low mode from 5 GB free took 2.4x the time, where fewer side by side was enough): under need_low one at a time
+    everywhere; between need_low and need_full fewer side by side (perf: people by the memory free, no masks side by side under
+    TIGHT_GB, nothing made ahead, the gate's frames by its room), said once; above it as before.
+
+    (12/26) Taken before the look for spots too (render_cut): the look prepares every frame as the render does, and since it came (1.39.0)
+    it did so before this measure, at full width whatever was free (j3039b/j3040b: 8 GB free went to 0.04 GB with 4 people side by side and
+    5 frames made ahead). The render's own measure after the look stands as it was; what was decided before it is not said twice."""
+    from ..core import memguard as MG
+    if not MG.on():
+        return
+    people_ = sum(1 for p_ in cut.targets()) or 1
+    free0 = MG.free_gb()
+    need_full = 4.0 + 0.4 * people_ + 0.42 * W * H / 1e6     # (perf.FrameGate: what a render holds between frames and a frame on the whole picture)
+    need_low = MG.LOW_START_GB + 0.25 * people_ + 0.06 * W * H / 1e6
+    if MG.low():
+        low_now(MG.why() or "저메모리 모드 (DIAP_LOW_MEMORY)")
+    elif 0 <= free0 < need_low:
+        low_now(f"남은 메모리 {free0:.1f} GB")
+    elif 0 <= free0 < need_full:
+        said = MG.reduced()
+        MG.set_reduced(True)
+        MG.squeeze()                     # (the decoded frames' cache small: room for a second frame retouched at once)
+        if not said:
+            warn.append(f"메모리 부족 대응: 남은 메모리 {free0:.1f} GB → 동시 처리를 줄이고 미리 만들기 끔 (결과는 같음)")
 
 
 def _layers_ready(cut: Cut, tracker, progress: Progress = None, cancel: Optional[Callable[[], bool]] = None) -> List[str]:
@@ -645,21 +685,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             RA.stop_for_render(tracker)      # (frames made ahead hold memory; made in line from here)
         MG.squeeze()
 
-    if MG.on():
-        free0 = MG.free_gb()
-        # graded (j3039b: low mode from 5 GB free took 2.4x the time, where fewer side by side was enough): under need_low one at a time
-        # everywhere; between need_low and need_full fewer side by side (perf: people by the memory free, no masks side by side under
-        # TIGHT_GB, nothing made ahead, the gate's frames by its room), said once; above it as before
-        need_full = 4.0 + 0.4 * people_ + 0.42 * W * H / 1e6     # (perf.FrameGate: what a render holds between frames and a frame on the whole picture)
-        need_low = MG.LOW_START_GB + 0.25 * people_ + 0.06 * W * H / 1e6
-        if MG.low():
-            low_now(MG.why() or "저메모리 모드 (DIAP_LOW_MEMORY)")
-        elif 0 <= free0 < need_low:
-            low_now(f"남은 메모리 {free0:.1f} GB")
-        elif 0 <= free0 < need_full:
-            MG.set_reduced(True)
-            MG.squeeze()                     # (the decoded frames' cache small: room for a second frame retouched at once)
-            rep.warnings.append(f"메모리 부족 대응: 남은 메모리 {free0:.1f} GB → 동시 처리를 줄이고 미리 만들기 끔 (결과는 같음)")
+    _memory_start(cut, W, H, rep.warnings, low_now)
 
     # (12/07, 지시서 §4-3) the skin colour models' pictures read ahead (engine.prewarm_models) after the saved analysis is looked for and the
     # memory's measure is taken: a render from a complete saved analysis makes no model (a frame it misses makes its own as ever), and the
