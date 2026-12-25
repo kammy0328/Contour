@@ -273,5 +273,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.39.0 (scan-speed-1223): R54 64케이스, 사용자 승인 (12/24)"
+ },
+ {
+  "tree": "de8c3185399c",
+  "code": "m109",
+  "run": "R56_1225",
+  "at": "2026-12-25 09:54:22",
+  "cases": 64,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.39.0 (scan-speed-1223, m109 = 9f3e836): R56 64케이스, 사용자 승인 (12/25)"
  }
 ]
