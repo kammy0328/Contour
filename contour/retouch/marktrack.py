@@ -69,8 +69,9 @@ def step(Ya, Yb, La, Lb, p, wf: float) -> Tuple[np.ndarray, float, float]:
 PRESENT = (3.0, 5.0)
 
 
-def presence(Y: np.ndarray, p, size: float) -> float:
-    """The strongest fine detail (a band of about the spot's size) within `size` px of p, in units of the ordinary detail of the skin round it."""
+def presence(Y: np.ndarray, p, size: float, gain: float = 1.0) -> float:
+    """The strongest fine detail (a band of about the spot's size) within `size` px of p, in units of the ordinary detail of the skin round it.
+    gain: what the frame's values are multiplied by first (the piece looked at only)."""
     size = float(max(3.0, size))
     x, y = int(round(float(p[0]))), int(round(float(p[1])))
     R = int(round(6.5 * size))
@@ -78,6 +79,8 @@ def presence(Y: np.ndarray, p, size: float) -> float:
     if y1 - y0 < 8 or x1 - x0 < 8:
         return 0.0
     c = np.asarray(Y[y0:y1, x0:x1], np.float32)
+    if gain != 1.0:
+        c = c * gain
     bp = cv2.GaussianBlur(c, (0, 0), max(0.8, 0.13 * size)) - cv2.GaussianBlur(c, (0, 0), max(2.5, 0.57 * size))
     yy, xx = np.mgrid[y0:y1, x0:x1]
     rr = np.hypot(xx - x, yy - y)
@@ -99,12 +102,21 @@ def _there(zs: Dict[int, float]) -> Dict[int, float]:
     return out
 
 
+def top_level(Y: np.ndarray) -> float:
+    """The brightness follow() measures the detail against (99.5 % of the frame's pixels are under it)."""
+    return float(max(1e-6, np.percentile(np.asarray(Y, np.float32), 99.5)))
+
+
 def follow(frame_y: Callable[[int], Optional[np.ndarray]], landmarks: Callable[[int], Optional[np.ndarray]], t0: int, p0, a: int, b: int,
-           report: Optional[Callable[[int, float, float], None]] = None, size: Optional[float] = None) -> Dict[str, list]:
+           report: Optional[Callable[[int, float, float], None]] = None, size: Optional[float] = None,
+           level: Optional[Callable[[int], float]] = None) -> Dict[str, list]:
     """The spot made at p0 (x, y in source px) on frame t0, on the frames a..b (inclusive): {str(frame): [x, y, there]} for the frames it was found
     on (t0 among them); there: 0..1, how much of a spot is at that place on the frame (presence; 1 on t0: the operator marked it there).
     frame_y(t): the frame's brightness as float (None: no such frame); landmarks(t): (68, 2+) source px or None; size: the spot's radius in source
-    px (the mark's own; None: 3 % of the face's width on t0)."""
+    px (the mark's own; None: 3 % of the face's width on t0); level(t): top_level of frame t, kept by a caller that follows many spots of one frame.
+
+    (12/25, WANNA GO teaser: 156 s of looking for spots on 6 frames of 4 faces) the level was measured again for every spot, and every frame of
+    every path was turned into float whole for the small piece looked at: both now once and only the piece, the same numbers."""
     path = {str(int(t0)): [float(p0[0]), float(p0[1])]}
     Y0 = frame_y(int(t0))
     if Y0 is None:
@@ -114,8 +126,8 @@ def follow(frame_y: Callable[[int], Optional[np.ndarray]], landmarks: Callable[[
         size = 9.0
         if L0 is not None and np.isfinite(np.asarray(L0, np.float64)[[0, 16], :2]).all():
             size = 0.03 * float(np.hypot(*(np.asarray(L0, np.float64)[16, :2] - np.asarray(L0, np.float64)[0, :2])))
-    lv = float(max(1e-6, np.percentile(np.asarray(Y0, np.float32), 99.5)))        # (the detail is measured on 0..255 whatever the frames' scale)
-    zs = {int(t0): presence(np.asarray(Y0, np.float32) * (255.0 / lv), p0, size)}
+    lv = float(level(int(t0))) if level is not None else top_level(Y0)        # (the detail is measured on 0..255 whatever the frames' scale)
+    zs = {int(t0): presence(Y0, p0, size, 255.0 / lv)}
     for rng in (range(int(t0) + 1, int(b) + 1), range(int(t0) - 1, int(a) - 1, -1)):
         prev_t, prev_y, prev_p = int(t0), Y0, np.array(p0, np.float64)
         for t in rng:
@@ -134,7 +146,7 @@ def follow(frame_y: Callable[[int], Optional[np.ndarray]], landmarks: Callable[[
             if score < MIN_SCORE or second > MAX_SECOND:
                 break
             path[str(int(t))] = [float(q[0]), float(q[1])]
-            zs[int(t)] = presence(np.asarray(Y, np.float32) * (255.0 / lv), q, size)
+            zs[int(t)] = presence(Y, q, size, 255.0 / lv)
             prev_t, prev_y, prev_p = int(t), Y, q
     th = _there(zs)
     th[int(t0)] = 1.0

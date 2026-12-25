@@ -171,6 +171,22 @@ def _luma(planes, pix_fmt: str) -> np.ndarray:
     return 0.7152 * g + 0.0722 * b_ + 0.2126 * r
 
 
+Y_RAM_GB = 2.0          # the frames' brightness in memory up to this (120 frames of 4K) ...
+RAM_LEFT_GB = 6.0       # ... with this much of the computer's memory still free after it
+
+
+def _fits(need_bytes: int) -> bool:
+    if not Y_RAM_GB or need_bytes > Y_RAM_GB * 2 ** 30:
+        return False
+    try:
+        from ..core import memguard as MG
+        f = MG.free_gb()
+    except Exception:
+        _up()
+        return False
+    return f >= 0 and f - need_bytes / 2 ** 30 >= RAM_LEFT_GB
+
+
 def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, a: int, b: int, prep: Callable[[int], object],
          progress: Optional[Callable[[float, str], None]] = None, cancel: Optional[Callable[[], bool]] = None, disp=None,
          rng: Optional[str] = None) -> Optional[dict]:
@@ -185,8 +201,14 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     # the frames' brightness at their own size, kept in a file beside the analysis while the spots are followed (a long 4K cut does not fit
     # in memory) and removed after
     n = b - a
-    tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%d_%x.tmp" % (os.getpid(), id(tracker)))
-    mm = np.memmap(str(tmp), dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
+    # (12/25) kept in memory where there is plenty (Y_RAM_GB at most, and RAM_LEFT_GB left free after it): no file, a project on the NAS reads
+    # nothing back over the network
+    tmp = None
+    if _fits(max(1, n) * H * W * 2):
+        mm = np.zeros((max(1, n), H, W), np.uint16)
+    else:
+        tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%d_%x.tmp" % (os.getpid(), id(tracker)))
+        mm = np.memmap(str(tmp), dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
     got = 0
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
@@ -210,7 +232,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     for t in range(a, b):
         if cancel and cancel():
             del mm
-            tmp.unlink(missing_ok=True)
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
             return None
         tr0_ = time.time()
         pl_ = read_planes()
@@ -319,7 +342,14 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         tm_["peaks"] += time.time() - tk0_
     b_ = a + got
     tf0_ = time.time()
-    mm.flush()
+    if tmp is not None:
+        mm.flush()
+    lv_: Dict[int, float] = {}
+
+    def level(q):
+        if q not in lv_:
+            lv_[q] = MT.top_level(mm[q - a])
+        return lv_[q]
     tracks: List[dict] = []
     dropped: List[dict] = []
 
@@ -352,7 +382,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             return bool(SEEN_SKIP and any(str(t) in sp_ and np.hypot(sp_[str(t)][0] - p[0], sp_[str(t)][1] - p[1]) < near_ for sp_ in seen_.get(pid, [])))
 
         def fol(t, p, lm=lm):
-            return _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
+            return _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1, level=level), lm, t)
         # (12/23) the seeds' following done ahead, side by side (FOLLOW_THREADS): a path depends on its seed alone, so the same paths come out as
         # one after the other; a seed taken meanwhile by a track is not used (its following is thrown away)
         pool_ = futs_ = None
@@ -466,10 +496,11 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             if pool_ is not None:
                 pool_.shutdown(wait=True, cancel_futures=True)
     if LID_AUTO and lids:
-        _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel)
+        _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel, level)
     del mm
     try:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     except Exception:
         _up()
         pass
@@ -484,7 +515,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 timing=dict({k: round(v, 1) for k, v in tm_.items()}, follow=round(time.time() - tf0_, 1), frames=int(got)), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
 
 
-def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None) -> None:
+def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None, level=None) -> None:
     """(LID_AUTO) the lids' red spots followed through the shot; those to take out added to tracks (kind "lid"), the others' reasons to
     dropped."""
     from . import marktrack as MT
@@ -564,7 +595,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             if any(str(t) in pth and np.hypot(pth[str(t)][0] - p[0], pth[str(t)][1] - p[1]) < near for pth in seen) or \
                     any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
                 continue
-            path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
+            path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1, level=level), lm, t)
             seen.append(path)
             reds, deps, pss, offs = [], [], [], []
             for q, v in path.items():
