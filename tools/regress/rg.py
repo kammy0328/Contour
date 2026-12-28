@@ -87,7 +87,14 @@ def setup_code(tag: str) -> Path:
                     for f in sd.iterdir():
                         if f.suffix in (".onnx", ".ttf", ".npz", ".data") and not (dd / f.name).exists():
                             shutil.copy2(f, dd / f.name)
-        tmp.rename(code)
+        for k in range(8):          # (12/29) the NAS refused the rename right after the model files were copied (WinError 5): tried again
+            try:
+                tmp.rename(code)
+                break
+            except PermissionError:
+                if k == 7:
+                    raise
+                time.sleep(5)
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["CONTOUR_NO_UPDATE"] = "1"
     sys.path.insert(0, r"Y:\DIAP_TEST\PC\DIAP_Test\worker")
