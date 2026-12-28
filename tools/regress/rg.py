@@ -260,7 +260,9 @@ def one(case_id: str, tag: str, run: str):
         pdef = cases["projects"][case["project"]]
         sp = SNAP / case["project"] / Path(pdef["path"]).name
         prj = Project.load(str(sp))
-        cut = next(c for c in prj.cuts if c.name == case["cut"])
+        cut = next((c for c in prj.cuts if c.name == case["cut"]), None)
+        if cut is None:              # (12/29) said as it is: two cases added without their snapshot failed with a bare StopIteration
+            raise LookupError("cut %s is not in the snapshot of project %s (%s): run 'rg.py snap <code>'" % (case["cut"], case["project"], sp))
         relink_cut(cut, pdef)
         pre = cases.get("presets", {}).get(case.get("preset", "")) if case.get("preset") else None
         if pre:            # a batch's values that were only in memory (2611 IWALY: iwaly_cut.py over every target of the cut)
@@ -337,6 +339,11 @@ def run_all(tag: str, run: str, only=None):
     cases = load_cases(code)
     (RUNS / run).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    try:                             # (12/29) the inputs of cases added since the last snapshot are frozen first (what is there is left alone)
+        read_only()
+        snap(cases)
+    except Exception:
+        say("snap failed", traceback.format_exc()[-800:])
     for case in cases["cases"]:
         if only and case["id"] not in only:
             continue

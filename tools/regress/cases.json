@@ -189,6 +189,14 @@
     "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
    ]
   },
+  "beep_all": {
+   "path": "Y:\\DIAP_TEST\\other_cuts\\prj\\LNGSHOT_BEEP_BEEP_BT.dpprj",
+   "job": "2611 LNGSHOT BEEP BEEP (11/27~ 납품, 색보정 마스터): 전체 컷 검사용 사본 (납품 프로젝트에 없는 컷)",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT\\1127",
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
+   ]
+  },
   "wannago": {
    "path": "Y:\\2611_LNGSHOT_WANNAGO\\Teaser\\DIAP_BT\\LNGSHOT_WANNAGO_TEASER_BT.dpprj",
    "job": "2611 LNGSHOT WANNA GO 티저"
@@ -1624,7 +1632,7 @@
   },
   {
    "id": "beep_c044_torn",
-   "project": "beep",
+   "project": "beep_all",
    "cut": "c044",
    "frames": [
     0,
@@ -1643,7 +1651,7 @@
      500
     ]
    ],
-   "fixed_in": "m115 (1.39.1)"
+   "fixed_in": "m116 (1.39.1)"
   },
   {
    "id": "illit_c016_nosetip",
