@@ -11521,7 +11521,11 @@ CREASE_HAIR_LONG = 3.0
 # (12/25, IWALY JM_#4: a single strand across the cheek kept down to the middle and gone from there to the lips: its end is fainter than a line asked
 # for) a strand goes on as long as a fainter line does without a gap: what is joined to a strand and darker by [0] of the skin's level (0.035
 # elsewhere), at least [1] line widths long and on average no wider than [2] of them, is its end. None: as before
-CREASE_HAIR_TAIL = (0.008, 10.0, 1.2)
+# (12/29, R57: any faint line that touched a strand anywhere counted as its end, whatever way it ran: BEEP c046 f5, a neck's line under the hair
+# hanging there was kept where R56 had lifted it; 29 cases of the regression set differed) the end GOES ON from the strand: it starts where the
+# strand stops (within [4] line widths of the meeting point, [5] of the strand's points lie on one side of it along the strand, the faint line
+# on the other) and runs the strand's way (|cos| of the two directions there at least [3]: 0.90 is 26 degrees)
+CREASE_HAIR_TAIL = (0.008, 10.0, 1.2, 0.90, 6.0, 0.85)
 
 
 def feat_dark(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optional[np.ndarray]:
@@ -11540,17 +11544,62 @@ def feat_dark(lm: Optional[np.ndarray], shape, scale: float, wf: float) -> Optio
 
 def _strand_tail(hj: np.ndarray, bn: np.ndarray, mass: np.ndarray, feat, lvl: float, width: float) -> Optional[np.ndarray]:
     """(CREASE_HAIR_TAIL) the faint ends of the strands hj (0/1): 0/1 at its shape, None: none"""
-    k0, long_, wide = (float(v) for v in CREASE_HAIR_TAIL)
+    c_ = tuple(float(v) for v in CREASE_HAIR_TAIL)
+    k0, long_, wide = c_[:3]
+    cos_min, rad, one_side = (c_[3], c_[4], c_[5]) if len(c_) >= 6 else (0.90, 6.0, 0.85)
     faint = (bn > k0 * lvl) & (mass == 0) & ~hj
     if feat is not None:
         faint &= feat == 0
     n, lab, st, _c = cv2.connectedComponentsWithStats(faint.astype(np.uint8), connectivity=8)
     if n <= 1:
         return None
-    near = np.unique(lab[cv2.dilate(hj.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0])
+    hj8 = hj.astype(np.uint8)
+    touch = cv2.dilate(hj8, np.ones((3, 3), np.uint8)) > 0
+    near = np.unique(lab[touch])
     near = near[near > 0]
     ln = np.hypot(st[near, cv2.CC_STAT_WIDTH], st[near, cv2.CC_STAT_HEIGHT])
     near = near[(ln >= long_ * width) & (st[near, cv2.CC_STAT_AREA] <= wide * width * ln)]
+    if not len(near):
+        return None
+    if cos_min > 0:
+        _ns, slab = cv2.connectedComponents(hj8, connectivity=8)
+        slab_grown = cv2.dilate(slab.astype(np.uint16), np.ones((3, 3), np.uint8))       # (each strand's number one pixel out: who a line meets)
+        R = max(6.0, rad * width)
+        keep = []
+        for i in near:
+            x, y, w_, h_ = (int(st[i, k]) for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT))
+            sub = lab[y:y + h_, x:x + w_] == i
+            jy, jx = np.nonzero(sub & touch[y:y + h_, x:x + w_])
+            if not len(jy):
+                continue
+            who = slab_grown[y:y + h_, x:x + w_][jy, jx]
+            who = who[who > 0]
+            if not len(who):
+                continue
+            s_id = int(np.bincount(who).argmax())
+            sel = slab_grown[y:y + h_, x:x + w_][jy, jx] == s_id
+            J = np.array([jx[sel].mean() + x, jy[sel].mean() + y], np.float64)             # (where the line meets that strand)
+            r_ = int(np.ceil(R))
+            a0_, a1_, b0_, b1_ = max(0, int(J[1]) - r_), min(lab.shape[0], int(J[1]) + r_ + 1), max(0, int(J[0]) - r_), min(lab.shape[1], int(J[0]) + r_ + 1)
+            sy, sx = np.nonzero(slab[a0_:a1_, b0_:b1_] == s_id)
+            ty, tx = np.nonzero(lab[a0_:a1_, b0_:b1_] == i)
+            S = np.stack([sx + b0_, sy + a0_], 1).astype(np.float64) - J
+            T = np.stack([tx + b0_, ty + a0_], 1).astype(np.float64) - J
+            S, T = S[np.hypot(S[:, 0], S[:, 1]) <= R], T[np.hypot(T[:, 0], T[:, 1]) <= R]
+            if len(S) < 4 or len(T) < 4:
+                continue
+            us = np.linalg.svd(S - S.mean(0), full_matrices=False)[2][0]
+            ut = np.linalg.svd(T - T.mean(0), full_matrices=False)[2][0]
+            if abs(float(us @ ut)) < cos_min:
+                continue                                     # (it runs another way: a line that crosses or branches off, no end)
+            ps, pt = S @ us, T @ us
+            side = 1.0 if (ps > 0).mean() >= 0.5 else -1.0
+            if float((ps * side > 0).mean()) < one_side:
+                continue                                     # (the strand goes on past the meeting point on both sides: met in its middle)
+            if float(pt.mean()) * side > -0.2 * R:
+                continue                                     # (the line lies along the strand's own side, not beyond its end)
+            keep.append(i)
+        near = np.asarray(keep, near.dtype)
     return np.isin(lab, near).astype(np.float32) if len(near) else None
 
 
@@ -13338,7 +13387,10 @@ HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13, 15.0, 4.0, 7.0)
 # goes on into the hair is a strand, whatever its direction: [0] darker than this share of the band's skin, [1] the hair it comes from: darker than
 # this and outside the skin, [2] its size at least (of the face width, squared), [3] the eye left out round its outline (of the face width: the lashes
 # and the lid's own line are joined to no hair through it). None: as before
-HAIR_GATE_LID_HAIR = (0.60, 0.50, 0.05, 0.035)
+# (12/29, R57: the deep shade at the eye's outer corner, joined to the shaded temple and a cap's shade, counted as a strand: BEEP c023 f9, the line
+# under the eye kept over 1,836 px where R56 lifted it 14 levels; c046 f13, c087 f35) [4]: the hair is HAIR: the middle value of the dark mass
+# outside the skin is below this share of the band's skin (black hair: 0.06 and 0.11 on c034 and c084; shaded skin, cloth and wall: 0.28 to 0.37)
+HAIR_GATE_LID_HAIR = (0.60, 0.50, 0.05, 0.035, 0.20)
 HAIR_GATE_SHADE = (0.03, 0.06, 25.0, 45.0, 0.7, 0.5)   # (12/23) the colour gate only where it is also textured (fine structure / its blur, [0]..[1]), or of a
                              # hue [2]..[3] degrees off, or darker than [4]..[5] of the skin: skin in shade is none of these. None: as before
 HAIR_GATE_MIN_SAT = 0.06     # a skin with less colour than this (chroma / luma) cannot be told from hair by colour: no gate
@@ -13954,7 +14006,8 @@ def _lid_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[np
 def _lid_hair(Ys: np.ndarray, skin: np.ndarray, face, y_per: float, wfc: float, r, ll: np.ndarray) -> Optional[np.ndarray]:
     """(HAIR_GATE_LID_HAIR) 0..1 on r's piece: dark lines joined to the hair, of which _lid_lines took some"""
     c0, c1, d0, d1 = r
-    k_dark, k_hair, k_size, k_eye = (float(v) for v in HAIR_GATE_LID_HAIR)
+    k_dark, k_hair, k_size, k_eye = (float(v) for v in HAIR_GATE_LID_HAIR[:4])
+    k_med = float(HAIR_GATE_LID_HAIR[4]) if len(HAIR_GATE_LID_HAIR) > 4 else 0.0
     sel = (ll > 0.3) & (skin > 0.5)
     if int(sel.sum()) < 50:
         return None
@@ -13970,9 +14023,14 @@ def _lid_hair(Ys: np.ndarray, skin: np.ndarray, face, y_per: float, wfc: float, 
     n, lab, _st, _c = cv2.connectedComponentsWithStats(dark, connectivity=8)
     if n < 2:
         return None
-    hair = np.bincount(lab[(Yw < k_hair * lv) & (skin < 0.1)].ravel(), minlength=n)
+    hp_ = (Yw < k_hair * lv) & (skin < 0.1)
+    hair = np.bincount(lab[hp_].ravel(), minlength=n)
     ok = hair >= (k_size * wfc) ** 2
     ok[0] = False
+    if k_med > 0:
+        for i in np.nonzero(ok)[0]:
+            if float(np.median(Yw[hp_ & (lab == i)])) > k_med * lv:
+                ok[i] = False                   # (dark, but no hair: a shade)
     if not ok.any():
         return None
     h = ok[lab].astype(np.uint8)
