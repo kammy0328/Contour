@@ -284,5 +284,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.39.0 (scan-speed-1223, m109 = 9f3e836): R56 64케이스, 사용자 승인 (12/25)"
+ },
+ {
+  "tree": "f058df935a57",
+  "code": "m118",
+  "run": "R58_1229",
+  "at": "2026-12-30 01:32:59",
+  "cases": 69,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.39.1 (fix-1391, m118 = 9789b1e): R58 69케이스, 사용자 승인 (12/30). 출시 커밋은 이 트리에서 APP_VERSION 줄만 다름"
  }
 ]
