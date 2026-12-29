@@ -125,6 +125,8 @@ def read_only():
     s.rtx = "off"                                # CUDA only (TensorRT RTX decides the analysis' margins otherwise)
     s.render_qa = False
     s.collect_learning_data = s.self_learning = False
+    if hasattr(SE, "_scratch"):                  # (1.39.2: scratch files follow the cache folder; a test run's go to TEMP, which the jobs set, not
+        SE._scratch[str(getattr(s, "cache_dir", "") or "").strip()] = None       # to a folder under the user's own cache)
     return {k: getattr(s, k, None) for k in ("gpu", "accuracy", "render_parallel", "face_model", "cloth_model", "unified_model", "proxy_mode")}
 
 
