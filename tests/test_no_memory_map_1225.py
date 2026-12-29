@@ -144,3 +144,57 @@ def test_a_frame_given_in_pieces_is_read_to_its_end(tmp_path):
     with pytest.raises(OSError):
         ff.read(4)                               # past the file's end: still an error
     ff.close()
+
+
+def test_a_file_that_grows_as_it_is_written(tmp_path, monkeypatch):
+    """(12/30, 1.39.2) presize=False: the look for spots' file is not made at its whole length first (147 s for 2.27 GB on the NAS, where the
+    server writes the whole length). The frames written in their order read back the same; one not written yet is an error, not zeros"""
+    monkeypatch.setattr(PX, "AGAIN", ())                       # (no waits before the error of the frame not written)
+    p = tmp_path / "y.tmp"
+    A = PX.FrameArray(p, dtype=np.uint16, mode="w+", shape=(5, 40, 60), presize=False)
+    assert p.stat().st_size == 0
+    rng = np.random.default_rng(3)
+    fr = rng.integers(0, 1000, (5, 40, 60)).astype(np.uint16)
+    for t in range(3):
+        A[t] = fr[t]
+    assert p.stat().st_size == 3 * 40 * 60 * 2
+    assert np.array_equal(A[1], fr[1]) and np.array_equal(A.frame(2)[10:20, 5:9], fr[2, 10:20, 5:9])
+    with pytest.raises(OSError):
+        A[4]
+    for t in range(3, 5):
+        A[t] = fr[t]
+    assert np.array_equal(A[4], fr[4]) and p.stat().st_size == 5 * 40 * 60 * 2
+    A.close()
+    # as before for every other writer: the whole length at once, zeros where nothing was written
+    B = PX.FrameArray(tmp_path / "m.u8", dtype=np.uint8, mode="w+", shape=(4, 8, 8))
+    assert (tmp_path / "m.u8").stat().st_size == 4 * 64 and not B[3].any()
+    B.close()
+
+
+def test_a_piece_within_the_rows_read_last_is_not_read_again(tmp_path):
+    """(12/30, 1.39.2) the following reads the rows it searches, then looks at the spot's place in them, and takes the next pattern from them:
+    three reads of the file a step were one too many twice. The same numbers, and what is given is a copy"""
+    p = tmp_path / "y.tmp"
+    fr = np.arange(3 * 50 * 70, dtype=np.uint16).reshape(3, 50, 70)
+    A = PX.FrameArray(p, dtype=np.uint16, mode="w+", shape=(3, 50, 70))
+    for t in range(3):
+        A[t] = fr[t]
+    n = {"k": 0}
+    rd = A._read
+
+    def counted(t, y0=0, y1=None):
+        n["k"] += 1
+        return rd(t, y0, y1)
+    A._read = counted
+    Y = A.frame(1)
+    w = Y[10:40, 5:60]
+    assert n["k"] == 1 and np.array_equal(w, fr[1, 10:40, 5:60])
+    s = Y[20:30, 30:36]                                   # (within the rows read: no read)
+    assert n["k"] == 1 and np.array_equal(s, fr[1, 20:30, 30:36])
+    s[:] = 7                                              # (a copy: the rows kept are not changed by it)
+    assert np.array_equal(Y[20:30, 30:36], fr[1, 20:30, 30:36]) and n["k"] == 1
+    w[:] = 9
+    assert np.array_equal(Y[10:40, 5:60], fr[1, 10:40, 5:60]) and n["k"] == 1
+    assert np.array_equal(Y[5:45, 0:70], fr[1, 5:45]) and n["k"] == 2          # (rows outside: read)
+    assert np.array_equal(A.frame(2)[10:12], fr[2, 10:12]) and n["k"] == 3      # (another frame's own object)
+    A.close()

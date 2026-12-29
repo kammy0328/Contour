@@ -271,7 +271,9 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     else:
         tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%s_%x.tmp" % (tag(), id(tracker)))
         from ..core.proxy import FrameArray
-        mm = FrameArray(tmp, dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
+        # (12/30: not made at its whole length first: on a NAS that alone took 141 s of this cut's look; the frames are written in their order
+        # and none is read before the last is written)
+        mm = FrameArray(tmp, dtype=np.uint16, mode="w+", shape=(max(1, n), H, W), presize=False)
     got = 0
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)

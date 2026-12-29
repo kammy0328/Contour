@@ -112,6 +112,7 @@ class _Rows:
     def __init__(self, arr: "FrameArray", t: int):
         self._arr, self._t = arr, arr._at(t)
         self.shape, self.dtype, self.ndim = arr.frame_shape, arr.dtype, len(arr.frame_shape)
+        self._last = None               # (12/30) the rows read last: (y0, y1, rows)
 
     def __array__(self, dtype=None, copy=None):
         a = self._arr[self._t]
@@ -122,8 +123,17 @@ class _Rows:
         if not isinstance(r, slice) or r.step not in (None, 1):
             return np.asarray(self)[k]
         y0, y1, _ = r.indices(self.shape[0])
-        a = self._arr._read(self._t, y0, max(y0, y1))
-        return a[(slice(None),) + rest] if rest else a
+        y1 = max(y0, y1)
+        # (12/30, 1.39.2, the look for spots with its file on a NAS: 14,760 reads of 4.3 MB, 85 to 106 ms each, for 4,905 steps of following)
+        # a piece within the rows read last is taken from them: a step reads the rows it searches, then looks at the spot's place in them, and
+        # the next step takes its pattern from the same rows. What is given is a copy, as before
+        c = self._last
+        if c is not None and c[0] <= y0 and y1 <= c[1]:
+            a = c[2][y0 - c[0]:y1 - c[0]]
+        else:
+            a = self._arr._read(self._t, y0, y1)
+            self._last = (y0, y1, a)
+        return np.array(a[(slice(None),) + rest] if rest else a)
 
 
 class FrameArray:
@@ -131,9 +141,12 @@ class FrameArray:
     x[t, y0:y1, x0:x1], x[t] = ..., flush), without a memory map. 12/25: a render on the PC ended without a word three times (0xC0000006, the
     look for spots with its frames' brightness mapped in a file on the NAS); see _FrameFile. A read or write that fails is tried again on a new
     handle and then raises OSError, which can be handled. mode: "w+" a new file of zeros, "r+" the file there is, "r" the same to read only.
-    What x[t] gives is a copy: a change to it is written by x[t] = ... only."""
+    What x[t] gives is a copy: a change to it is written by x[t] = ... only.
+    presize (with "w+"): False = the new file is empty and grows as frames are written, in their order; a frame not written yet cannot be
+    read (OSError). 12/30: making a file 2.27 GB long at once took 147 s on the NAS (the server writes the whole length, marked sparse or
+    not), the same frames written into a file that grows 7 s. For a writer that fills every frame in order and reads none before."""
 
-    def __init__(self, path, dtype=np.uint8, mode: str = "r+", shape=()):
+    def __init__(self, path, dtype=np.uint8, mode: str = "r+", shape=(), presize: bool = True):
         import threading
         self.path, self.dtype, self.mode = Path(path), np.dtype(dtype), mode
         self.shape = tuple(int(v) for v in shape)
@@ -143,7 +156,8 @@ class FrameArray:
         self._tl, self._all, self._gen = threading.local(), [], 0
         if mode == "w+":
             with open(self.path, "wb") as f:
-                f.truncate(self.shape[0] * self.nbytes)
+                if presize:
+                    f.truncate(self.shape[0] * self.nbytes)
         elif self.path.stat().st_size < self.shape[0] * self.nbytes:
             raise ValueError(f"{self.path.name}: shorter than {self.shape[0]} frames")
 
