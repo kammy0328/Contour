@@ -126,7 +126,8 @@ class RawPool:
             self.ahead = AHEAD
         self.stats = dict(made=0, taken=0, local=0, wait_s=0.0, bytes=0)
         self.err: List[str] = []
-        d = tempfile.mkdtemp(prefix="contour_raw_")
+        from ..core.settings import scratch_root
+        d = tempfile.mkdtemp(prefix="contour_raw_", dir=scratch_root())        # (1.39.2: under the cache folder when one is set)
         self.dir = d
         spec = dict(sys_path=[p for p in sys.path if p], setup=os.environ.get("CONTOUR_RAW_SETUP", ""),
                     project=str(project.path), cut_id=cut.id, cut=cut, engine=_engine_settings(RE),

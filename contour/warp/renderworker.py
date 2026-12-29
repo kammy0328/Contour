@@ -299,7 +299,8 @@ def _child_env() -> dict:
 
 def run(spec: dict, progress: Callable, cancelled: Callable[[], bool], preview: Optional[Callable] = None, log_dir: Optional[str] = None):
     """The job in a child process; returns its report, raises Cancelled / RuntimeError as the job did."""
-    tmp = tempfile.mkdtemp(prefix="diap_render_")
+    from ..core.settings import scratch_root
+    tmp = tempfile.mkdtemp(prefix="diap_render_", dir=scratch_root())        # (1.39.2: under the cache folder when one is set)
     spec = dict(spec)
     spec["preview_dir"] = tmp if preview is not None else ""
     spec["cancel_file"] = os.path.join(tmp, "cancel")

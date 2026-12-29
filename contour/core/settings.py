@@ -188,6 +188,65 @@ def settings() -> AppSettings:
     return _settings
 
 
+# (1.39.2) What the program writes only while it runs (the frames a render reads ahead, the frames the look for spots prepares and their
+# brightness: up to several GB a 4K cut) went to the system's temporary folder, on the system drive whatever folders were set. With a cache
+# folder set in the settings (설정 → 캐시 폴더) it goes to <cache folder>/_tmp: one setting keeps the system drive free. No cache folder set:
+# the system's temporary folder as before.
+SCRATCH_NAME = "_tmp"
+SCRATCH_OLD_DAYS = 7.0          # what a run that ended halfway left in <cache folder>/_tmp is removed this many days on (None: never)
+_scratch: dict = {}             # the cache folder as set -> its scratch folder (None: the system's), found once a run
+
+
+def scratch_root():
+    """The folder for what is written only while the program runs: None = the system's temporary folder (tempfile's dir=None), else
+    <cache folder>/_tmp (made here). Never raises: a cache folder that cannot be reached (a drive that is off) gives None."""
+    try:
+        key = str(getattr(settings(), "cache_dir", "") or "").strip()
+    except Exception:
+        return None
+    if key in _scratch:
+        return _scratch[key]
+    out = None
+    if key:
+        try:
+            d = Path(key) / SCRATCH_NAME
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / (".w%d" % os.getpid())           # (a folder that is there but cannot be written to: the system's)
+            probe.write_bytes(b"")
+            probe.unlink()
+            out = str(d)
+            _scratch_sweep(d)
+        except Exception:
+            out = None
+    _scratch[key] = out
+    return out
+
+
+def _scratch_sweep(d: Path) -> None:
+    """Removes what has lain in the scratch folder SCRATCH_OLD_DAYS (a run that ended halfway: nothing removes it otherwise, and the folder
+    is the user's own, not one the system clears). Only entries with this program's prefixes."""
+    if SCRATCH_OLD_DAYS is None:
+        return
+    import shutil
+    import time
+    now = time.time()
+    try:
+        for f in d.iterdir():
+            try:
+                if not f.name.startswith(("diap_", "contour_")):
+                    continue
+                newest = f.stat().st_mtime
+                if f.is_dir():
+                    for g in f.iterdir():
+                        newest = max(newest, g.stat().st_mtime)
+                if now - newest > float(SCRATCH_OLD_DAYS) * 86400.0:
+                    shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 QC_DEFAULTS = {
     "max_warp_pct": 6.0,        # % of person height
     "fold_det": 0.25,           # Jacobian determinant floor

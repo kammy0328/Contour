@@ -126,7 +126,8 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
     import shutil
     import tempfile
     try:
-        d = Path(tempfile.gettempdir()) / "diap_autospots"
+        from ..core.settings import scratch_root
+        d = Path(scratch_root() or tempfile.gettempdir()) / "diap_autospots"       # (1.39.2: under the cache folder when one is set)
         d.mkdir(parents=True, exist_ok=True)
         now = time.time()
         for f in d.iterdir():                  # (what a render that stopped halfway left there, a day on)
