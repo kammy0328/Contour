@@ -143,6 +143,7 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
     keep_ = (M.READER_THREADS, M.ENCODE_THREADS)
     M.READER_THREADS, M.ENCODE_THREADS = PF.ff_decode_threads(), PF.ff_encode_threads()
     consts_before = dict(RE.APPLIED)
+    strict_ = False
     try:
         if project is not None and cut is not None:
             RE.use_consts(project.engine_consts(cut))   # (11/30) the project's and the cut's own constants, saved with the project
@@ -154,15 +155,42 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
         except Exception:
             import traceback
             traceback.print_exc()
+        from ..core import memguard as MG_
+        MG_.strict_begin()                # (12/25) memory gone or a frame of the original not read: the frame again, not a stage left out in silence
+        strict_ = True
+        try:
+            pre_w = _layers_ready(cut, tracker, progress, cancel) if cut is not None else []
+            if cut is not None and getattr(tracker, "__dict__", None) is not None and not (cancel and cancel()):
+                tracker.__dict__["_layers_ready_for"] = (id(cut), tuple(cut.work_range))
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            pre_w = []
+        try:
+            if cut is not None and tracker is not None:
+                def low_pre(reason):
+                    if MG_.set_low(True, reason):
+                        pre_w.append("메모리 부족 대응: " + reason + " → 한 사람·한 프레임씩, 미리 만들기 끔, 캐시 축소 (결과는 같고 느려짐)")
+                    MG_.squeeze()
+                _memory_start(cut, cut.info.width, cut.info.height, pre_w, low_pre)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         auto_back, auto_note = _auto_spots(cut, tracker, out, progress, cancel)
         try:
             rep = _render_cut(project, cut, tracker, out, progress, cancel, ext_writer, preview)
+            for w_ in reversed(pre_w):
+                if w_ not in rep.warnings:
+                    rep.warnings.insert(0, w_)
         finally:
             from ..retouch import autospots as AS
             AS.restore(auto_back)
             _drop_kept(tracker)
+            (getattr(tracker, "__dict__", None) or {}).pop("_layers_ready_for", None)
         if auto_note:
             rep.warnings.append(auto_note)
+        if MG_.missed():
+            rep.warnings.append("읽기·메모리 오류로 보정 일부가 빠졌을 수 있음 (%d번): 다시 렌더하세요. %s" % (len(MG_.missed()), MG_.missed()[0]))
         try:
             rep.accel = (rep.accel + " · " if rep.accel else "") + PF.summary()
         except Exception:
@@ -171,6 +199,8 @@ def render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progres
     finally:
         M.READER_THREADS, M.ENCODE_THREADS = keep_
         RE.use_consts(consts_before)
+        if strict_:
+            MG_.strict_end()
         try:
             # (12/05) low mode and the small caches are this render's: the next starts from what the computer has then
             from ..core import memguard as MG
@@ -215,6 +245,20 @@ class _MarksReader:
         return ok, rf
 
 
+def _again(fn, cancel=None):
+    """fn(), again (memguard.RETRIES times, after a short wait) when memory ran out or a frame of the original was not read."""
+    from ..core import memguard as MG
+    for k in range(int(MG.RETRIES) + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if k >= int(MG.RETRIES) or not (MG.on() and MG.is_passing(e)) or (cancel and cancel()):
+                raise
+            print("made again:", repr(e)[:200], flush=True)
+            MG.squeeze()
+            MG.wait_for(MG.LOW_GB, timeout=MG.WAIT_AGAIN_S, cancel=cancel)
+
+
 def _drop_kept(tracker) -> None:
     kept_ = getattr(tracker, "_as_prep", None) if tracker is not None else None
     if kept_ is None:
@@ -243,7 +287,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
         persons = sorted(int(p_.id) for p_ in cut.targets())
         old = AS.load(tracker)
         data, note = old, ""
-        if not AS.current(old, a, b, persons):
+        if not AS.current(old, a, b, persons, cut):
             pf = _proc_format(cut, out)
             from ..retouch import prepcache as PCACHE
             from ..retouch import rawahead as RA
@@ -256,7 +300,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
             keep_w, keep_d = None, ""
             if pc is None and AS_REUSE:
                 try:
-                    keep_d = str(AS.work_dir(tracker) / ("autospots_prep_%d_%x" % (os.getpid(), id(tracker))))
+                    keep_d = str(AS.work_dir(tracker) / ("autospots_prep_%s_%x" % (AS.tag(), id(tracker))))
                     if PCACHE._room(str(Path(keep_d).parent)):
                         keep_w = PCACHE.Writer(keep_d, PCACHE._meta(cut, a, b, "autospots"))
                 except Exception:
@@ -268,13 +312,29 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                 except Exception:
                     ra = None
             keep_off = [False]
+            ra_stat = [None]
+            pw_stat = None
+            if pc is None:
+                # (12/26) the pictures of the people's skin colour models read side by side first, as the render does before it prepares a frame
+                # (engine.prewarm_models, 1.26.3). The look ran before that: the thread that made its first frame read them one after the other,
+                # "40 s a person" (WANNA GO teaser, 4 people, 6 frames: 162 of the look's 173 s, against 43 s for the whole render without the
+                # look; IWALY c057: 118 of 133 s). The same pictures into the same pool: the models are the ones made before
+                try:
+                    from ..core import memguard as MG_
+                    if not MG_.low() and not (cancel and cancel()):
+                        if progress is not None:
+                            progress(0.0, "피부색 모델 준비 중")
+                        pw_stat = RE.prewarm_models(cut, tracker)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
 
             def prep(t_):
                 if pc is not None:
                     ok_, rf_ = pc.get(t_)
                     if ok_:
                         return RE.late(rf_, tracker)
-                rf_ = RE.prepare(cut, tracker, t_)
+                rf_ = _again(lambda: RE.prepare(cut, tracker, t_), cancel)
                 if keep_w is not None and not keep_off[0]:
                     try:
                         keep_w.put(t_, rf_)
@@ -296,7 +356,7 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                 rd.close()
                 if ra is not None:
                     try:
-                        RA.stop_for_render(tracker)
+                        ra_stat[0] = RA.stop_for_render(tracker)
                     except Exception:
                         pass
                 if keep_w is not None:
@@ -309,6 +369,15 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
                         traceback.print_exc()
             if data is None:
                 return [], ""
+            try:
+                # (12/25) how the frames were made, kept with the look's times: made ahead in threads (hit), in line (miss), not made ahead for
+                # want of memory (held) or for an error (failed). WANNA GO teaser: 173 s of preparing for 6 frames the render alone made in 40
+                data.setdefault("timing", {})["ahead"] = ra_stat[0] if ra_stat[0] is not None else "none"
+                if pw_stat is not None:
+                    data["timing"]["prewarm"] = pw_stat      # (12/26: the pictures of the skin colour models read first; frames, seconds)
+                data["made_from"] = AS.made_from(cut)
+            except Exception:
+                pass
             data = AS.keep_choices(old, data)
             note = "자동 잡티: %d곳 찾음 (%.0f초)" % (len(data["tracks"]), data.get("seconds", 0))
             try:
@@ -325,16 +394,44 @@ def _auto_spots(cut: Cut, tracker, out: OutputSettings, progress: Progress = Non
         return [], "자동 잡티: 찾지 못해 건너뜀 (" + str(e)[:120] + ")"
 
 
-def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progress: Progress = None,
-               cancel: Optional[Callable[[], bool]] = None, ext_writer=None,
-               preview: Optional[Callable[[int, np.ndarray], None]] = None) -> RenderReport:
-    """ext_writer: write the frames into this (an edited timeline's output) instead of a file of its own;
-    it is neither closed nor aborted here, and no mattes are written.
-    preview(frame, rgb): about once a second, a small picture of the frame just written."""
-    rep = RenderReport()
-    t_start = time.time()
-    from ..core import perf as _PF
-    clock = _PF.StageClock()
+def _memory_start(cut: Cut, W: int, H: int, warn: List[str], low_now: Callable[[str], None]) -> None:
+    """The measure of memory a render starts with (12/05, core.memguard): low mode (low_now(reason)) when one frame's work does not fit what is
+    free, fewer side by side (reduced) when a render at full width would not fit; said in warn.
+
+    graded (j3039b: low mode from 5 GB free took 2.4x the time, where fewer side by side was enough): under need_low one at a time
+    everywhere; between need_low and need_full fewer side by side (perf: people by the memory free, no masks side by side under
+    TIGHT_GB, nothing made ahead, the gate's frames by its room), said once; above it as before.
+
+    (12/26) Taken before the look for spots too (render_cut): the look prepares every frame as the render does, and since it came (1.39.0)
+    it did so before this measure, at full width whatever was free (j3039b/j3040b: 8 GB free went to 0.04 GB with 4 people side by side and
+    5 frames made ahead). The render's own measure after the look stands as it was; what was decided before it is not said twice."""
+    from ..core import memguard as MG
+    if not MG.on():
+        return
+    people_ = sum(1 for p_ in cut.targets()) or 1
+    free0 = MG.free_gb()
+    need_full = 4.0 + 0.4 * people_ + 0.42 * W * H / 1e6     # (perf.FrameGate: what a render holds between frames and a frame on the whole picture)
+    need_low = MG.LOW_START_GB + 0.25 * people_ + 0.06 * W * H / 1e6
+    if MG.low():
+        low_now(MG.why() or "저메모리 모드 (DIAP_LOW_MEMORY)")
+    elif 0 <= free0 < need_low:
+        low_now(f"남은 메모리 {free0:.1f} GB")
+    elif 0 <= free0 < need_full:
+        said = MG.reduced()
+        MG.set_reduced(True)
+        MG.squeeze()                     # (the decoded frames' cache small: room for a second frame retouched at once)
+        if not said:
+            warn.append(f"메모리 부족 대응: 남은 메모리 {free0:.1f} GB → 동시 처리를 줄이고 미리 만들기 끔 (결과는 같음)")
+
+
+def _layers_ready(cut: Cut, tracker, progress: Progress = None, cancel: Optional[Callable[[], bool]] = None) -> List[str]:
+    """What a frame's preparation reads beside the tracks, made where the cut has none yet: the face layer, the look for skin-coloured clothes, the
+    part layer. Returns the lines for the report.
+
+    (12/25) Called before the look for spots too: that look prepares every frame of the range and the render takes those frames as they are
+    (AS_REUSE). It ran before these layers were made, so the first render of a cut that had none prepared its frames without them (other masks
+    than every render after it, and than the delivery's), and said that the layer had been made."""
+    warn: List[str] = []
     # the face layer (parsing, steady skin colour) for cuts analysed before it existed
     try:
         from ..track import facelayer as FL, faceparse as FP
@@ -354,14 +451,14 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             if need_:
                 miss_ = SC.models_missing()
                 if miss_:
-                    rep.warnings.append("몸 피부: SAM 3.1 모델이 없어 피부색 옷 확인을 건너뛰고 몸 파서의 구분만으로 "
+                    warn.append("몸 피부: SAM 3.1 모델이 없어 피부색 옷 확인을 건너뛰고 몸 파서의 구분만으로 "
                                         "보정했습니다 (설정 > 모델 관리)")
                 else:
                     SC.run(tracker, need_, (lambda f, m: progress(0.0, m)) if progress else None, cancel)
     except Exception as e:
         import traceback
         traceback.print_exc()
-        rep.warnings.append("몸 피부: 피부색 옷을 확인하지 못해 몸 파서의 구분만으로 보정했습니다 (" + str(e)[:140] + ")")
+        warn.append("몸 피부: 피부색 옷을 확인하지 못해 몸 파서의 구분만으로 보정했습니다 (" + str(e)[:140] + ")")
     # (12/04, 1.30.0) a cut whose constants use the part layer (PART_MASKS) and has none (a new project, or one made by a job that kept it
     # elsewhere): before, the render went on with the old masks and said nothing. Now the layer is made first, the work range's frames and
     # the targets only, faces without landmarks too when PART_FREE is on; with SAM 3.1 missing, it is said
@@ -376,19 +473,38 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             miss_ = [] if not PLY.has(tracker) else PLY.missing(tracker, tg_, range(a_, b_))
             if not PLY.has(tracker) or miss_:
                 if not PLY.can_build():
-                    rep.warnings.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
+                    warn.append("부위 레이어: SAM 3.1 모델이 없어 부위 레이어 없이 렌더했습니다. 납품 때와 마스크가 다를 수 있습니다 (설정 > 모델 관리)")
                 else:
                     if miss_:
-                        rep.warnings.append("부위 레이어: 비어 있거나 손상된 %d곳을 채움" % len(miss_))
+                        warn.append("부위 레이어: 비어 있거나 손상된 %d곳을 채움" % len(miss_))
                     r_ = PLY.build(tracker, (lambda f, m: progress(0.0, m)) if progress else None, cancel, persons=tg_,
                                    frames=sorted({t_ for t_, _ in miss_}) if miss_ else range(a_, b_),
                                    free=getattr(RE, "PART_FREE", None) is not None)
                     if r_ is None and not (cancel and cancel()):
-                        rep.warnings.append("부위 레이어를 만들지 못했습니다. 부위 레이어 없이 렌더했습니다")
+                        warn.append("부위 레이어를 만들지 못했습니다. 부위 레이어 없이 렌더했습니다")
     except Exception as e:
         import traceback
         traceback.print_exc()
-        rep.warnings.append("부위 레이어: 만들지 못해 레이어 없이 렌더했습니다 (" + str(e)[:140] + ")")
+        warn.append("부위 레이어: 만들지 못해 레이어 없이 렌더했습니다 (" + str(e)[:140] + ")")
+    return warn
+
+
+def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progress: Progress = None,
+               cancel: Optional[Callable[[], bool]] = None, ext_writer=None,
+               preview: Optional[Callable[[int, np.ndarray], None]] = None) -> RenderReport:
+    """ext_writer: write the frames into this (an edited timeline's output) instead of a file of its own;
+    it is neither closed nor aborted here, and no mattes are written.
+    preview(frame, rgb): about once a second, a small picture of the frame just written."""
+    rep = RenderReport()
+    t_start = time.time()
+    from ..core import perf as _PF
+    clock = _PF.StageClock()
+    # (made by render_cut before the look for spots as a rule, which says so on the tracker: not looked through a second time then, a part
+    # layer's every frame is asked for on the NAS)
+    if (getattr(tracker, "__dict__", None) or {}).pop("_layers_ready_for", None) != (id(cut), tuple(cut.work_range)):
+        for w_ in _layers_ready(cut, tracker, progress, cancel):
+            if w_ not in rep.warnings:
+                rep.warnings.append(w_)
     info = cut.info
     a, b = cut.work_range
     n = b - a
@@ -578,21 +694,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             RA.stop_for_render(tracker)      # (frames made ahead hold memory; made in line from here)
         MG.squeeze()
 
-    if MG.on():
-        free0 = MG.free_gb()
-        # graded (j3039b: low mode from 5 GB free took 2.4x the time, where fewer side by side was enough): under need_low one at a time
-        # everywhere; between need_low and need_full fewer side by side (perf: people by the memory free, no masks side by side under
-        # TIGHT_GB, nothing made ahead, the gate's frames by its room), said once; above it as before
-        need_full = 4.0 + 0.4 * people_ + 0.42 * W * H / 1e6     # (perf.FrameGate: what a render holds between frames and a frame on the whole picture)
-        need_low = MG.LOW_START_GB + 0.25 * people_ + 0.06 * W * H / 1e6
-        if MG.low():
-            low_now(MG.why() or "저메모리 모드 (DIAP_LOW_MEMORY)")
-        elif 0 <= free0 < need_low:
-            low_now(f"남은 메모리 {free0:.1f} GB")
-        elif 0 <= free0 < need_full:
-            MG.set_reduced(True)
-            MG.squeeze()                     # (the decoded frames' cache small: room for a second frame retouched at once)
-            rep.warnings.append(f"메모리 부족 대응: 남은 메모리 {free0:.1f} GB → 동시 처리를 줄이고 미리 만들기 끔 (결과는 같음)")
+    _memory_start(cut, W, H, rep.warnings, low_now)
 
     # (12/07, 지시서 §4-3) the skin colour models' pictures read ahead (engine.prewarm_models) after the saved analysis is looked for and the
     # memory's measure is taken: a render from a complete saved analysis makes no model (a frame it misses makes its own as ever), and the
@@ -616,9 +718,17 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
             try:
                 return fn()
             except Exception as e:
-                if not (MG.on() and MG.is_oom(e)) or tries >= MG.RETRIES or (cancel and cancel()):
+                if not (MG.on() and MG.is_passing(e)) or tries > MG.RETRIES or (cancel and cancel()):
                     raise
                 tries += 1
+                print("frame", t_, "made again:", repr(e)[:200], flush=True)
+                if tries > MG.RETRIES:
+                    MG.strict_off_for_good()     # (the last time: a stage that fails is left out as outside a render, and the report says so)
+                    continue
+                if not MG.is_oom(e):             # (the original not read, after the reader's own tries: core.media.READ_AGAIN)
+                    mg_["read"] = mg_.get("read", 0) + 1
+                    time.sleep(1.0)
+                    continue
                 mg_["oom"] += 1
                 low_now(f"프레임 {t_}에서 메모리 부족")
                 MG.wait_for(MG.LOW_GB, timeout=MG.WAIT_S if not mg_["waited"] else MG.WAIT_AGAIN_S, tell=tell, cancel=cancel)
@@ -648,7 +758,7 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     # (the knee look takes its frames from the saved analysis too: what it does to them, the knees' strength through time, is done as ever)
     knee_look = None
     if parallel and n_workers > 1 and getattr(RE.BTN, "KNEE_ENV", False):
-        knee_look = RE.KneeLook(prep_frame, lambda t_: F.build_input(cut, tracker, t_), prep_lock, a, b, tracker.proxy)
+        knee_look = RE.KneeLook(lambda t_: with_retry(t_, lambda: prep_frame(t_)), lambda t_: F.build_input(cut, tracker, t_), prep_lock, a, b, tracker.proxy)
 
     # the raw frames (each frame's masks on their own, most of the serial stage) made ahead in helper processes when the environment asks for them
     # (CONTOUR_RAW_PROCS): retouch.rawpool. What a frame gets is the same; a frame no helper made is made here as before.
@@ -707,14 +817,21 @@ def _render_cut(project: Project, cut: Cut, tracker, out: OutputSettings, progre
     steadier = TM.Steadier(subs, maxv) if TM.STEADY else None
     held_fr = {}
 
+    knee_got = {}
+
     def process(t_, planes_):
         with gate.frame(t_):
-            return with_retry(t_, lambda: _process(t_, planes_))
+            try:
+                return with_retry(t_, lambda: _process(t_, planes_))
+            finally:
+                knee_got.pop(t_, None)
 
     def _process(t_, planes_):
         t_p = time.perf_counter()
         if knee_look is not None:
-            rf_, fi_ = knee_look.get(t_)
+            if t_ not in knee_got:             # (handed on once: a frame made again takes what it was given)
+                knee_got[t_] = knee_look.get(t_)
+            rf_, fi_ = knee_got[t_]
         elif pc_reader is not None:
             ok_, rf_ = pc_reader.get(t_)       # (read and unpacked side by side: the folder is not the tracker)
             if ok_:

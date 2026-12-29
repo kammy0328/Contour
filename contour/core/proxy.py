@@ -77,7 +77,14 @@ class _FrameFile:
             if self._f is None:
                 self._f = open(self.path, "rb", buffering=0)
             self._f.seek(int(i) * self.nbytes)
-            n = self._f.readinto(memoryview(a).cast("B"))
+            # (12/26) read to the frame's end: a read may give less than was asked for with more to come (a network drive); one call was made
+            # and a short answer taken for a failed read, tried again by the callers after their waits
+            v, n = memoryview(a).cast("B"), 0
+            while n < self.nbytes:
+                k = self._f.readinto(v[n:])
+                if not k:
+                    break
+                n += k
         if n != self.nbytes:
             raise OSError(f"{self.path.name}: frame {i}: {n} of {self.nbytes} bytes")
         return a
@@ -97,6 +104,179 @@ class _FrameFile:
         except Exception:
             pass
 
+
+
+class _Rows:
+    """Frame t of a FrameArray, read when a piece of it is asked for, and only the rows of the piece."""
+
+    def __init__(self, arr: "FrameArray", t: int):
+        self._arr, self._t = arr, arr._at(t)
+        self.shape, self.dtype, self.ndim = arr.frame_shape, arr.dtype, len(arr.frame_shape)
+
+    def __array__(self, dtype=None, copy=None):
+        a = self._arr[self._t]
+        return a if dtype is None else a.astype(dtype, copy=False)
+
+    def __getitem__(self, k):
+        r, rest = (k[0], k[1:]) if isinstance(k, tuple) else (k, ())
+        if not isinstance(r, slice) or r.step not in (None, 1):
+            return np.asarray(self)[k]
+        y0, y1, _ = r.indices(self.shape[0])
+        a = self._arr._read(self._t, y0, max(y0, y1))
+        return a[(slice(None),) + rest] if rest else a
+
+
+class FrameArray:
+    """An array of frames in a raw file, read and written with plain reads and writes: what np.memmap(path, dtype, mode, shape) gave (x[t],
+    x[t, y0:y1, x0:x1], x[t] = ..., flush), without a memory map. 12/25: a render on the PC ended without a word three times (0xC0000006, the
+    look for spots with its frames' brightness mapped in a file on the NAS); see _FrameFile. A read or write that fails is tried again on a new
+    handle and then raises OSError, which can be handled. mode: "w+" a new file of zeros, "r+" the file there is, "r" the same to read only.
+    What x[t] gives is a copy: a change to it is written by x[t] = ... only."""
+
+    def __init__(self, path, dtype=np.uint8, mode: str = "r+", shape=()):
+        import threading
+        self.path, self.dtype, self.mode = Path(path), np.dtype(dtype), mode
+        self.shape = tuple(int(v) for v in shape)
+        self.frame_shape = self.shape[1:]
+        self.nbytes = int(np.prod(self.frame_shape, dtype=np.int64)) * self.dtype.itemsize
+        self._lock = threading.RLock()                  # (writes one after the other; the handles' list)
+        self._tl, self._all, self._gen = threading.local(), [], 0
+        if mode == "w+":
+            with open(self.path, "wb") as f:
+                f.truncate(self.shape[0] * self.nbytes)
+        elif self.path.stat().st_size < self.shape[0] * self.nbytes:
+            raise ValueError(f"{self.path.name}: shorter than {self.shape[0]} frames")
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def _at(self, t: int) -> int:
+        t = int(t)
+        if t < 0:
+            t += self.shape[0]
+        if not 0 <= t < self.shape[0]:
+            raise IndexError(t)
+        return t
+
+    def _do(self, what):
+        # (12/26) a handle a thread: the seeds of the look for spots are followed by four threads at once, each reading pieces of frames; with
+        # one handle they read one after the other (a memory map, which this class replaced, let them read side by side)
+        tl = self._tl
+        for k in range(len(AGAIN) + 1):
+            f = None
+            try:
+                f = getattr(tl, "f", None)
+                if f is None or getattr(tl, "gen", -1) != self._gen:
+                    f = open(self.path, "rb" if self.mode == "r" else "r+b", buffering=0)
+                    with self._lock:
+                        gen = self._gen
+                        self._all.append(f)
+                    tl.f, tl.gen = f, gen
+                return what(f)
+            except OSError:
+                tl.f = None
+                try:
+                    if f is not None:
+                        f.close()
+                except OSError:
+                    pass
+                if k == len(AGAIN):
+                    raise
+                time.sleep(AGAIN[k])
+
+    def _read(self, t: int, y0: int = 0, y1: Optional[int] = None) -> np.ndarray:
+        """Frame t, or its rows y0..y1-1."""
+        if y1 is None:
+            shape, at, want = self.frame_shape, t * self.nbytes, self.nbytes
+        else:
+            row = self.nbytes // max(1, self.frame_shape[0])
+            shape, at, want = (y1 - y0,) + self.frame_shape[1:], t * self.nbytes + y0 * row, (y1 - y0) * row
+        a = np.empty(shape, self.dtype)
+        if not want:
+            return a
+        v = memoryview(a).cast("B")
+
+        def go(f):
+            f.seek(at)
+            n = 0
+            while n < want:
+                k = f.readinto(v[n:])
+                if not k:
+                    raise OSError(f"{self.path.name}: frame {t}: {n} of {want} bytes")
+                n += k
+        self._do(go)
+        return a
+
+    def frame(self, t: int) -> _Rows:
+        """Frame t to look at pieces of: only the rows asked for are read."""
+        return _Rows(self, t)
+
+    def _write(self, t: int, a: np.ndarray) -> None:
+        v = memoryview(np.ascontiguousarray(a)).cast("B")
+
+        def go(f):
+            f.seek(t * self.nbytes)
+            n = 0
+            while n < self.nbytes:
+                n += f.write(v[n:]) or 0
+        self._do(go)
+
+    def __getitem__(self, k):
+        t, rest = (k[0], k[1:]) if isinstance(k, tuple) else (k, ())
+        if isinstance(t, slice):
+            a = np.stack([self._read(i) for i in range(*t.indices(self.shape[0]))]) if len(range(*t.indices(self.shape[0]))) \
+                else np.empty((0,) + self.frame_shape, self.dtype)
+            return a[(slice(None),) + rest] if rest else a
+        a = self._read(self._at(t))
+        return a[rest] if rest else a
+
+    def __setitem__(self, k, value) -> None:
+        t, rest = (k[0], k[1:]) if isinstance(k, tuple) else (k, ())
+        with self._lock:
+            many = isinstance(t, slice)
+            ts = list(range(*t.indices(self.shape[0]))) if many else [self._at(t)]
+            if many and rest:
+                # (12/26) a piece of each frame of a stretch (x[2:5, 10:20] = ...): the stretch read, set as an array is set, written back. No
+                # caller does this (they write whole frames, one at a time); before, a value a frame raised ValueError here where np.memmap took it
+                block = np.stack([self._read(i) for i in ts]) if ts else np.empty((0,) + self.frame_shape, self.dtype)
+                block[(slice(None),) + rest] = value
+                for j, i in enumerate(ts):
+                    self._write(i, block[j])
+                return
+            each = many and np.ndim(value) >= len(self.shape)            # (a stretch of frames: one after the other)
+            if each and len(value) not in (1, len(ts)):
+                raise ValueError(f"{len(value)} frames for {len(ts)}")
+            for j, i in enumerate(ts):
+                v = value[j if len(value) > 1 else 0] if each else value
+                if rest:
+                    a = self._read(i)
+                    a[rest] = v
+                else:
+                    a = np.empty(self.frame_shape, self.dtype)
+                    a[...] = v
+                self._write(i, a)
+
+    def flush(self) -> None:
+        pass                                # (written without a buffer: nothing waits to be flushed)
+
+    def close(self) -> None:
+        with self._lock:
+            fs, self._all = self._all, []
+            self._gen += 1                  # (a thread that reads after this opens the file anew)
+        for f in fs:
+            try:
+                f.close()
+            except OSError:
+                pass
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+AGAIN = (0.2, 1.0, 3.0)            # seconds before a read or write of FrameArray is tried again
 
 
 class Proxy:
@@ -126,7 +306,7 @@ class Proxy:
             self.path = self.dir / f"proxy_{self.w}x{self.h}.u8"
         self.sx = self.w / info.width
         self.sy = self.h / info.height
-        self._mm: Optional[np.memmap] = None
+        self._mm: Optional[_FrameFile] = None
         self._gray_cache: dict = {}
 
     def _shared(self) -> Optional[dict]:
@@ -198,6 +378,7 @@ class Proxy:
     # ------------------------------------------------------------------ access
     def frame(self, i: int) -> np.ndarray:
         i = int(np.clip(i, 0, self.n - 1)) + self.offset
+        err = None
         for k in range(3):
             self.open()
             mm = self._mm
@@ -205,9 +386,14 @@ class Proxy:
                 break
             try:
                 return mm.read(i)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e_:
                 self._mm = None             # (a read that failed: a new handle, then black after three tries)
+                err = e_
                 time.sleep(0.05 * (k + 1))
+        if err is not None:
+            # (12/25) in a render: the frame again (memguard.lost), not its masks made from a black picture without a word
+            from . import memguard as MG
+            MG.lost("프록시 프레임 %d" % i, err)
         return np.zeros((self.h, self.w, 3), np.uint8)
 
     def gray(self, i: int) -> np.ndarray:
@@ -246,7 +432,7 @@ class Proxy:
         self.close()
         self.dir.mkdir(parents=True, exist_ok=True)
         ensure_space(self.path, self.n * self.h * self.w * 3, "프록시")
-        mm = np.memmap(self.path, dtype=np.uint8, mode="w+", shape=(self.n, self.h, self.w, 3))
+        mm = FrameArray(self.path, dtype=np.uint8, mode="w+", shape=(self.n, self.h, self.w, 3))
         pf = "gbrpf32le" if self.info.is_float else "rgb48le"
         meta = {"w": self.w, "h": self.h, "n": self.n, "view": vs.key(), "complete": False, "sig": self._source_sig(),
                 "built": time.time()}
@@ -340,10 +526,10 @@ class MatteStore:
     def exists(self) -> bool:
         return self.path.exists() and self.path.stat().st_size == self.n * self.w * self.h
 
-    def create(self) -> np.memmap:
+    def create(self) -> "FrameArray":
         self._mm = None
         ensure_space(self.path, self.n * self.h * self.w, "인물 매트")
-        return np.memmap(self.path, dtype=np.uint8, mode="w+", shape=(self.n, self.h, self.w))
+        return FrameArray(self.path, dtype=np.uint8, mode="w+", shape=(self.n, self.h, self.w))
 
     def get(self, i: int) -> Optional[np.ndarray]:
         """Frame i, or None (no store, or it could not be read). The file's size is checked when it is opened, not on
@@ -354,20 +540,33 @@ class MatteStore:
                 return None
             mm = self._mm = _FrameFile(self.path, (self.h, self.w))
         try:
-            return mm.read(int(np.clip(i, 0, self.n - 1)))
-        except (OSError, ValueError):
+            from . import memguard as MG
+            # (12/25) read again when the disk or the network fails; in a render the frame is then made again, not made without the matte
+            def rd():
+                f_ = self._mm
+                if f_ is None:
+                    f_ = self._mm = _FrameFile(self.path, (self.h, self.w))
+                try:
+                    return f_.read(int(np.clip(i, 0, self.n - 1)))
+                except (OSError, ValueError):
+                    self._mm = None         # (a new handle for the next try)
+                    raise
+            return MG.read_again(rd, "%s 프레임 %d" % (self.path.name, i))
+        except (OSError, ValueError) as e_:
             self._mm = None
+            if type(e_).__name__ == "FrameError":
+                raise
             return None
 
     def close(self):
         self._mm = None
 
-    def open_rw(self) -> np.memmap:
+    def open_rw(self) -> "FrameArray":
         """Write access to an existing store (creates it when missing)."""
         self._mm = None
         if not self.exists():
             return self.create()
-        return np.memmap(self.path, dtype=np.uint8, mode="r+", shape=(self.n, self.h, self.w))
+        return FrameArray(self.path, dtype=np.uint8, mode="r+", shape=(self.n, self.h, self.w))
 
     def remove(self) -> None:
         self._mm = None
@@ -383,14 +582,14 @@ class MatteStore:
     def tmp_path(self) -> Path:
         return self.path.with_name(self.path.name + ".tmp")
 
-    def open_tmp(self) -> np.memmap:
+    def open_tmp(self) -> "FrameArray":
         """A writable copy of the store (empty when there is none) next to it; the store in use is not touched."""
         import shutil
         ensure_space(self.tmp_path, self.n * self.h * self.w, "옷 영역")
         if self.exists():
             shutil.copyfile(self.path, self.tmp_path)
-            return np.memmap(self.tmp_path, dtype=np.uint8, mode="r+", shape=(self.n, self.h, self.w))
-        return np.memmap(self.tmp_path, dtype=np.uint8, mode="w+", shape=(self.n, self.h, self.w))
+            return FrameArray(self.tmp_path, dtype=np.uint8, mode="r+", shape=(self.n, self.h, self.w))
+        return FrameArray(self.tmp_path, dtype=np.uint8, mode="w+", shape=(self.n, self.h, self.w))
 
     def commit_tmp(self) -> None:
         """The finished copy replaces the store in use (retried while a reader on Windows still has it mapped)."""

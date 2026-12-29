@@ -25,6 +25,7 @@ from typing import Callable, Dict, List, Optional
 
 import cv2
 import numpy as np
+from ..core.memguard import up as _up
 
 AUTO_SPOTS = True           # look for and follow the spots before a render (False: as before). (12/20: on by default, the user: "기본값 당연히 켜기")
 VERSION = 19
@@ -94,6 +95,30 @@ WORK_WIDTH = 2000           # the score maps of wider pictures are looked at hal
                             # (followed at half size on beep c038 the places lay 15..20 px off the pimple, which stayed: j3164a, 12/16)
 
 
+def tag() -> str:
+    """This computer's name and this program's number, for the names of what the look writes while it runs (letters and digits, then the number)."""
+    import platform
+    import re
+    host = re.sub(r"[^A-Za-z0-9]", "", platform.node() or "")[:24] or "pc"
+    return "%s_%d" % (host, os.getpid())
+
+
+def _left_behind(name: str) -> bool:
+    """name is a file or folder of this module's (autospots_y_<computer>_<pid>_..., autospots_prep_<computer>_<pid>_...) written on this
+    computer by a program that no longer runs. A name of another computer's (a temporary folder on a shared drive) or without a computer's
+    name (written before 12/26) is not judged here: it goes a day on."""
+    import re
+    m = re.match(r"autospots_(?:y|prep)_([A-Za-z0-9]+)_(\d+)_", name)
+    if not m or (m.group(1) + "_" + m.group(2)) == tag() or m.group(1) != tag().rsplit("_", 1)[0]:
+        return False
+    try:
+        from ..track.matte_rev import _alive
+        return not _alive(int(m.group(2)))
+    except Exception:
+        _up()
+        return False
+
+
 def work_dir(tracker, need_bytes: int = 0) -> Path:
     """(12/20) Where the look keeps what it writes while it runs (the frames' brightness, the frames it prepares for the render): the computer's
     own temporary folder when it has room for it and a margin (a project on the NAS: 17 MB a 4K frame written over the network and read back),
@@ -106,13 +131,17 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
         now = time.time()
         for f in d.iterdir():                  # (what a render that stopped halfway left there, a day on)
             try:
-                if now - f.stat().st_mtime > 86400:
+                # (12/25) at once when the program that wrote it is gone (its number is in the name): three renders that ended halfway left
+                # 2.4 GB each in the temporary folder for a day
+                if now - f.stat().st_mtime > 86400 or _left_behind(f.name):
                     shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink()
             except Exception:
+                _up()
                 pass
         if shutil.disk_usage(str(d)).free >= int(need_bytes) + WORK_FREE_GB * 2 ** 30:
             return d
     except Exception:
+        _up()
         pass
     return Path(tracker.project.cache_dir(tracker.cut))
 
@@ -132,6 +161,7 @@ def load(tracker) -> Optional[dict]:
         p = path_for(tracker)
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
     except Exception:
+        _up()
         return None
 
 
@@ -142,10 +172,34 @@ def save(tracker, data: dict) -> None:
     tmp.replace(p)
 
 
-def current(data: Optional[dict], a: int, b: int, persons) -> bool:
-    """data was made for this range, these people and these settings (a choice set by the operator is kept by the caller)."""
-    return bool(data) and data.get("range") == [int(a), int(b)] and sorted(data.get("persons", [])) == sorted(int(p) for p in persons) \
+def made_from(cut) -> dict:
+    """What a look's spots hold for beside its range and people: the cut's analysis (a new one may number the people otherwise and moves the
+    landmarks the spots were found by) and the picture's file."""
+    src = ""
+    try:
+        info = cut.info
+        st = os.stat(info.path if info.kind == "video" else info.seq_pattern % info.seq_start)
+        src = "%d:%d" % (st.st_size, int(st.st_mtime))
+    except Exception:
+        _up()
+        src = ""
+    return dict(analysis=int(getattr(cut, "analysis_version", 0) or 0), source=src)
+
+
+def current(data: Optional[dict], a: int, b: int, persons, cut=None) -> bool:
+    """data was made for this range, these people and these settings (a choice set by the operator is kept by the caller).
+
+    (12/25) and, with cut, for this analysis and this file of the picture: a cut analysed again, or its picture replaced by another grade,
+    kept the spots of before (on the people as they were numbered then). A look saved before this says neither and counts as current; a file
+    that cannot be asked now (the NAS) does not make it old."""
+    ok = bool(data) and data.get("range") == [int(a), int(b)] and sorted(data.get("persons", [])) == sorted(int(p) for p in persons) \
         and data.get("settings") == settings()
+    if not ok or cut is None or "made_from" not in data:
+        return ok
+    was, now = data.get("made_from") or {}, made_from(cut)
+    if was.get("analysis") != now["analysis"]:
+        return False
+    return not (was.get("source") and now["source"] and was["source"] != now["source"])
 
 
 def _wf(L) -> float:
@@ -154,6 +208,7 @@ def _wf(L) -> float:
         if L.shape[0] >= 17 and np.isfinite(L[[0, 16], :2]).all():
             return float(np.hypot(*(L[16, :2] - L[0, :2])))
     except Exception:
+        _up()
         pass
     return 0.0
 
@@ -164,6 +219,27 @@ def _luma(planes, pix_fmt: str) -> np.ndarray:
     # planar rgb (gbrp...): green, blue, red
     g, b_, r = (np.asarray(planes[i], np.float32) for i in range(3))
     return 0.7152 * g + 0.0722 * b_ + 0.2126 * r
+
+
+Y_RAM_GB = 2.0          # the frames' brightness in memory up to this (120 frames of 4K) ...
+RAM_LEFT_GB = 6.0       # ... with this much of the computer's memory still free after it
+
+
+def _fits(need_bytes: int) -> bool:
+    if not Y_RAM_GB or need_bytes > Y_RAM_GB * 2 ** 30:
+        return False
+    try:
+        from ..core import memguard as MG
+        # (12/26) not when the render started short of memory (render._memory_start, taken before the look since 12/26: low, or fewer side by
+        # side): RAM_LEFT_GB is one number for every picture, and a 4K frame with four people wants 9.6 GB free to run at full width; with
+        # 8 GB free the look took 2 GB more for its frames' brightness from a render that was already holding back. The file as before
+        if MG.low() or MG.reduced():
+            return False
+        f = MG.free_gb()
+    except Exception:
+        _up()
+        return False
+    return f >= 0 and f - need_bytes / 2 ** 30 >= RAM_LEFT_GB
 
 
 def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, a: int, b: int, prep: Callable[[int], object],
@@ -180,8 +256,15 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     # the frames' brightness at their own size, kept in a file beside the analysis while the spots are followed (a long 4K cut does not fit
     # in memory) and removed after
     n = b - a
-    tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%d_%x.tmp" % (os.getpid(), id(tracker)))
-    mm = np.memmap(str(tmp), dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
+    # (12/25) kept in memory where there is plenty (Y_RAM_GB at most, and RAM_LEFT_GB left free after it): no file, a project on the NAS reads
+    # nothing back over the network
+    tmp = None
+    if _fits(max(1, n) * H * W * 2):
+        mm = np.zeros((max(1, n), H, W), np.uint16)
+    else:
+        tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%s_%x.tmp" % (tag(), id(tracker)))
+        from ..core.proxy import FrameArray
+        mm = FrameArray(tmp, dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
     got = 0
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
@@ -197,14 +280,16 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             layer = FL.load(tracker)
             maxv = float(MD.plane_layout(pix_fmt, W, H).max_value)
         except Exception:
+            _up()
             layer = None
     def chroma(pl_, k):
         c = np.asarray(pl_[k], np.float32)
         return cv2.resize(c, (ws, hs), interpolation=cv2.INTER_AREA) if c.shape != (hs, ws) else c
     for t in range(a, b):
         if cancel and cancel():
-            del mm
-            tmp.unlink(missing_ok=True)
+            if tmp is not None:
+                mm.close()
+                tmp.unlink(missing_ok=True)
             return None
         tr0_ = time.time()
         pl_ = read_planes()
@@ -251,6 +336,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                             ps_ = float(win_.mean()) if win_.size else -1.0
                         lids.setdefault((pid_, t), []).append((float(f_["x"]), float(f_["y"]), float(f_["depth"]), float(f_["red"]), ps_))
             except Exception:
+                _up()
                 import traceback
                 traceback.print_exc()
             lid_sec[0] += time.time() - tl0_
@@ -271,6 +357,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             try:
                 sk = cv2.resize(np.asarray(RE._mask_unpack(j.masks["skinx"]), np.float32), (ws, hs), interpolation=cv2.INTER_LINEAR)
             except Exception:
+                _up()
                 sk = None
             mole = pm.get("mole")
             skin_c = None
@@ -282,6 +369,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 Lf = np.asarray(st.face[st.index(pid), t], np.float32)[:, :2] * s
                 fz = DT_.fold_zone(Lf, (hs, ws), wf) if np.isfinite(Lf[[8, 27, 30, 31, 35, 48, 54, 57]]).all() else None
             except Exception:
+                _up()
                 fz = None
             r_sk, r_cl, r_mo = max(3, int(SKIN_REACH * wf)), max(3, int(0.045 * wf)), max(3, int(0.02 * wf))
             out = []
@@ -310,16 +398,26 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         tm_["peaks"] += time.time() - tk0_
     b_ = a + got
     tf0_ = time.time()
-    mm.flush()
+    if tmp is not None:
+        mm.flush()
+    lv_: Dict[int, float] = {}
+
+    def level(q):
+        if q not in lv_:
+            lv_[q] = MT.top_level(mm[q - a])
+        return lv_[q]
     tracks: List[dict] = []
     dropped: List[dict] = []
 
     def frame_y(q):
-        return mm[q - a] if a <= q < b_ else None
+        if not a <= q < b_:
+            return None
+        return mm[q - a] if tmp is None else mm.frame(q - a)        # (from the file: only the rows of the piece looked at)
     for pid in sorted(persons):
         try:
             i0 = st.index(pid)
         except Exception:
+            _up()
             continue
 
         def lm(t, i0=i0):
@@ -327,6 +425,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 L = np.asarray(st.face[i0, t], np.float64)[:, :2]
                 return L if np.isfinite(L).all() else None
             except Exception:
+                _up()
                 return None
         # (the peaks' places in source px)
         seeds = sorted(((p[2], t, (p[0] / s, p[1] / s) + tuple(p[2:])) for (q, t), ps in peaks.items() if q == pid for p in ps if lm(t) is not None),
@@ -341,7 +440,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             return bool(SEEN_SKIP and any(str(t) in sp_ and np.hypot(sp_[str(t)][0] - p[0], sp_[str(t)][1] - p[1]) < near_ for sp_ in seen_.get(pid, [])))
 
         def fol(t, p, lm=lm):
-            return _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
+            return _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1, level=level), lm, t)
         # (12/23) the seeds' following done ahead, side by side (FOLLOW_THREADS): a path depends on its seed alone, so the same paths come out as
         # one after the other; a seed taken meanwhile by a track is not used (its following is thrown away)
         pool_ = futs_ = None
@@ -455,11 +554,15 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             if pool_ is not None:
                 pool_.shutdown(wait=True, cancel_futures=True)
     if LID_AUTO and lids:
-        _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel)
-    del mm
+        _lid_tracks(st, lids, frame_y, a, b_, tracks, dropped, cancel, level)
+    if tmp is not None:
+        mm.close()
+    mm = None
     try:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     except Exception:
+        _up()
         pass
     for k, tr in enumerate(tracks):
         tr["id"] = "auto%d" % k
@@ -472,7 +575,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
                 timing=dict({k: round(v, 1) for k, v in tm_.items()}, follow=round(time.time() - tf0_, 1), frames=int(got)), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
 
 
-def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None) -> None:
+def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None, level=None) -> None:
     """(LID_AUTO) the lids' red spots followed through the shot; those to take out added to tracks (kind "lid"), the others' reasons to
     dropped."""
     from . import marktrack as MT
@@ -480,6 +583,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
         try:
             i0 = st.index(pid)
         except Exception:
+            _up()
             continue
 
         def lm(t, i0=i0):
@@ -487,6 +591,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
                 L = np.asarray(st.face[i0, t], np.float64)[:, :2]
                 return L if np.isfinite(L).all() else None
             except Exception:
+                _up()
                 return None
         fts = [q for q in range(a, b_) if lm(q) is not None]
         if not fts or float(np.median([_wf(lm(q)) for q in fts])) < LID_WF_MIN:
@@ -550,7 +655,7 @@ def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped:
             if any(str(t) in pth and np.hypot(pth[str(t)][0] - p[0], pth[str(t)][1] - p[1]) < near for pth in seen) or \
                     any(tr["pid"] == pid and str(t) in tr["_p"] and np.hypot(tr["_p"][str(t)][0] - p[0], tr["_p"][str(t)][1] - p[1]) < near for tr in tracks):
                 continue
-            path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1), lm, t)
+            path = _no_jumps(MT.follow(frame_y, lm, t, (float(p[0]), float(p[1])), a, b_ - 1, level=level), lm, t)
             seen.append(path)
             reds, deps, pss, offs = [], [], [], []
             for q, v in path.items():
@@ -706,12 +811,17 @@ def keep_choices(old: Optional[dict], new: dict) -> dict:
     if not old:
         return new
     for tr in new.get("tracks", []):
-        for o in old.get("tracks", []):
-            if o.get("choice") is None or int(o.get("pid", -1)) != int(tr["pid"]):
-                continue
-            q = str(tr["seed"][0])
-            if q in o.get("path", {}) and np.hypot(o["path"][q][0] - tr["path"][q][0], o["path"][q][1] - tr["path"][q][1]) < 24:
-                tr["choice"] = o["choice"]
+        q = str(tr["seed"][0])
+        # (12/26) the same person's first; then by the place alone: since 12/25 a cut analysed again is looked through again, and a new analysis
+        # may number the people otherwise. The choice ("이 잡티는 유지") is of a place in the picture, and went with the old number
+        for same in (True, False):
+            for o in old.get("tracks", []):
+                if o.get("choice") is None or (int(o.get("pid", -1)) == int(tr["pid"])) != same:
+                    continue
+                if q in o.get("path", {}) and np.hypot(o["path"][q][0] - tr["path"][q][0], o["path"][q][1] - tr["path"][q][1]) < 24:
+                    tr["choice"] = o["choice"]
+                    break
+            if tr.get("choice") is not None:
                 break
     return new
 
@@ -741,6 +851,7 @@ def put_marks(cut, tracker, data: dict) -> list:
             pp = cut.params_for(pid)
             i0 = st.index(pid)
         except Exception:
+            _up()
             continue
         old = list(getattr(pp, "face_marks", []) or [])
         add = []

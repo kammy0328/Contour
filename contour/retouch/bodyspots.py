@@ -30,6 +30,7 @@ import cv2
 import numpy as np
 
 from . import detect as DT
+from ..core.memguard import up as _up
 
 # ------------------------------------------------------------------------------------------------- finding
 DET_REF = 240.0             # the body's size (face width) is at most this many pixels on the picture spots are looked for on
@@ -168,6 +169,7 @@ def find(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, region: np.ndarray, ref:
             if nm:
                 maps.update({k: nm[k] for k in ("dark", "red", "bump") if k in nm})
         except Exception:
+            _up()
             pass
     S = np.maximum(maps["dark"], maps["bump"])
     R = maps["red"]

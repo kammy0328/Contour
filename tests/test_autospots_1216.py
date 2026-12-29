@@ -100,6 +100,16 @@ def test_a_mole_is_kept_and_a_choice_wins():
     assert AS.removed(d["tracks"][0])
     new = AS.keep_choices(d, _scan(hair_peak=False, mole=0.9))
     assert new["tracks"][0]["choice"] == "remove"
+    # (12/26) a cut analysed again may number its people otherwise: the choice stays with the place
+    again = _scan(hair_peak=False, mole=0.9)
+    again["tracks"][0]["pid"] = 5
+    assert AS.keep_choices(d, again)["tracks"][0]["choice"] == "remove"
+    # ... and a spot somewhere else takes no choice from it
+    far = _scan(hair_peak=False, mole=0.9)
+    far["tracks"][0]["pid"] = 5
+    for k in far["tracks"][0]["path"]:
+        far["tracks"][0]["path"][k] = [far["tracks"][0]["path"][k][0] + 60, far["tracks"][0]["path"][k][1]]
+    assert AS.keep_choices(d, far)["tracks"][0].get("choice") is None
 
 
 def test_marks_are_put_and_given_back():
@@ -222,6 +232,29 @@ def test_following_side_by_side_and_skipping_dropped_paths_give_the_same_tracks(
     monkeypatch.setattr(AS, "FOLLOW_THREADS", 4)
     monkeypatch.setattr(AS, "SEEN_SKIP", True)
     assert [strip(_scan()), strip(_scan(cloth=True))] == ref
+
+
+def test_the_frames_brightness_in_memory_or_in_the_file_gives_the_same_tracks(monkeypatch):
+    """(12/26) since 12/25 the look keeps the frames' brightness in memory where there is plenty and in a file otherwise (_fits): which one a
+    computer takes is for speed only. No test ran the one in memory on a computer with less than RAM_LEFT_GB free."""
+    def strip(d):
+        return [(tr["pid"], tr["seed"], tr["path"], tr["mole"]) for tr in d["tracks"]]
+    used = []
+    from contour.core import proxy as PX
+
+    class Seen(PX.FrameArray):
+        def __init__(self, *a, **k):
+            used.append("file")
+            super().__init__(*a, **k)
+    monkeypatch.setattr(PX, "FrameArray", Seen)             # (the look takes it from core.proxy when it needs the file)
+    monkeypatch.setattr(AS, "_fits", lambda need: False)
+    in_file = [strip(_scan()), strip(_scan(cloth=True)), strip(_scan(mole=1.0))]
+    assert used, "the look did not use the file"
+    n_file = len(used)
+    monkeypatch.setattr(AS, "_fits", lambda need: True)
+    in_memory = [strip(_scan()), strip(_scan(cloth=True)), strip(_scan(mole=1.0))]
+    assert len(used) == n_file, "the look used the file with room in memory"
+    assert in_memory == in_file and in_file[0]
 
 
 def test_a_side_spot_that_comes_into_view_with_a_turn_is_taken_out(monkeypatch):

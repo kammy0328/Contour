@@ -48,3 +48,101 @@ def test_another_colours_edge_is_no_lid_line():
     w = E._lid_limits(ll, z, cb, z, WF)
     assert float(w[150].max()) < 0.05 and float(w[40].min()) > 0.95
     assert float(E._lid_limits(ll, z, z + 3 / 255.0, z, WF).min()) > 0.99       # what a lid's own line changes by
+
+
+def test_a_strand_from_the_hair_along_the_lid_is_kept():
+    """(12/25, BEEP c084) a dark strand joined to the hair beside the face, along the lid: no lid line. The same line joined to nothing is one"""
+    L = _face()
+    H, W = 700, 700
+    Y = np.full((H, W), 0.5, np.float32)
+    skin = np.ones((H, W), np.float32)
+    eye = L[36:42]
+    y = int(eye[:, 1].max() + 0.08 * WF)
+    x1 = int(eye[:, 0].mean())
+    ll = np.zeros((H, W), np.float32)
+    ll[y - 25:y + 25, int(eye[:, 0].min()) - 20:int(eye[:, 0].max()) + 20] = 1.0
+    line = Y.copy()
+    line[y - 4:y + 5, 60:x1] = 0.22
+    hair = line.copy()
+    hair[:, :62] = 0.05
+    skin[:, :62] = 0.0
+    r = (0, H, 0, W)
+    a = E._lid_hair(hair, skin, L, 1.0, WF, r, ll)
+    assert a is not None and float(a[y, x1 - 20]) > 0.9 and float(a[y + 60, x1 - 20]) < 0.05
+    line[:, :62] = 0.5
+    assert E._lid_hair(line, np.ones_like(skin), L, 1.0, WF, r, ll) is None
+
+
+def test_a_strands_faint_end_is_the_strand():
+    """(12/25, IWALY JM_#4) CREASE_HAIR_TAIL: what goes on from a strand, fainter and as thin, is its end; a line apart from it or a patch is not"""
+    hj = np.zeros((300, 400), bool)
+    hj[100:106, 20:120] = True
+    bn, z = np.zeros((300, 400), np.float32), np.zeros((300, 400), np.uint8)
+    bn[101:104, 120:260] = 0.01                     # its end
+    bn[200:203, 50:300] = 0.01                      # a line apart
+    t = E._strand_tail(hj, bn, z, None, 0.6, 6.0)
+    assert t is not None and t[102, 200] == 1 and t[201, 100] == 0
+    bn[:] = 0
+    bn[90:200, 119:260] = 0.01                      # a patch
+    assert E._strand_tail(hj, bn, z, None, 0.6, 6.0) is None
+
+
+def test_a_line_that_only_touches_a_strand_is_not_its_end():
+    """(12/29, R57: BEEP c046 f5, a neck's line under hair hanging there was kept as that hair's end; 29 cases of the regression set differed
+    from the approved) the end goes on from where the strand stops, the strand's way: a line across it, one that branches off its end, one that
+    meets it in its middle and one that runs back along it are no end."""
+    def strand():
+        hj = np.zeros((400, 500), bool)
+        hj[200:206, 60:200] = True                  # a strand, left to right, ending at x = 200
+        return hj, np.zeros((400, 500), np.float32), np.zeros((400, 500), np.uint8)
+
+    hj, bn, z = strand()
+    bn[201:204, 200:340] = 0.01                     # goes on from its end, its way
+    t = E._strand_tail(hj, bn, z, None, 0.6, 6.0)
+    assert t is not None and t[202, 300] == 1
+
+    hj, bn, z = strand()
+    bn[206:330, 197:200] = 0.01                     # from its end, straight down: a branch
+    assert E._strand_tail(hj, bn, z, None, 0.6, 6.0) is None
+
+    hj, bn, z = strand()
+    bn[60:200, 128:131] = 0.01                      # meets it in its middle, from above
+    assert E._strand_tail(hj, bn, z, None, 0.6, 6.0) is None
+
+    hj, bn, z = strand()
+    cv2.line(bn, (200, 206), (330, 290), 0.01, 3)   # from its end, 33 degrees off
+    assert E._strand_tail(hj, bn, z, None, 0.6, 6.0) is None
+
+    hj, bn, z = strand()
+    cv2.line(bn, (200, 203), (340, 228), 0.01, 3)   # from its end, 10 degrees off: a strand bends
+    t = E._strand_tail(hj, bn, z, None, 0.6, 6.0)
+    assert t is not None and t[215, 270] == 1
+
+    hj, bn, z = strand()
+    bn[206:209, 60:200] = 0.01                      # beside it, all along it
+    assert E._strand_tail(hj, bn, z, None, 0.6, 6.0) is None
+
+
+def test_a_shade_joined_to_something_dark_is_no_strand():
+    """(12/29, R57: BEEP c023 f9, c046 f13, c087 f35: the deep shade at the eye's outer corner, joined to the shaded temple and a cap's shade,
+    was given back as a strand, 14 levels over 1,836 px) the dark mass the line comes from is hair: black, not merely dark."""
+    L = _face()
+    H, W = 700, 700
+    eye = L[36:42]
+    y = int(eye[:, 1].max() + 0.08 * WF)
+    x1 = int(eye[:, 0].mean())
+    ll = np.zeros((H, W), np.float32)
+    ll[y - 25:y + 25, int(eye[:, 0].min()) - 20:int(eye[:, 0].max()) + 20] = 1.0
+    r = (0, H, 0, W)
+
+    def picture(mass):
+        Y = np.full((H, W), 0.5, np.float32)
+        Y[y - 4:y + 5, 60:x1] = 0.22
+        Y[:, :62] = mass
+        skin = np.ones((H, W), np.float32)
+        skin[:, :62] = 0.0
+        return Y, skin
+    Yh, skin = picture(0.05)                        # black hair: 0.10 of the band's skin
+    assert E._lid_hair(Yh, skin, L, 1.0, WF, r, ll) is not None
+    Ys, skin = picture(0.17)                        # a shaded wall or cap: 0.34 of it (0.28 to 0.37 on the three cuts)
+    assert E._lid_hair(Ys, skin, L, 1.0, WF, r, ll) is None

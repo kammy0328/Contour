@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import gc
 import os
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -118,6 +119,92 @@ def is_oom(e: BaseException) -> bool:
     if "bad_alloc" in s or "Unable to allocate" in s:
         return True
     return False
+
+
+def is_passing(e: BaseException) -> bool:
+    """An error that says nothing of the frame itself and may be gone a moment later: memory, or a frame of the original that could not be read."""
+    if is_oom(e):
+        return True
+    return type(e).__name__ == "FrameError"
+
+
+_strict = {"n": 0, "lenient": False, "missed": []}
+
+
+def strict_begin() -> None:
+    """(12/25) from here a passing error (is_passing) inside a stage is not swallowed by the stage (up): the frame is made again. A render's time."""
+    with _lock:
+        _strict["n"] += 1
+        if _strict["n"] == 1:
+            _strict["missed"] = []
+            _strict["lenient"] = False
+
+
+def strict_end() -> None:
+    with _lock:
+        _strict["n"] = max(0, _strict["n"] - 1)
+
+
+def strict_off_for_good() -> None:
+    """The retries are used up: stages go on without what failed, as outside a render; what was left out is counted (missed)."""
+    with _lock:
+        _strict["lenient"] = True
+
+
+def missed() -> list:
+    return list(_strict["missed"])
+
+
+def up() -> None:
+    """First line of a stage's `except Exception`: a passing error goes on up while a render is strict; else the stage deals with it as ever."""
+    e = sys.exc_info()[1]
+    if e is None or not _strict["n"] or not is_passing(e):
+        return
+    if not _strict["lenient"]:
+        raise e
+    with _lock:
+        if len(_strict["missed"]) < 200:
+            _strict["missed"].append(repr(e)[:160])
+
+
+READ_WAITS = (0.2, 1.0, 3.0)      # seconds before a file that could not be read is read again
+
+
+def lost(what: str, e: Optional[BaseException] = None) -> None:
+    """A file a frame is made from could not be read (the disk or the network, after the tries of read_again). While a render is strict: FrameError,
+    the frame is made again; with the retries used up, or outside a render: counted, and the caller goes on without it as it always did."""
+    if not _strict["n"]:
+        return
+    if not _strict["lenient"]:
+        from .frames import FrameError
+        raise FrameError("%s: 읽지 못했습니다 (%s)" % (what, repr(e)[:160])) from e
+    with _lock:
+        if len(_strict["missed"]) < 200:
+            _strict["missed"].append("%s: %s" % (what, repr(e)[:120]))
+
+
+def read_again(fn: Callable[[], object], what: str = ""):
+    """fn() (a read of a file of the analysis: a layer, a matte, a proxy), again after a wait when the disk or the network failed it (12/25: a
+    project on the NAS answering late made a frame's layer empty for the whole render, or the face layer None, without a word). A file that
+    is not there is not waited for. A file that reads but is not what it should be (cut short, damaged) is read again too: a read the network
+    cut short looks the same; still so after the tries, its error goes to the caller as before. A read that fails to the end: lost(), then the
+    error."""
+    import zipfile
+    import zlib
+    last = None
+    waits = READ_WAITS if _strict["n"] else READ_WAITS[:1]      # (outside a render: one more try, the window does not wait seconds)
+    for k in range(len(waits) + 1):
+        try:
+            return fn()
+        except FileNotFoundError:
+            raise
+        except (OSError, zipfile.BadZipFile, zlib.error, EOFError) as e:
+            last = e
+            if k < len(waits):
+                time.sleep(waits[k])
+    if isinstance(last, OSError):
+        lost(what, last)
+    raise last
 
 
 def squeeze() -> float:

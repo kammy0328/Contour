@@ -474,6 +474,19 @@ ENCODE_THREADS: Optional[int] = None
 
 _LIVE_READERS: "weakref.WeakSet" = weakref.WeakSet()
 
+# (12/25, BEEP c020: with memory short, a read of the original on the NAS failed once ("Error during demuxing: Invalid argument"); the frame was then
+# made without the frames round it and came out up to 15 levels off) a reader whose ffmpeg ended before its frames with an error of the disk or
+# the network starts again at the frame it had come to, after these waits (s); () as before. A file that simply ends is not read again
+READ_AGAIN = (0.5, 2.0, 5.0)
+_READ_ERRORS = ("error during demuxing", "input/output error", "i/o error", "invalid argument", "cannot allocate memory", "error reading",
+                "resource temporarily unavailable")
+
+
+def read_error(text: str) -> bool:
+    """ffmpeg's last words are of the disk, the network or the memory, not of the file's own end"""
+    t = (text or "").lower()
+    return any(k in t for k in _READ_ERRORS)
+
 
 def close_all_readers() -> int:
     """(12/07) every reader still open closed (the app's end; each test's end): their ffmpeg processes and pump threads end now instead of
@@ -499,6 +512,8 @@ class FrameReader:
         """crop: (x, y, w, h) in source pixels, cut out before anything else (size then is the size of the cut-out
         piece as it is handed out; None: its own size). threads: ffmpeg's decoding threads (None: READER_THREADS, then ffmpeg's own choice)."""
         self.info = info
+        self._again = (info, int(start), int(count), pix_fmt, size, rgb_convert, prefetch, crop, threads)
+        self.tries = getattr(self, "tries", 0)
         self.count = max(0, int(count))
         src_w, src_h = (int(crop[2]), int(crop[3])) if crop else (info.width, info.height)
         w, h = size if size else (src_w, src_h)
@@ -621,11 +636,34 @@ class FrameReader:
 
     def read(self) -> Optional[List[np.ndarray]]:
         buf = self._q.get()
-        if buf is None:
-            self._q.put(None)
-            return None
+        while buf is None:
+            if not self._go_on():
+                self._q.put(None)
+                return None
+            buf = self._q.get()
         self.read_count += 1
         return split_planes(buf, self.layout)
+
+    def _go_on(self) -> bool:
+        """(READ_AGAIN) ended before its frames by an error of the disk or the network: started again at the frame it had come to"""
+        if self._stop or self.read_count >= self.count or self.tries >= len(READ_AGAIN):
+            return False
+        self._errt.join(2.0)
+        if not read_error(self.error_text):
+            return False
+        print("read again:", str(getattr(self.info, "path", ""))[-60:], "frame", self._again[1] + self.read_count, self.error_text.strip()[-160:], flush=True)
+        if self._halt.wait(READ_AGAIN[self.tries]):
+            return False
+        self.tries += 1
+        info, start, count, *rest = self._again
+        done = self.read_count
+        try:
+            self._proc.kill()
+            self._proc.wait(timeout=5)
+        except Exception:
+            pass
+        self.__init__(info, start + done, count - done, *rest)
+        return True
 
     def __iter__(self) -> Iterator[List[np.ndarray]]:
         while True:

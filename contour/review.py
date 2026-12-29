@@ -217,7 +217,8 @@ def _open(info: Optional[dict]):
     if not info or not info["whole"] or info["frames"] <= 0:
         return None
     try:
-        return np.memmap(info["path"], dtype=np.uint8, mode="r", shape=(info["frames"], info["h"], info["w"]))
+        from .core.proxy import FrameArray                          # (plain reads: a mapped file on the NAS can end the app)
+        return FrameArray(info["path"], dtype=np.uint8, mode="r", shape=(info["frames"], info["h"], info["w"]))
     except Exception:
         return None
 

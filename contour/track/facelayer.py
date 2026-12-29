@@ -415,8 +415,13 @@ def load(tracker) -> Optional[FaceLayer]:
         if cur is not None and getattr(tracker, "_facelayer_mt", None) == mt:
             return cur
         try:
-            fl = FaceLayer(f)
-        except Exception:
+            from ..core import memguard as MG
+            # (12/25) read again when the disk or the network fails: one failed read left the whole cut without its face layer, kept so
+            # until the file changed
+            fl = MG.read_again(lambda: FaceLayer(f), "얼굴 레이어")
+        except Exception as e_:
+            if type(e_).__name__ == "FrameError":
+                raise
             fl = None
         tracker._facelayer = fl
         tracker._facelayer_mt = mt

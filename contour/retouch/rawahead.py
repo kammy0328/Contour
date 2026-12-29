@@ -82,6 +82,10 @@ class RawAhead:
             rf = f.result()
         except Exception:
             self.failed += 1
+            if self.failed == 1:            # (12/25) said once: a frame that cannot be made ahead was made in line without a word, four times slower
+                import traceback
+                print("raw ahead: frame %d not made ahead (made in line):" % s, flush=True)
+                traceback.print_exc()
             return False, None
         self.hit += 1
         return True, rf

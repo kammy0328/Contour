@@ -446,11 +446,29 @@ def _keys(fn: Path) -> Optional[set]:
     """The names a frame's file holds ('m3', 'b3', ...), None when it is not there or cannot be read (cut short, damaged: a zip's directory is at
     its end)."""
     import zipfile
-    try:
+    from ..core import memguard as MG
+
+    def rd():
         with zipfile.ZipFile(str(fn)) as z:
             return {n[:-4] for n in z.namelist() if n.endswith(".npy")}
-    except Exception:
+    try:
+        # (12/25) read again when the disk or the network fails: a good file that could not be read for a moment was taken for a damaged
+        # one and made again (ZB1 on the NAS: "비어 있거나 손상된 107곳을 채움")
+        return MG.read_again(rd, "부위 레이어 " + Path(fn).name)
+    except Exception as e_:
+        if type(e_).__name__ == "FrameError":
+            raise
         return None
+
+
+def _row_read(fn) -> dict:
+    """A frame's file of the layer, read again when the disk or the network fails it (memguard.read_again)."""
+    from ..core import memguard as MG
+
+    def rd():
+        with np.load(str(fn)) as z:
+            return {n: z[n] for n in z.files}
+    return MG.read_again(rd, "부위 레이어 " + Path(fn).name)
 
 
 def missing(tracker, persons: Optional[set] = None, frames=None) -> list:
@@ -802,9 +820,10 @@ def get(tracker, pid: int, t: int, free: bool = False) -> Optional[Tuple[np.ndar
             fn = _file(d_, t)
             if fn.is_file():
                 try:
-                    with np.load(str(fn)) as z:
-                        row = {n: z[n] for n in z.files}
-                except Exception:
+                    row = _row_read(fn)
+                except Exception as e_:
+                    if type(e_).__name__ == "FrameError":     # (12/25) the disk or the network: the frame again, not a frame without its parts
+                        raise
                     row = {}
             lru[key] = row
             while len(lru) > _LRU:

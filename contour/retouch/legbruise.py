@@ -13,6 +13,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+from ..core.memguard import up as _up
 
 WORK_LIMB = 240.0           # the leg's width is brought to at most this many pixels for the work
 REACH = 1.7                 # of a leg's half width: how far across the leg's line its area reaches
@@ -308,6 +309,7 @@ def legs_of(kp: np.ndarray, widths: Optional[np.ndarray]) -> List[tuple]:
     try:
         ends = B.segment_endpoints(np.asarray(kp, np.float32))
     except Exception:
+        _up()
         return out
     for nm in ("thigh_l", "thigh_r", "calf_l", "calf_r"):
         e = np.asarray(ends[B.SEG_INDEX[nm]], np.float64)
@@ -347,6 +349,7 @@ def legs_of_t(final_p: np.ndarray, widths_p: Optional[np.ndarray], t: int, win: 
     try:
         ends = B.segment_endpoints(np.asarray(final_p[t], np.float32))
     except Exception:
+        _up()
         return legs
     out = []
     for nm in names:

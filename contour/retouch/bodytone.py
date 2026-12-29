@@ -20,6 +20,7 @@ from typing import Optional, Tuple
 
 import cv2
 import numpy as np
+from ..core.memguard import up as _up
 
 # ---- knee tone
 KNEE_ALONG = 1.55         # the knee's own area reaches this many half widths of the leg along the leg ...
@@ -624,12 +625,14 @@ def knee_support(m: np.ndarray, scale: float, knees) -> list:
             try:
                 c0 = knee_slide(m, c0, (ax, ay), hh)
             except Exception:
+                _up()
                 pass
         s0 = _cover_at(m, c0, (ax, ay), hh)
         if KNEE_RESCUE and s0 < RESCUE_FROM:
             try:
                 fit = knee_rescue(m, c0, (ax, ay), hh)
             except Exception:
+                _up()
                 fit = None
             if fit is not None:
                 s0 = max(s0, RESCUE_TRUST * _cover_at(m, (fit[0], fit[1]), (ax, ay), hh, fit[2]))
@@ -666,6 +669,7 @@ def knee_owned_share(owner: np.ndarray, scale: float, knee) -> float:
         share = float((area * np.clip(owner[y0:y1, x0:x1], 0, 1)).sum()) / sa
         return float(_ss(0.15, 0.5, share))
     except Exception:
+        _up()
         return 1.0
 
 
@@ -700,6 +704,7 @@ def knee_overlap_support(knees, knees_prev=None) -> list:
             f = 1.0 - (1.0 - KNEE_OVERLAP_FLOOR) * close * moving
             out = [f] * len(knees)
     except Exception:
+        _up()
         pass
     return out
 
@@ -1024,12 +1029,14 @@ def _knee_tone_v2_full(Y, Cb, Cr, skin, knees, k, cs, gains=None):
             try:
                 centre = knee_slide(skin, centre, axis, half)
             except Exception:
+                _up()
                 pass
         rd = _knee_read(Y, Cb, Cr, skin, centre, axis, half)
         if KNEE_RESCUE and skin is not None and (rd is None or rd[4] < RESCUE_FROM):
             try:
                 rs = _knee_rescue_read(Y, Cb, Cr, skin, centre, axis, half)
             except Exception:
+                _up()
                 rs = None
             if rs is not None and (rd is None or RESCUE_TRUST * rs[4] > rd[4] + RESCUE_GAIN):
                 rd = (rs[0], rs[1], rs[2], rs[3], RESCUE_TRUST * rs[4], rs[5], rs[6])
@@ -1159,6 +1166,7 @@ def person_geometry_t(final_p: np.ndarray, widths_p: Optional[np.ndarray], t: in
             try:
                 g = _knee_raw(final_p[s_], widths_p[s_] if widths_p is not None else None, tag)
             except Exception:
+                _up()
                 g = None
             if g is not None and np.isfinite(g[4]) and g[4] > 0:
                 vals.append(g[4])
@@ -1196,6 +1204,7 @@ def person_geometry(kp: np.ndarray, widths: Optional[np.ndarray], halves: Option
     try:
         ends = B.segment_endpoints(np.asarray(kp, np.float32))
     except Exception:
+        _up()
         return out
 
     def seg(name):
@@ -1231,6 +1240,7 @@ def person_geometry(kp: np.ndarray, widths: Optional[np.ndarray], halves: Option
                 out["belly"] = dict(c=(float(c[0]), float(c[1])), u=(float(u[0]), float(u[1])), along=BELLY_ALONG * Lt,
                                     across=float(r), trunk=Lt)
     except Exception:
+        _up()
         pass
     return out
 

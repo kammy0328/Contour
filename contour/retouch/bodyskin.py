@@ -33,6 +33,7 @@ import numpy as np
 from . import skin as SK
 from ..track import skeleton as S
 from ..warp.body import SEG_INDEX, SEGMENTS
+from ..core.memguard import up as _up
 
 # Where an area's time goes, for a measurement (the PC test jobs set this to engine.TIMING's dict): each step of
 # body_mask adds its seconds and its count under "area.<step>". None (always, in the app): nothing is kept.
@@ -402,11 +403,13 @@ def _probs(crop: np.ndarray) -> Optional[np.ndarray]:
             try:
                 _PARSER[0] = _Parser()
             except Exception as e:
+                _up()
                 _PSTATE["error"] = repr(e)[:200]
                 try:
                     _PARSER[0] = _Parser(cpu=True)
                     _PSTATE["cpu"] = True
                 except Exception as e2:
+                    _up()
                     _PSTATE["error"] = repr(e2)[:200]
                     _PARSER[0] = False
         if not _PARSER[0]:
@@ -414,6 +417,7 @@ def _probs(crop: np.ndarray) -> Optional[np.ndarray]:
         try:
             return _PARSER[0].probs(crop)
         except Exception as e:
+            _up()
             _PSTATE["error"] = repr(e)[:200]
             if _PSTATE["cpu"]:
                 _PARSER[0] = False
@@ -423,6 +427,7 @@ def _probs(crop: np.ndarray) -> Optional[np.ndarray]:
                 _PSTATE["cpu"] = True
                 return _PARSER[0].probs(crop)
             except Exception as e2:
+                _up()
                 _PSTATE["error"] = repr(e2)[:200]
                 _PARSER[0] = False
                 return None
@@ -856,6 +861,7 @@ def garments(tracker, t: int, p: int, size: Tuple[int, int]) -> Optional[np.ndar
         g = cv2.dilate(g, np.ones((3, 3), np.uint8))
         return cv2.GaussianBlur(cv2.resize(g.astype(np.float32), size, interpolation=cv2.INTER_LINEAR), (0, 0), 1.0)
     except Exception:
+        _up()
         return None
 
 
@@ -872,6 +878,7 @@ def garment_token(tracker) -> str:
                                           CL.stale_ranges(tracker))).encode()) & 0xffffff)
         return a + SC.token(tracker)
     except Exception:
+        _up()
         return "c0"
 
 
@@ -1339,6 +1346,7 @@ def hand_shapes(st, p: int, t: int, info: BodyInfo) -> List[np.ndarray]:
             h_[~(np.nan_to_num(h_[:, 2]) >= HAND_SURE)] = np.nan
             pts = h_[:, :2]
     except Exception:
+        _up()
         pts = None
     if pts is not None:
         for i0 in (0, 21):

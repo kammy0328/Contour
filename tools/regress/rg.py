@@ -87,7 +87,14 @@ def setup_code(tag: str) -> Path:
                     for f in sd.iterdir():
                         if f.suffix in (".onnx", ".ttf", ".npz", ".data") and not (dd / f.name).exists():
                             shutil.copy2(f, dd / f.name)
-        tmp.rename(code)
+        for k in range(8):          # (12/29) the NAS refused the rename right after the model files were copied (WinError 5): tried again
+            try:
+                tmp.rename(code)
+                break
+            except PermissionError:
+                if k == 7:
+                    raise
+                time.sleep(5)
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["CONTOUR_NO_UPDATE"] = "1"
     sys.path.insert(0, r"Y:\DIAP_TEST\PC\DIAP_Test\worker")
@@ -253,7 +260,9 @@ def one(case_id: str, tag: str, run: str):
         pdef = cases["projects"][case["project"]]
         sp = SNAP / case["project"] / Path(pdef["path"]).name
         prj = Project.load(str(sp))
-        cut = next(c for c in prj.cuts if c.name == case["cut"])
+        cut = next((c for c in prj.cuts if c.name == case["cut"]), None)
+        if cut is None:              # (12/29) said as it is: two cases added without their snapshot failed with a bare StopIteration
+            raise LookupError("cut %s is not in the snapshot of project %s (%s): run 'rg.py snap <code>'" % (case["cut"], case["project"], sp))
         relink_cut(cut, pdef)
         pre = cases.get("presets", {}).get(case.get("preset", "")) if case.get("preset") else None
         if pre:            # a batch's values that were only in memory (2611 IWALY: iwaly_cut.py over every target of the cut)
@@ -330,6 +339,11 @@ def run_all(tag: str, run: str, only=None):
     cases = load_cases(code)
     (RUNS / run).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    try:                             # (12/29) the inputs of cases added since the last snapshot are frozen first (what is there is left alone)
+        read_only()
+        snap(cases)
+    except Exception:
+        say("snap failed", traceback.format_exc()[-800:])
     for case in cases["cases"]:
         if only and case["id"] not in only:
             continue
@@ -372,6 +386,11 @@ def _frames(ff, path, w, h, ss=None, n=None):
             yield np.frombuffer(buf, np.uint16).reshape(3, h, w)
     finally:
         p.kill()
+        try:                        # (12/26) its pipe closed and its end taken: three ffmpeg a case were left for Python to clear away
+            p.stdout.close()
+            p.wait(timeout=10)
+        except Exception:
+            pass
 
 
 def _lv(x):

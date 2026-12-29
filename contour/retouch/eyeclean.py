@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import numpy as np
 import cv2
+from ..core.memguard import up as _up
 
 
 def _poly_mask(shape, pts):
@@ -100,6 +101,7 @@ def clean_eye(Y, Cb, Cr, eye6, k=1.0, shrink=0.96, iris_grow=1.03, rim=0.015, ne
         if len(rads) >= 4:
             r_ir = float(np.clip(np.median(rads), 0.12 * ew, 0.32 * ew))
     except Exception:
+        _up()
         pass
     ird = np.hypot(xx - ix, yy - iy)
     # the iris' edge as found on each ray (an iris seen from the side is no circle): a radius for every direction, the rays that did not
@@ -120,6 +122,7 @@ def clean_eye(Y, Cb, Cr, eye6, k=1.0, shrink=0.96, iris_grow=1.03, rim=0.015, ne
             rmap = np.interp(th.ravel(), np.concatenate([grid, [2 * np.pi]]), np.concatenate([rg, rg[:1]])).reshape(shp).astype(np.float32)
             rmap = np.clip(rmap, 0.10 * ew, 0.36 * ew)
     except Exception:
+        _up()
         rmap = np.full(shp, r_ir, np.float32)
     iris = ird < rmap * iris_grow
     S = E & ~iris
@@ -360,6 +363,7 @@ def clean_planes(Y: np.ndarray, Cb: np.ndarray, Cr: np.ndarray, lm: np.ndarray, 
         try:
             yo, cbo, cro, info = clean_eye(yc, cbc, crc, e - [x0, y0], float(k))
         except Exception:
+            _up()
             import traceback
             traceback.print_exc()
             continue

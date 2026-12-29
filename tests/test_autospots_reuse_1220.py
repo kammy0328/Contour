@@ -52,3 +52,64 @@ def test_marks_again_sets_the_marks_of_now():
     class J:
         pass
     assert RE.marks_again(None, None, None) is None
+
+
+def test_the_models_pictures_are_read_ahead_before_the_look_prepares_a_frame(monkeypatch):
+    """(12/26) WANNA GO teaser: the look's first frame read 40 pictures one after the other (162 s) because the look ran before prewarm_models."""
+    from contour.retouch import autospots as AS, engine as RE
+    monkeypatch.setattr(AS, "load", lambda tracker: None)
+    seen = []
+    pw, pr = RE.prewarm_models, RE.prepare
+    monkeypatch.setattr(RE, "prewarm_models", lambda *a, **k: (seen.append("prewarm"), pw(*a, **k))[1])
+    monkeypatch.setattr(RE, "prepare", lambda *a, **k: (seen.append("prepare"), pr(*a, **k))[1])
+    saved = []
+    monkeypatch.setattr(AS, "save", lambda tracker, data: saved.append(data))
+    with BU.NoModels():
+        prj = _project()
+        _render(prj, prj.cuts[0])
+    assert "prepare" in seen and seen[0] == "prewarm"
+    # what the reading ahead did is kept with the look's times (frames, seconds), beside how the frames were made ahead
+    assert saved and "frames" in saved[0]["timing"]["prewarm"] and "ahead" in saved[0]["timing"]
+
+
+def test_the_memory_measure_is_taken_before_the_look_and_said_once(monkeypatch):
+    """(12/26) The look for spots prepared its frames at full width before the render measured the memory free (8 GB free: 4 people side by
+    side and 5 frames ahead)."""
+    from contour.core import memguard as MG
+    from contour.retouch import autospots as AS, engine as RE
+    monkeypatch.setattr(AS, "load", lambda tracker: None)
+    monkeypatch.setattr(MG, "_setting", lambda: False)
+    seen = []
+    pr = RE.prepare
+    monkeypatch.setattr(RE, "prepare", lambda *a, **k: (seen.append((MG.low(), MG.reduced())), pr(*a, **k))[1])
+    with BU.NoModels():
+        monkeypatch.setattr(MG, "free_gb", lambda: 2.5)
+        prj = _project()
+        _, rep, _ = _render(prj, prj.cuts[0])
+        assert seen and seen[0][0] is True, "low mode before the look's first frame"
+        assert sum(1 for w in rep.warnings if "한 사람·한 프레임씩" in w) == 1
+        assert not MG.low()
+        del seen[:]
+        monkeypatch.setattr(MG, "free_gb", lambda: 4.1)
+        prj = _project()
+        _, rep, _ = _render(prj, prj.cuts[0])
+        assert seen and seen[0] == (False, True), "fewer side by side before the look's first frame"
+        assert sum(1 for w in rep.warnings if "동시 처리를 줄이고" in w) == 1
+        assert not MG.reduced()
+
+
+def test_the_layers_are_looked_through_once_and_before_the_look(monkeypatch):
+    """(12/25, 12/26) the face layer, the look for skin-coloured clothes and the part layer are made before the look for spots prepares a frame,
+    and the render does not look through them a second time."""
+    from contour.retouch import autospots as AS, engine as RE
+    from contour.warp import render as RD
+    monkeypatch.setattr(AS, "load", lambda tracker: None)
+    seen = []
+    lr, pr = RD._layers_ready, RE.prepare
+    monkeypatch.setattr(RD, "_layers_ready", lambda *a, **k: (seen.append("layers"), lr(*a, **k))[1])
+    monkeypatch.setattr(RE, "prepare", lambda *a, **k: (seen.append("prepare"), pr(*a, **k))[1])
+    with BU.NoModels():
+        prj = _project()
+        _, _, tr = _render(prj, prj.cuts[0])
+    assert seen[0] == "layers" and seen.count("layers") == 1 and "prepare" in seen
+    assert "_layers_ready_for" not in tr.__dict__

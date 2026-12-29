@@ -189,6 +189,14 @@
     "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
    ]
   },
+  "beep_all": {
+   "path": "Y:\\DIAP_TEST\\other_cuts\\prj\\LNGSHOT_BEEP_BEEP_BT.dpprj",
+   "job": "2611 LNGSHOT BEEP BEEP (11/27~ 납품, 색보정 마스터): 전체 컷 검사용 사본 (납품 프로젝트에 없는 컷)",
+   "relink": [
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT\\1127",
+    "Y:\\_삭제\\2611_LNGSHOT_BEEP_BEEP\\EDIT"
+   ]
+  },
   "wannago": {
    "path": "Y:\\2611_LNGSHOT_WANNAGO\\Teaser\\DIAP_BT\\LNGSHOT_WANNAGO_TEASER_BT.dpprj",
    "job": "2611 LNGSHOT WANNA GO 티저"
@@ -283,6 +291,22 @@
    "parts": "Y:\\DIAP_TEST\\PC\\DIAP_Test\\wannago_main\\parts",
    "relink": [
     "Y:\\_삭제\\2611_LNGSHOT_WANNAGO\\MAIN\\EDIT"
+   ]
+  },
+  "illit": {
+   "path": "Y:\\DIAP_TEST\\other_cuts\\prj\\ILLIT_POP_HOLIDAY_BT.dpprj",
+   "job": "2612 ILLIT POP HOLIDAY (12/17 색보정본 4444XQ)",
+   "relink": [
+    "Y:\\2612_ILLIT_POP_HOLIDAY\\EDIT\\1217",
+    "Y:\\_삭제\\_ARCHIVE_복사검증_20261223\\2612_ILLIT_POP_HOLIDAY\\EDIT\\1217"
+   ]
+  },
+  "zb1": {
+   "path": "Y:\\DIAP_TEST\\other_cuts\\prj\\ZB1_KJW_LIVE.dpprj",
+   "job": "2612 ZB1 KJW LIVE (12/09 CutFix 4444XQ)",
+   "relink": [
+    "Y:\\2612_ZB1_KJW_LIVE\\EDIT\\1209",
+    "Y:\\_삭제\\_ARCHIVE_복사검증_20261223\\2612_ZB1_KJW_LIVE\\EDIT\\1209"
    ]
   }
  },
@@ -1563,6 +1587,92 @@
    "vals": {},
    "spots": [],
    "fixed_in": "d64~d71 (#61)"
+  },
+  {
+   "id": "illit_c025_lid",
+   "project": "illit",
+   "cut": "c025",
+   "frames": [
+    322,
+    327
+   ],
+   "issue": "4:4:4에서 눈 밑 주름선의 짙은 구간을 머리카락으로 보고 되돌려 갈색 토막이 남음 → HAIR_GATE_LID_LINES",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "m106 (#91)"
+  },
+  {
+   "id": "illit_c053_mole",
+   "project": "illit",
+   "cut": "c053",
+   "frames": [
+    20,
+    25
+   ],
+   "issue": "와이드한 얼굴의 코 위 옅은 점이 흐려짐 → FINAL_MOLE_NOSE",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "m108 (#91)"
+  },
+  {
+   "id": "zb1_016_philtrum",
+   "project": "zb1",
+   "cut": "016_1209_KJW-LIVE-04-2_(CutFix)_4444XQ",
+   "frames": [
+    30,
+    33
+   ],
+   "issue": "UNDER_NOSE가 인중의 골과 능선을 평평하게 만듦 → UNDER_NOSE philtrum",
+   "consts": [],
+   "vals": {},
+   "spots": [],
+   "fixed_in": "m107 (#91)"
+  },
+  {
+   "id": "beep_c044_torn",
+   "project": "beep_all",
+   "cut": "c044",
+   "frames": [
+    0,
+    5
+   ],
+   "issue": "첫 프레임에서 뒤 멤버 얼굴 점이 둘로 찢어져(눈·눈썹만 0.59 얼굴폭 밀림) 보정이 털모자·앞사람 셔츠로 번짐 → FACE_TORN",
+   "consts": [
+    "LNG"
+   ],
+   "vals": {},
+   "spots": [
+    [
+     0,
+     1650,
+     900,
+     500
+    ]
+   ],
+   "fixed_in": "m116 (1.39.1)"
+  },
+  {
+   "id": "illit_c016_nosetip",
+   "project": "illit",
+   "cut": "c016",
+   "frames": [
+    6,
+    11
+   ],
+   "issue": "고개 숙인 얼굴(코 받침 점이 콧대 위로 잡힘)의 코끝 아래 그늘을 잡티로 보고 21레벨 밝힘 → NOSE_TIP_UNDER",
+   "consts": [],
+   "vals": {},
+   "spots": [
+    [
+     8,
+     2440,
+     680,
+     300
+    ]
+   ],
+   "fixed_in": "1.39.1"
   }
  ],
  "presets": {
