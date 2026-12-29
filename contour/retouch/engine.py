@@ -13394,6 +13394,10 @@ HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13, 15.0, 4.0, 7.0, 7.0)
 # (12/29, R57: the deep shade at the eye's outer corner, joined to the shaded temple and a cap's shade, counted as a strand: BEEP c023 f9, the line
 # under the eye kept over 1,836 px where R56 lifted it 14 levels; c046 f13, c087 f35) [4]: the hair is HAIR: the middle value of the dark mass
 # outside the skin is below this share of the band's skin (black hair: 0.06 and 0.11 on c034 and c084; shaded skin, cloth and wall: 0.28 to 0.37)
+# (12/30, looked at again for 1.39.2: BEEP c034 f17, a profile before a black background. The "line along the lid" there is the edge of the nose's
+# bridge against the background beside the eye; the black background counts as the dark mass like hair does, so the gate holds at that edge and
+# the outline is the picture's own. 1.39.0, without this rule, let the retouch through there and the outline came out softer, up to 7 levels
+# either side. Kept as it is: an edge against something black is no line of the lid either)
 HAIR_GATE_LID_HAIR = (0.60, 0.50, 0.05, 0.035, 0.20)
 HAIR_GATE_SHADE = (0.03, 0.06, 25.0, 45.0, 0.7, 0.5)   # (12/23) the colour gate only where it is also textured (fine structure / its blur, [0]..[1]), or of a
                              # hue [2]..[3] degrees off, or darker than [4]..[5] of the skin: skin in shade is none of these. None: as before
