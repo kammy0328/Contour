@@ -126,7 +126,8 @@ def work_dir(tracker, need_bytes: int = 0) -> Path:
     import shutil
     import tempfile
     try:
-        d = Path(tempfile.gettempdir()) / "diap_autospots"
+        from ..core.settings import scratch_root
+        d = Path(scratch_root() or tempfile.gettempdir()) / "diap_autospots"       # (1.39.2: under the cache folder when one is set)
         d.mkdir(parents=True, exist_ok=True)
         now = time.time()
         for f in d.iterdir():                  # (what a render that stopped halfway left there, a day on)
@@ -223,10 +224,16 @@ def _luma(planes, pix_fmt: str) -> np.ndarray:
 
 Y_RAM_GB = 2.0          # the frames' brightness in memory up to this (120 frames of 4K) ...
 RAM_LEFT_GB = 6.0       # ... with this much of the computer's memory still free after it
+# (12/30, 1.39.2, ZB1 014: 110 frames of 3840x2880 are 2.4 GB, just over Y_RAM_GB, so their brightness went to a file whatever memory the
+# computer had: 31 GB there. With the file on a slow disk (the scratch folder follows the cache folder now, and that may be a NAS) the look
+# for spots read it back piece by piece: 4,905 steps of following took 361 s of the threads' time, most of it reads) more than
+# Y_RAM_GB is kept in memory too, up to [0] GB, where [1] GB of memory stays free after it. None: Y_RAM_GB alone, as before
+Y_RAM_BIG = (8.0, 12.0)
 
 
 def _fits(need_bytes: int) -> bool:
-    if not Y_RAM_GB or need_bytes > Y_RAM_GB * 2 ** 30:
+    big = bool(Y_RAM_GB) and need_bytes > Y_RAM_GB * 2 ** 30
+    if not Y_RAM_GB or (big and (not Y_RAM_BIG or need_bytes > float(Y_RAM_BIG[0]) * 2 ** 30)):
         return False
     try:
         from ..core import memguard as MG
@@ -239,7 +246,7 @@ def _fits(need_bytes: int) -> bool:
     except Exception:
         _up()
         return False
-    return f >= 0 and f - need_bytes / 2 ** 30 >= RAM_LEFT_GB
+    return f >= 0 and f - need_bytes / 2 ** 30 >= (float(Y_RAM_BIG[1]) if big else RAM_LEFT_GB)
 
 
 def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, a: int, b: int, prep: Callable[[int], object],
@@ -264,12 +271,15 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     else:
         tmp = work_dir(tracker, n * H * W * 2) / ("autospots_y_%s_%x.tmp" % (tag(), id(tracker)))
         from ..core.proxy import FrameArray
-        mm = FrameArray(tmp, dtype=np.uint16, mode="w+", shape=(max(1, n), H, W))
+        # (12/30: not made at its whole length first: on a NAS that alone took 141 s of this cut's look; the frames are written in their order
+        # and none is read before the last is written)
+        mm = FrameArray(tmp, dtype=np.uint16, mode="w+", shape=(max(1, n), H, W), presize=False)
     got = 0
     peaks: Dict[tuple, list] = {}
     lids: Dict[tuple, list] = {}            # (pid, t) -> [(x, y source px, depth, red, parse skin)] (LID_AUTO)
     lid_sec = [0.0]
-    tm_ = {"read": 0.0, "prep": 0.0, "peaks": 0.0}        # (12/23) where the look's time goes, in the result's "timing"
+    tm_ = {"read": 0.0, "prep": 0.0, "peaks": 0.0, "store": 0.0}        # (12/23) where the look's time goes, in the result's "timing"
+    tm_["in_memory"] = tmp is None
     persons = set()
     layer = None
     maxv = 1.0
@@ -285,6 +295,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
     def chroma(pl_, k):
         c = np.asarray(pl_[k], np.float32)
         return cv2.resize(c, (ws, hs), interpolation=cv2.INTER_AREA) if c.shape != (hs, ws) else c
+    tm_["setup"] = time.time() - t0_            # (12/30: before the first frame: the file for the frames' brightness, the face layer)
     for t in range(a, b):
         if cancel and cancel():
             if tmp is not None:
@@ -296,6 +307,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         tm_["read"] += time.time() - tr0_
         if pl_ is None:
             break
+        ts0_ = time.time()                       # ("store": the frame's brightness kept, its colour planes at the working size)
         mm[t - a] = np.asarray(_luma(pl_, pix_fmt)).astype(np.uint16, copy=False)
         got += 1
         cb_ = cr_ = None
@@ -304,6 +316,7 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
             m_ = _re.search(r"p(\d+)le", pix_fmt)
             mx_ = float((1 << int(m_.group(1))) - 1) if m_ else 255.0
             cb_, cr_ = chroma(pl_, 1) / mx_, chroma(pl_, 2) / mx_
+        tm_["store"] += time.time() - ts0_
         if progress and (t - a) % 4 == 0:
             progress(0.0, "자동 잡티 찾는 중 %d/%d" % (t - a + 1, n))
         tp0_ = time.time()
@@ -572,7 +585,8 @@ def scan(cut, tracker, read_planes: Callable[[], Optional[list]], pix_fmt: str, 
         lid_seen.setdefault(str(int(t_)), []).extend([[int(q_), round(p_[0], 1), round(p_[1], 1), round(p_[3], 2)] for p_ in ps_])
     return dict(range=[int(a), int(b)], persons=sorted(persons), settings=settings(), made=time.strftime("%Y-%m-%d %H:%M:%S"),
                 seconds=round(time.time() - t0_, 1), lid_seconds=round(lid_sec[0], 1),
-                timing=dict({k: round(v, 1) for k, v in tm_.items()}, follow=round(time.time() - tf0_, 1), frames=int(got)), tracks=tracks, dropped=dropped, lid_seen=lid_seen)
+                timing=dict({k: (v if isinstance(v, bool) else round(v, 1)) for k, v in tm_.items()}, follow=round(time.time() - tf0_, 1), frames=int(got)),
+                tracks=tracks, dropped=dropped, lid_seen=lid_seen)
 
 
 def _lid_tracks(st, lids: dict, frame_y, a: int, b_: int, tracks: list, dropped: list, cancel=None, level=None) -> None:

@@ -162,7 +162,9 @@ def cache_usage() -> Dict:
             keys.add(f"{int(round(float(j.get('created', 0) or 0) * 1000))}")
         except Exception:
             pass
-    orphans = [d for d in root.iterdir() if d.is_dir() and d.name.split("_", 1)[0] not in keys] if root.exists() else []
+    # (1.39.2: <cache>\_tmp is the running program's own scratch folder, settings.scratch_root, not a project's cache)
+    from .settings import SCRATCH_NAME
+    orphans = [d for d in root.iterdir() if d.is_dir() and d.name != SCRATCH_NAME and d.name.split("_", 1)[0] not in keys] if root.exists() else []
     try:
         free = shutil.disk_usage(root).free
     except OSError:

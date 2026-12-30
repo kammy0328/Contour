@@ -13382,7 +13382,11 @@ HAIR_GATE_BROW_LINES = (15.0, 0.6, 0.04)
 # lets through at most this much of the retouch along the lid: a faint line is taken whole, a deep one is lightened by this and keeps its shape
 # (WANNA GO 030: a green bar before the face, just under the eye, left a green smear on the skin beside it) [4]..[5]: levels: where the retouch
 # turned the colour by more than this it is another thing's edge, no line of the lid (a lid's line changes by 1 to 3)
-HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13, 15.0, 4.0, 7.0)
+# (12/30, 1.39.2, ILLIT c016 f8: a face looking down with its eyes closed, 207 px wide: the lower flank of the lash line, 3 to 5 px under its dark
+# core, lay in the band, which began 2.5 px under the lid there ([1] of the face width), counted as a line along the lid and was lifted 7 to 8
+# levels: a softer, thinner lash line) [6]: px: the band begins no nearer the lid than this, whatever the face's size: a lash line and its blur
+# are a few pixels wide on a small face too. Faces 583 px wide and more ([6] / [1]) are as before; absent or 0: as before for all
+HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13, 15.0, 4.0, 7.0, 7.0)
 # (12/25, BEEP c084 f19: a strand fallen over the cheek along the lower lid was taken for a lid's line and lightened by 9 levels) a dark line that
 # goes on into the hair is a strand, whatever its direction: [0] darker than this share of the band's skin, [1] the hair it comes from: darker than
 # this and outside the skin, [2] its size at least (of the face width, squared), [3] the eye left out round its outline (of the face width: the lashes
@@ -13390,6 +13394,10 @@ HAIR_GATE_LID_LINES = (35.0, 0.012, 0.13, 15.0, 4.0, 7.0)
 # (12/29, R57: the deep shade at the eye's outer corner, joined to the shaded temple and a cap's shade, counted as a strand: BEEP c023 f9, the line
 # under the eye kept over 1,836 px where R56 lifted it 14 levels; c046 f13, c087 f35) [4]: the hair is HAIR: the middle value of the dark mass
 # outside the skin is below this share of the band's skin (black hair: 0.06 and 0.11 on c034 and c084; shaded skin, cloth and wall: 0.28 to 0.37)
+# (12/30, looked at again for 1.39.2: BEEP c034 f17, a profile before a black background. The "line along the lid" there is the edge of the nose's
+# bridge against the background beside the eye; the black background counts as the dark mass like hair does, so the gate holds at that edge and
+# the outline is the picture's own. 1.39.0, without this rule, let the retouch through there and the outline came out softer, up to 7 levels
+# either side. Kept as it is: an edge against something black is no line of the lid either)
 HAIR_GATE_LID_HAIR = (0.60, 0.50, 0.05, 0.035, 0.20)
 HAIR_GATE_SHADE = (0.03, 0.06, 25.0, 45.0, 0.7, 0.5)   # (12/23) the colour gate only where it is also textured (fine structure / its blur, [0]..[1]), or of a
                              # hue [2]..[3] degrees off, or darker than [4]..[5] of the skin: skin in shade is none of these. None: as before
@@ -13968,6 +13976,8 @@ def _brow_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r, skin: Optiona
 def _lid_lines(Ys: np.ndarray, face, y_per: float, wfc: float, r) -> Optional[np.ndarray]:
     """(HAIR_GATE_LID_LINES) 0..1 on r's piece: the lines that run along the lower lids, in the band under each eye"""
     tol, b0, b1 = (float(v) for v in HAIR_GATE_LID_LINES[:3])
+    if len(HAIR_GATE_LID_LINES) > 6 and HAIR_GATE_LID_LINES[6] and wfc > 0:
+        b0 = max(b0, float(HAIR_GATE_LID_LINES[6]) / float(wfc))          # (the lash line's own width in px: see the constant)
     L = np.asarray(face, np.float64)[:, :2] * y_per
     if L.shape[0] < 68 or not np.isfinite(L[36:48]).all():
         return None

@@ -83,7 +83,9 @@ class SettingsDialog(QDialog):
         self.cache = QLineEdit(getattr(s, "cache_dir", "") or "")
         self.cache.setPlaceholderText(str(s.data_path / "cache"))
         self.cache.setToolTip("프록시(원본에서 언제든 다시 만들 수 있는 미리보기용 영상)를 두는 곳입니다. 빠른 로컬 SSD를 권장합니다.\n"
-                              "컷은 프록시 없이 원본으로 열리고, 프록시는 '프록시 만들기' 설정에 따라 백그라운드에서만 만듭니다. 분석 결과와 매트는 프로젝트 폴더에 그대로 있습니다.")
+                              "컷은 프록시 없이 원본으로 열리고, 프록시는 '프록시 만들기' 설정에 따라 백그라운드에서만 만듭니다. 분석 결과와 매트는 프로젝트 폴더에 그대로 있습니다.\n"
+                              "캐시 폴더를 지정하면 렌더 중에만 쓰는 임시 파일(미리 읽은 프레임, 자동 잡티용 프레임)도 이 폴더의 _tmp에 둡니다. "
+                              "비워 두면 Windows 임시 폴더를 씁니다.")
         cb_ = Wd.button("찾기", "ghost")
         cb_.clicked.connect(lambda: self._pick_dir(self.cache))
         form.addRow("캐시 폴더", self._row(self.cache, cb_))

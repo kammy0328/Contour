@@ -38,9 +38,32 @@ def test_a_kept_level_follows_the_same_path():
 def test_kept_in_memory_only_with_room(monkeypatch):
     from contour.core import memguard as MG
     monkeypatch.setattr(MG, "free_gb", lambda: 20.0)
+    monkeypatch.setattr(AS, "Y_RAM_BIG", None)                # (as before 1.39.2: Y_RAM_GB alone)
     assert AS._fits(2 ** 30) and not AS._fits(3 * 2 ** 30)
     monkeypatch.setattr(MG, "free_gb", lambda: 6.5)
     assert not AS._fits(2 ** 30)
+
+
+def test_a_larger_cut_is_kept_in_memory_where_much_stays_free(monkeypatch):
+    """(12/30, 1.39.2, ZB1 014: 110 frames of 3840x2880 are 2.4 GB, over Y_RAM_GB, and went to a file on a computer with 31 GB) up to
+    Y_RAM_BIG[0] GB where Y_RAM_BIG[1] GB stays free after it; a render short of memory keeps the file as before"""
+    from contour.core import memguard as MG
+    monkeypatch.setattr(MG, "_setting", lambda: False)
+    was = dict(MG._state)
+    try:
+        MG.set_reduced(False)
+        MG._state["low"] = False
+        need = int(2.43 * 2 ** 30)
+        monkeypatch.setattr(MG, "free_gb", lambda: 20.0)
+        assert AS._fits(need) and AS._fits(2 ** 30)
+        assert not AS._fits(int(8.5 * 2 ** 30))              # (over the cap)
+        monkeypatch.setattr(MG, "free_gb", lambda: 14.0)
+        assert not AS._fits(need) and AS._fits(2 ** 30)       # (11.6 GB would stay free: the file; a small cut as before)
+        monkeypatch.setattr(MG, "free_gb", lambda: 20.0)
+        MG.set_reduced(True)
+        assert not AS._fits(need)
+    finally:
+        MG._state.update(was)
 
 
 def test_not_kept_in_memory_by_a_render_short_of_memory(monkeypatch):

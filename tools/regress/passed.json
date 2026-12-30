@@ -295,5 +295,16 @@
   "regressed": [],
   "not_approved": [],
   "note": "1.39.1 (fix-1391, m118 = 9789b1e): R58 69케이스, 사용자 승인 (12/30). 출시 커밋은 이 트리에서 APP_VERSION 줄만 다름"
+ },
+ {
+  "tree": "6474e22b5bd4",
+  "code": "m120",
+  "run": "R59_1230",
+  "at": "2026-12-30 14:16:50",
+  "cases": 69,
+  "passed": true,
+  "regressed": [],
+  "not_approved": [],
+  "note": "1.39.2 (fix-1392, m120 = 376f1d8): R59 69케이스, 사용자 승인 (12/30). 출시 커밋은 이 트리에서 APP_VERSION 줄만 다름"
  }
 ]

@@ -146,3 +146,40 @@ def test_a_shade_joined_to_something_dark_is_no_strand():
     assert E._lid_hair(Yh, skin, L, 1.0, WF, r, ll) is not None
     Ys, skin = picture(0.17)                        # a shaded wall or cap: 0.34 of it (0.28 to 0.37 on the three cuts)
     assert E._lid_hair(Ys, skin, L, 1.0, WF, r, ll) is None
+
+
+def _small_face(k: float):
+    return _face() * k
+
+
+def test_the_band_begins_under_the_lash_line_on_a_small_face(monkeypatch):
+    """(12/30, 1.39.2, ILLIT c016 f8: closed eyes on a face 207 px wide) the lash line's lower flank, 3 to 5 px under the lid, was in the band and
+    lifted 7 to 8 levels: the band begins no nearer than [6] px, and a line a little further down is a lid's line as before"""
+    k = 200.0 / WF
+    L = _small_face(k)
+    lid = float(L[40, 1])                                  # the lower lid's row under the left eye
+    cx = int(L[36:42, 0].mean())
+    for dy, want in ((4, False), (14, True)):
+        Y = np.full((300, 300), 0.6, np.float32)
+        cv2.line(Y, (cx - 18, int(lid) + dy), (cx + 18, int(lid) + dy), 0.3, 2)
+        Yb = cv2.GaussianBlur(Y, (0, 0), 1.0)
+        w = E._lid_lines(Yb, L, 1.0, 200.0, (0, 300, 0, 300))
+        v = 0.0 if w is None else float(w[int(lid) + dy - 1:int(lid) + dy + 2, cx - 8:cx + 8].max())
+        assert (v > 0.5) == want, (dy, v)
+    # without the floor (1.39.1) the flank 4 px under the lid was a line of the lid
+    monkeypatch.setattr(E, "HAIR_GATE_LID_LINES", tuple(E.HAIR_GATE_LID_LINES[:6]))
+    Y = np.full((300, 300), 0.6, np.float32)
+    cv2.line(Y, (cx - 18, int(lid) + 4), (cx + 18, int(lid) + 4), 0.3, 2)
+    w = E._lid_lines(cv2.GaussianBlur(Y, (0, 0), 1.0), L, 1.0, 200.0, (0, 300, 0, 300))
+    assert w is not None and float(w[int(lid) + 3:int(lid) + 6, cx - 8:cx + 8].max()) > 0.5
+
+
+def test_a_large_face_is_as_before(monkeypatch):
+    """the floor is in pixels: from [6] / [1] of a face's width on (583 px) the band is where it was"""
+    Y = np.full((800, 800), 0.6, np.float32)
+    cv2.line(Y, (200, 350), (300, 350), 0.35, 9)
+    Yb = cv2.GaussianBlur(Y, (0, 0), 1.5)
+    new = E._lid_lines(Yb, _face(), 1.0, WF, (0, 800, 0, 800))
+    monkeypatch.setattr(E, "HAIR_GATE_LID_LINES", tuple(E.HAIR_GATE_LID_LINES[:6]))
+    old = E._lid_lines(Yb, _face(), 1.0, WF, (0, 800, 0, 800))
+    assert np.array_equal(new, old)

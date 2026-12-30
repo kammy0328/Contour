@@ -43,7 +43,8 @@ class ApplyPool:
         self.stats = dict(done=0, local=0, send_s=0.0, wait_s=0.0)
         self.slock = threading.Lock()
         self.err = []
-        d = tempfile.mkdtemp(prefix="contour_apply_")
+        from ..core.settings import scratch_root
+        d = tempfile.mkdtemp(prefix="contour_apply_", dir=scratch_root())      # (1.39.2: under the cache folder when one is set)
         spec = dict(sys_path=[p for p in sys.path if p], setup=os.environ.get("CONTOUR_RAW_SETUP", ""), engine=_engine_settings(RE),
                     modules=_module_settings(["contour.retouch.bodytone", "contour.retouch.detect", "contour.retouch.skin",
                                               "contour.retouch.bodyskin", "contour.retouch.bodyspots", "contour.retouch.logwrap"]),
