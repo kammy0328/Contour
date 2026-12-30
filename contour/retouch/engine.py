@@ -1909,15 +1909,17 @@ NECK_PARSE_EAR = 0.30                    # on a turned face the jaw line (below 
 NECK_BRIGHT_REF = 85      # (v2 review) percentile of the lower face's skin the neck's brightness is measured against (None: the median)
 NECK_DARK_PARSED = True     # (1.27.1) where the parser is sure of neck, NECK_DARK does not take it out
 NECK_TURN = (0.25, 0.6)     # (1.27.1) face turn from .. to which the neck band moves under the jaw's middle and widens to it (None = off)
-# (12/30, 1.39.3, BEEP c024 p1, f11 to f14: a head tilted onto its hands, the chin down at the shoulders' height, the neck behind the hands.
-# The shoulders, both sure (0.87 and 0.89), put the neck's base 0.15 to 0.18 of the face width under the chin. From 0.25 on the band ends at
-# the shoulders; under 0.25 they were taken for no shoulders at all and the band ran its whole 0.75 face widths down the face's axis, onto a
-# pink hoodie whose colour the skin's model takes (0.77), with a parser not trusted on a face half under hands (0.15): the neck's stages
-# flattened the cloth's folds, up to 20 levels on a sleeve 1.16 face widths from the face; one frame on, at 0.25, the mask was a fifth of
-# that) a face seen from the front ([2]: the turn up to which), both shoulders at least [0] sure and as far apart as shoulders are: the band
-# ends at the shoulders however near the chin they are, no shorter than [1] of the face width (the skin right under the jaw). The shoulders
-# higher than the chin by more than [3] of the face width are no shoulders for this, as before. None: as before
-NECK_SHOULDERS_NEAR = (0.6, 0.12, 0.25, 0.5)
+# (12/30, 1.39.3, BEEP c024 p1, f11 to f16: a head tilted onto its hands, the neck behind them. The neck's band ran its 0.75 face widths down
+# the face's axis onto a pink hoodie whose colour the skin's model takes (0.77), and the face's parser, which sees no neck there, is hardly
+# trusted on a face half under hands (0.15): the colour alone said neck, and the neck's stages flattened the cloth's folds, up to 20 levels
+# on a sleeve 1.16 face widths from the face. The same on c047's small faces over a pink shirt, no parser at all. The body's parser (the
+# one the body's skin and the armpit's stage go by) calls that hoodie clothes, 0.86, and the hands and the face skin) where the face's
+# parser is trusted no more than [0], what the body's parser calls clothes (its share through bodyskin.NOT_SKIN) is left out of the neck's
+# mask; from [1] on the face's parser says it alone, as before. None: as before.
+# Tried first and not kept: ending the band at sure shoulders nearer the chin than a quarter of the face width. Right on c024, and wrong
+# wherever a body leans to the camera or the shoulders lie outside the picture and are guessed at the chin's height (ILLIT c025, a close-up,
+# trust 1.0: a sixth of the real neck gone at the picture's foot; IWALY c021's dancers bent forward: half of theirs)
+NECK_CLOTH_OUT = (0.5, 0.9)
 NECK_SHADE_MIN = 0.045     # of the face width: narrower stretches the colour model leaves out stay out (hair, a chain)
 NECK_UP_PARSED = True      # (11/28) a face short from the brows to the chin (bowed, or thrown back): the parser's sure neck stays neck (False: none)
 
@@ -1930,7 +1932,7 @@ NECK_PROTECT = 1.0         # how far the hair strands and paint the skin mask le
 MASK_ROI_NECK = 1.0    # (12/04) 1: the neck's mask made on the region round the face and the neck's band (the same result); 0: the whole picture
 
 
-def _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse, protect):
+def _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse, protect, cloth=None):
     """neck_mask made on the region that holds the band the neck can be (and what it is grown by), set into a zero picture; None where that
     does not pay or cannot be. (12/04, WANNA GO 074: a fifth of a render was this mask over the whole 2560 x 1440 picture for every person.)
     inner: the landmarks' box and the band's farthest reach from the chin (0.75 face widths down, the band's shift and half width at their
@@ -1975,7 +1977,8 @@ def _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse
         pc_ = {k: (v[Y0:Y1, X0:X1] if isinstance(v, np.ndarray) and v.shape[:2] == (h, w) else v) for k, v in parse.items()}
     loc = neck_mask(lmc.astype(np.asarray(lm).dtype), kp, widths, (Y1 - Y0, X1 - X0), sx, sy, cut(prob),
                     None if alpha is None or np.ndim(alpha) == 0 else cut(alpha), fth, cut(rgb), hands, pc_,
-                    None if protect is None or np.shape(protect)[:2] != (h, w) else cut(protect), _off=(X0, Y0, (h, w)))
+                    None if protect is None or np.shape(protect)[:2] != (h, w) else cut(protect), _off=(X0, Y0, (h, w)),
+                    cloth=None if cloth is None or np.shape(cloth)[:2] != (h, w) else cut(cloth))
     out = np.zeros(tuple(shape) + loc.shape[2:], loc.dtype)
     out[y0:y1, x0:x1] = loc[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0]
     return out
@@ -1983,18 +1986,21 @@ def _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse
 
 def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: float, prob: np.ndarray,
               alpha, fth: float = 1.5, rgb: Optional[np.ndarray] = None, hands: Optional[np.ndarray] = None,
-              parse: Optional[dict] = None, protect: Optional[np.ndarray] = None, _off=None) -> np.ndarray:
+              parse: Optional[dict] = None, protect: Optional[np.ndarray] = None, _off=None,
+              cloth: Optional[np.ndarray] = None) -> np.ndarray:
     """The neck: from the underside of the jaw down to the neck base, as wide as the neck.
 
     Built from the face first (the jaw line and which way is down), because the shoulders are often the least
     reliable joints exactly when the neck matters: a close-up crops them, a raised hand or hair covers them,
     and a dark costume under a coloured light swallows them. The shoulders only decide where the neck ends
     when they are where a neck would end. The skin colour model (re-centred on this frame's face) then keeps
-    only skin: collar, necklace, hair falling beside the neck and the shirt stay out."""
+    only skin: collar, necklace, hair falling beside the neck and the shirt stay out.
+    cloth: what the body's parser calls clothes on this picture (0..1, neck_cloth), or None: left out where the face's parser is not
+    trusted (NECK_CLOTH_OUT)."""
     from ..warp import body as B
     if _off is None:
         try:
-            o_ = _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse, protect)
+            o_ = _neck_roi(lm, kp, widths, shape, sx, sy, prob, alpha, fth, rgb, hands, parse, protect, cloth)
             if o_ is not None:
                 return o_
         except Exception:
@@ -2023,7 +2029,6 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
     # how far down: about three quarters of a face width, less where the shoulders really are higher up
     length = 0.75 * Wf
     uN_ = None                                   # where the neck's base is across (along ex, from the chin), when the shoulders say so
-    near_d = None                                # (NECK_SHOULDERS_NEAR) the sure shoulders' distance under the chin, when nearer than a neck's
     if kp is not None:
         ls, rs = kp[S.L_SH, :2], kp[S.R_SH, :2]
         if np.isfinite(ls).all() and np.isfinite(rs).all():
@@ -2033,9 +2038,6 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
             if 1.2 * Wf < sw < 4.0 * Wf and 0.25 * Wf < d < 1.4 * Wf:
                 length = min(length, d + 0.05 * Wf)
                 uN_ = float((N - L[8]) @ ex)
-            elif NECK_SHOULDERS_NEAR is not None and 1.2 * Wf < sw < 4.0 * Wf and -float(NECK_SHOULDERS_NEAR[3]) * Wf < d <= 0.25 * Wf \
-                    and np.asarray(kp).shape[1] > 2 and min(float(kp[S.L_SH, 2]), float(kp[S.R_SH, 2])) >= float(NECK_SHOULDERS_NEAR[0]):
-                near_d = d
     # the top follows the jaw (the skin right under it is neck), kept to the neck's width
     jaw = L[3:14]
     top = jaw + down * 0.02 * Wf
@@ -2054,9 +2056,6 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
     u = (top - c) @ ex
     keep = np.abs(u) <= hw * 1.25
     top = top[keep] if keep.sum() >= 3 else top
-    if near_d is not None and face_turn(lm) <= float(NECK_SHOULDERS_NEAR[2]):
-        # (NECK_SHOULDERS_NEAR) the chin at the shoulders' height on a face seen from the front: the band ends at the shoulders
-        length = min(length, max(float(NECK_SHOULDERS_NEAR[1]) * Wf, near_d + 0.05 * Wf))
     bshift_ = shift_
     if NECK_TURN is not None and uN_ is not None and shift_ != 0.0:
         # (1.27.1, c025 f5 p0, a face in profile: the neck runs from under the ear down to between the shoulders, past the jaw's middle) on a turned
@@ -2180,6 +2179,12 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
                                       max(1.0, 0.015 * Wf)) * 1.8, 0, 1)
         cov = cv2.GaussianBlur(parse["cover"], (0, 0), max(1.0, 0.04 * Wf))
         f = f * (1.0 - tr * (1.0 - cov * gn) * 0.95)
+    if cloth is not None and NECK_CLOTH_OUT is not None and np.shape(cloth)[:2] == tuple(shape) and f.max() > 0.01:
+        # (NECK_CLOTH_OUT) a face's parser that is not trusted has told nothing from the neck above: the colour alone said neck. What the
+        # body's parser calls clothes is none
+        k_ = neck_cloth_share(parse)
+        if k_ > 0:
+            f = f * (1.0 - k_ * np.clip(cloth, 0.0, 1.0))
     if hands is not None:
         # a hand or forearm in front of the neck is skin too, and the same person: carved out by its joints
         hm = np.zeros(shape, np.uint8)
@@ -2231,6 +2236,39 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
             _up()
             pass
     return f * gs_
+
+
+def neck_cloth_share(parse) -> float:
+    """(NECK_CLOTH_OUT) How far the body's parser's clothes are left out of the neck's mask of a face with these parser maps (None: none):
+    1 where the face's parser is not trusted, 0 where it is (and with the constant off)."""
+    if NECK_CLOTH_OUT is None:
+        return 0.0
+    tr = 0.0
+    try:
+        tr = float(parse.get("trust", 0)) if parse is not None else 0.0
+    except Exception:
+        tr = 0.0
+    return float(1.0 - _ss(float(NECK_CLOTH_OUT[0]), float(NECK_CLOTH_OUT[1]), tr))
+
+
+def neck_cloth(tracker, t: int, p: int, rgb_u8, shape, parse) -> Optional[np.ndarray]:
+    """(NECK_CLOTH_OUT) What the body's parser calls clothes or accessories on person p's own pixels of this picture, 0..1 at `shape` (through
+    bodyskin.NOT_SKIN, as the body's skin and the armpit's stage read it); None where it is not asked for (the face's parser is trusted) or
+    cannot be had (no matte, no parser)."""
+    if neck_cloth_share(parse) <= 0 or tracker is None or rgb_u8 is None:
+        return None
+    try:
+        h, w = int(shape[0]), int(shape[1])
+        own, _o = BS.ownership(tracker, t, p, (w, h), others=False)
+        if own is None or float(own.max()) <= 0.3:
+            return None
+        pr = BS._parse_cached(tracker, p, t, rgb_u8, own)
+        if pr is None or "cloth" not in pr:
+            return None
+        return BS._ss(BS.NOT_SKIN[0], BS.NOT_SKIN[1], BS._place(pr, "cloth", (h, w))).astype(np.float32)
+    except Exception:
+        _up()
+        return None
 
 
 def makeup_masks(lm: np.ndarray, shape, prob: np.ndarray, excl: np.ndarray, which, fth: float = 1.5):
@@ -6254,6 +6292,14 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
 
         arm_on = ARMPIT > 0 and (ARMPIT_PIDS is None or person.id in ARMPIT_PIDS)
 
+        def neck_cloth_():
+            """(NECK_CLOTH_OUT) what the body's parser calls clothes on this person, for the neck's mask; None where the face's parser is trusted"""
+            if "neck_cloth" not in state:
+                b_ = base()
+                with _tm("raw.neck_cloth"):
+                    state["neck_cloth"] = neck_cloth(tracker, t, p, b_["rgb"], shape, b_.get("parse"))
+            return state["neck_cloth"]
+
         def body():
             with block_, _tm("raw.body"):
                 return _body()
@@ -6271,7 +6317,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 if "neck" in regions and lm is not None:
                     b_ = base()
                     nk = neck_mask(lm, kpb, wdb, shape, px.sx, px.sy, b_["prob"], b_["alpha"], fth, b_["rgb"], None,
-                                   b_.get("parse"), protect=b_.get("protect"))
+                                   b_.get("parse"), protect=b_.get("protect"), cloth=neck_cloth_())
                 br = body_regions(regions, kpb, hd, shape, px.sx, px.sy, nk, fth)
                 state["body"] = br
             return state["body"]
@@ -6556,7 +6602,7 @@ def _prepare_raw(cut, tracker, t: int, cache: Optional[dict] = None, only: Optio
                 hl.append(h_)
             hnd = np.concatenate(hl, 0) if hl else None
             return _hg(neck_mask(lm, kpn, wdn, shape, px.sx, px.sy, b_["prob"], b_["alpha"], fth,
-                                 b_["rgb"], hnd, b_.get("parse"), protect=b_.get("protect")))
+                                 b_["rgb"], hnd, b_.get("parse"), protect=b_.get("protect"), cloth=neck_cloth_()))
 
         def mk_body_of(bscope_):
             from ..core.project import body_scope_set as _bss
