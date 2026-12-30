@@ -2243,11 +2243,7 @@ def neck_cloth_share(parse) -> float:
     1 where the face's parser is not trusted, 0 where it is (and with the constant off)."""
     if NECK_CLOTH_OUT is None:
         return 0.0
-    tr = 0.0
-    try:
-        tr = float(parse.get("trust", 0)) if parse is not None else 0.0
-    except Exception:
-        tr = 0.0
+    tr = float(parse.get("trust", 0) or 0.0) if parse is not None else 0.0
     return float(1.0 - _ss(float(NECK_CLOTH_OUT[0]), float(NECK_CLOTH_OUT[1]), tr))
 
 
