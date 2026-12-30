@@ -152,7 +152,7 @@ def test_without_enough_to_go_by_the_parser_is_believed_as_before(what, monkeypa
     rgb, raw, skin = _picture(shape)
     own = None
     if what == "no sure skin":
-        skin[:] = 0.5
+        skin[:] = 0.25                                    # (under the bar the parser's skin begins to count from)
     elif what == "no sure clothes":
         raw[420:] = 0.85
     elif what == "not this person's":
@@ -162,6 +162,23 @@ def test_without_enough_to_go_by_the_parser_is_believed_as_before(what, monkeypa
     elif what == "no picture":
         rgb = None
     assert np.array_equal(RE.neck_cloth_weight(raw, lm, shape, skin, rgb, own), RE.neck_cloth_weight(raw, lm, shape))
+
+
+def test_the_skin_and_the_clothes_are_weighed_not_cut():
+    """SUNRISE 014 f1 and one of the five frames of 007 f68: no pixel the parser called skin 0.7 and over, thousands it called skin 0.3 to
+    0.7, and the neck's foot was not given back in those frames alone."""
+    lm, shape = _face()
+    rgb, raw, skin = _picture(shape)
+    q = np.s_[340:410, 100:250]
+    lo, hi = RE.NECK_CLOTH_KINDS[:2]
+    skin[skin > 0] = 0.5 * (lo + hi)                      # a parser half sure of the skin: half the weight, and still thousands of pixels
+    assert RE.neck_cloth_weight(raw, lm, shape, skin, rgb, None)[q].max() < 0.01
+    skin[skin > 0] = lo + 0.01                            # hardly at all: a five-hundredth of the weight a pixel, too little together
+    n = float(RE._ss(lo, hi, lo + 0.01)) * float((skin > 0).sum())
+    assert n < RE.NECK_CLOTH_COLOUR[6]
+    assert np.allclose(RE.neck_cloth_weight(raw, lm, shape, skin, rgb, None)[q], 0.5)
+    c0, c1 = RE.NECK_CLOTH_KINDS[2:]
+    assert lo < hi and c0 < c1 and c0 >= RE.NECK_CLOTH_OUT[2]
 
 
 def test_other_sizes_are_not_asked():

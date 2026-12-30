@@ -1936,16 +1936,21 @@ NECK_CLOTH_OUT = (0.5, 0.9, 0.7, 0.9, 0.1, 0.3)
 # the face and is believed as before (c024: 0.03 of it on the face). None: off.
 NECK_CLOTH_FACE = (0.35, 0.65)
 # NECK_CLOTH_COLOUR: where the parser is not sure of its clothes (under [1], wholly under [0]) the colour is asked too: what is coloured as
-# this person's sure skin (the parser's skin, 0.7 and over) and not as their sure clothes (0.9 and over) around the neck stays neck (f68:
+# this person's sure skin and not as their sure clothes (NECK_CLOTH_KINDS) around the neck stays neck (f68:
 # the shaded foot of the neck between the wings of a shirt's collar, called clothes 0.8 to 0.9, a tenth of the neck's mask; the collar
 # itself, 0.9 and over and coloured as the shirt, still goes). a and b of Lab, each kind's mean and spread (no spread under [3]); the skin
 # has to be the likelier by [2] (log). The colour is heard from [4] spreads between the two kinds and fully from [5], with [6] pixels of
-# each (fully from twice as many): clothes coloured as their wearer's skin say nothing (c024's pink sleeve: 1.4 to 2.3 apart from frame to
+# each by weight (fully from twice as many): clothes coloured as their wearer's skin say nothing (c024's pink sleeve: 1.4 to 2.3 apart from frame to
 # frame and person to person, so the say comes in by degrees and not at a line the frames would cross), and the parser is believed as
 # before. Where the parser calls skin-coloured clothes skin (a pink T-shirt under a blue hoodie, c030) the colour gives a part of them
 # back that the parser's doubt had taken: as 1.39.2 had them. Both only ever keep more of the neck: the mask lies between 1.39.2's and the
 # one NECK_CLOTH_OUT alone gives. None: off.
 NECK_CLOTH_COLOUR = (0.85, 0.93, 4.0, 2.5, 2.0, 3.0, 300)
+# NECK_CLOTH_KINDS: what counts as the person's sure skin and sure clothes for that, by weight: the parser's skin from [0] (nothing) to [1]
+# (wholly), its clothes from [2] to [3]. Weighed and not cut at one bar: on the faces the colour is asked for the parser is unsure of the
+# skin too (SUNRISE 014 f1, a face a third of the picture's height: 846 pixels of skin at 0.7 and over, 25,620 at 0.3; and of the five
+# frames a render of 007 f68 makes masks for, one had too few and its neck's foot was not given back).
+NECK_CLOTH_KINDS = (0.3, 0.7, 0.85, 0.95)
 NECK_SHADE_MIN = 0.045     # of the face width: narrower stretches the colour model leaves out stay out (hair, a chain)
 NECK_UP_PARSED = True      # (11/28) a face short from the brows to the chin (bowed, or thrown back): the parser's sure neck stays neck (False: none)
 
@@ -2317,16 +2322,24 @@ def _neck_cloth_by_colour(w: np.ndarray, raw: np.ndarray, L: np.ndarray, skin: n
     u = (1.0 - _ss(float(c[0]), float(c[1]), rq)) * (wq > 0)
     if not (u > 0.01).any():                              # (nothing left out that the parser is unsure of)
         return w
-    mine = np.ones(rq.shape, bool) if own is None else np.asarray(own)[q] > 0.5
-    S = (np.asarray(skin, np.float32)[q] >= 0.7) & mine
-    C = (rq >= 0.9) & mine
-    k = float(_ss(float(c[6]), 2.0 * float(c[6]), float(min(int(S.sum()), int(C.sum())))))
+    kn = NECK_CLOTH_KINDS
+    wS = _ss(float(kn[0]), float(kn[1]), np.asarray(skin, np.float32)[q])
+    wC = _ss(float(kn[2]), float(kn[3]), rq)
+    if own is not None:
+        mine = np.asarray(own)[q] > 0.5
+        wS, wC = wS * mine, wC * mine
+    nS, nC = float(wS.sum()), float(wC.sum())
+    k = float(_ss(float(c[6]), 2.0 * float(c[6]), min(nS, nC)))
     if k <= 0:
         return w
     ab = cv2.cvtColor(np.ascontiguousarray(np.asarray(rgb_u8)[q][:, :, :3]), cv2.COLOR_RGB2LAB).astype(np.float32)[:, :, 1:]
     ab = cv2.GaussianBlur(ab, (0, 0), max(1.0, 0.01 * Wf))
-    mS, mC = ab[S].mean(0), ab[C].mean(0)
-    sS, sC = np.maximum(ab[S].std(0), float(c[3])), np.maximum(ab[C].std(0), float(c[3]))
+
+    def kind(wt, n):                                      # (a kind's mean colour and spread, by its weights)
+        m = (ab * wt[:, :, None]).sum((0, 1)) / n
+        return m, np.maximum(np.sqrt((((ab - m) ** 2) * wt[:, :, None]).sum((0, 1)) / n), float(c[3]))
+
+    (mS, sS), (mC, sC) = kind(wS, nS), kind(wC, nC)
     k *= float(_ss(float(c[4]), float(c[5]), float(np.sqrt((((mS - mC) ** 2) / (sS ** 2 + sC ** 2)).sum()))))
     if k <= 0:
         return w                                          # (the two are coloured alike: the colour says nothing)
