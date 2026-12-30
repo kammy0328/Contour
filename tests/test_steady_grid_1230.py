@@ -1,6 +1,7 @@
-"""(12/30, 1.39.3) The steadying's work box lies on a grid: a change of a few pixels at the edge of all that was retouched no longer cuts and
-scales the flow's picture anew, which changed the result everywhere a little (BEEP c024: 10 pixels of a sleeve, 5 levels, for a change
-under an eye 1,500 px away)."""
+"""(12/30) The steadying's work box can lie on a grid (temporal.STEADY_GRID): a change of a few pixels at the edge of all that was retouched
+then no longer cuts and scales the flow's picture anew, which changes the result everywhere a little (BEEP c024: 10 pixels of a sleeve, 5
+levels, for a change under an eye 1,500 px away). Off as the program comes (None): at 128 it gave every cut another flow and moved the
+places where frames disagree about (R60: 18 of 69 cases over 4 levels somewhere, ILLIT c025's dash under the eye back)."""
 import numpy as np
 import cv2
 import pytest
@@ -30,7 +31,12 @@ def _frames(extra_top: bool, n: int = 5, H: int = 720, W: int = 1280):
     return src, out
 
 
+def test_off_as_the_program_comes():
+    assert TM.STEADY_GRID is None
+
+
 def test_a_few_pixels_at_the_boxs_edge_leave_the_rest_as_it_was(monkeypatch):
+    monkeypatch.setattr(TM, "STEADY_GRID", 128)
     a = TM.steady_win(*_frames(True), [(1, 1)], 1023.0)[0].astype(np.int32)
     b = TM.steady_win(*_frames(False), [(1, 1)], 1023.0)[0].astype(np.int32)
     mid = np.s_[330:470, 560:720]
@@ -43,7 +49,8 @@ def test_a_few_pixels_at_the_boxs_edge_leave_the_rest_as_it_was(monkeypatch):
     assert not np.array_equal(a0[mid], b0[mid])
 
 
-def test_the_box_is_on_the_grid_and_inside_the_picture():
+def test_the_box_is_on_the_grid_and_inside_the_picture(monkeypatch):
+    monkeypatch.setattr(TM, "STEADY_GRID", 128)
     m = np.zeros((700, 1000), bool)
     m[205:300, 410:500] = True
     y0, y1, x0, x1 = TM._box(m, TM.STEADY_PAD)
@@ -53,3 +60,8 @@ def test_the_box_is_on_the_grid_and_inside_the_picture():
     m[690:, 990:] = True                                     # (at the picture's corner: not past it)
     assert TM._box(m, TM.STEADY_PAD)[1::2] == (700, 1000)
     assert TM._box(np.zeros((10, 10), bool), 4) is None
+    # off: to the pixel
+    monkeypatch.setattr(TM, "STEADY_GRID", None)
+    m = np.zeros((700, 1000), bool)
+    m[205:300, 410:500] = True
+    assert TM._box(m, 24) == (181, 324, 386, 524)
