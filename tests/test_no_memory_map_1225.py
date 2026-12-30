@@ -198,3 +198,87 @@ def test_a_piece_within_the_rows_read_last_is_not_read_again(tmp_path):
     assert np.array_equal(Y[5:45, 0:70], fr[1, 5:45]) and n["k"] == 2          # (rows outside: read)
     assert np.array_equal(A.frame(2)[10:12], fr[2, 10:12]) and n["k"] == 3      # (another frame's own object)
     A.close()
+
+
+def test_a_new_file_on_a_slow_network_drive_is_written_out_as_zeros(tmp_path, monkeypatch):
+    """(12/30, 1.39.3) the NAS takes 8.7 s to make a 125 MB file at its whole length at once (it writes the length itself, 15 MB a second) and
+    0.5 s to take the same zeros from here. A network drive is tried once with a short file; a slow one gets its files written out. The same
+    file of zeros either way, and a local disk is not tried at all"""
+    calls = {"probe": 0, "remote": 0}
+    monkeypatch.setattr(PX, "PRESIZE_MIN_MB", 1)
+    monkeypatch.setattr(PX, "_presize_slow", {})
+
+    def remote(p):
+        calls["remote"] += 1
+        return True
+
+    def probe(folder):
+        calls["probe"] += 1
+        return True
+    monkeypatch.setattr(PX, "_is_remote", remote)
+    monkeypatch.setattr(PX, "_probe_slow", probe)
+    wrote = {"n": 0}
+    real_open = open
+
+    class _F:
+        def __init__(self, f):
+            self.f = f
+
+        def write(self, b):
+            wrote["n"] += len(b)
+            return self.f.write(b)
+
+        def truncate(self, n):
+            raise AssertionError("made at once on a slow drive")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+    def opened(p, mode="r", *a, **k):
+        f = real_open(p, mode, *a, **k)
+        return _F(f) if mode == "wb" and str(p).endswith(".u8") else f
+    monkeypatch.setattr("builtins.open", opened)
+    shape = (5, 700, 900)                                   # 3.15 MB
+    A = PX.FrameArray(tmp_path / "a.u8", dtype=np.uint8, mode="w+", shape=shape)
+    monkeypatch.setattr("builtins.open", real_open)
+    assert wrote["n"] == 5 * 700 * 900 and (tmp_path / "a.u8").stat().st_size == 5 * 700 * 900
+    assert not A[4].any() and not A[0].any()
+    A[2] = np.full((700, 900), 7, np.uint8)
+    assert int(A[2].min()) == 7 and not A[3].any()
+    A.close()
+    PX.FrameArray(tmp_path / "b.u8", dtype=np.uint8, mode="w+", shape=shape).close()
+    assert calls["probe"] == 1                               # (the drive is tried once a run)
+
+
+def test_a_fast_or_local_drive_gets_its_length_at_once_as_before(tmp_path, monkeypatch):
+    monkeypatch.setattr(PX, "PRESIZE_MIN_MB", 1)
+    monkeypatch.setattr(PX, "_presize_slow", {})
+    probes = []
+    monkeypatch.setattr(PX, "_probe_slow", lambda folder: probes.append(folder) or False)
+    # a local disk: not tried
+    PX.FrameArray(tmp_path / "a.u8", dtype=np.uint8, mode="w+", shape=(5, 700, 900)).close()
+    assert probes == [] and (tmp_path / "a.u8").stat().st_size == 5 * 700 * 900
+    # a network drive that sets the length at once: tried, then as before
+    monkeypatch.setattr(PX, "_is_remote", lambda p: True)
+    B = PX.FrameArray(tmp_path / "b.u8", dtype=np.uint8, mode="w+", shape=(5, 700, 900))
+    assert len(probes) == 1 and (tmp_path / "b.u8").stat().st_size == 5 * 700 * 900 and not B[4].any()
+    B.close()
+    # switched off: never tried
+    monkeypatch.setattr(PX, "PRESIZE_PROBE_MB", None)
+    monkeypatch.setattr(PX, "_presize_slow", {})
+    PX.FrameArray(tmp_path / "c.u8", dtype=np.uint8, mode="w+", shape=(5, 700, 900)).close()
+    assert len(probes) == 1
+
+
+def test_the_probe_times_a_short_file_and_leaves_nothing(tmp_path, monkeypatch):
+    d = tmp_path / "prj"
+    d.mkdir()
+    assert PX._probe_slow(d) is False                        # (a local disk sets 4 MB at once)
+    assert list(d.iterdir()) == []
+    monkeypatch.setattr(PX, "PRESIZE_SLOW_S", -1.0)           # (any time at all counts as slow: the other answer)
+    assert PX._probe_slow(d) is True and list(d.iterdir()) == []
+    assert PX._probe_slow(tmp_path / "no_such_folder") is False
+    assert PX._drive_of(__import__("pathlib").Path(r"\\nas\share\prj\m.u8")) == r"\\nas\share"
