@@ -1930,19 +1930,22 @@ NECK_CLOTH_OUT = (0.5, 0.9, 0.7, 0.9, 0.1, 0.3)
 # (12/31, the look at every close-up of the test projects before 1.39.3 went out: MG SUNRISE 007, a backlit profile, the face's parser not
 # trusted at all. The results were the same to a level, nothing to retouch lay there; the neck's mask was not.)
 # NECK_CLOTH_FACE: the body parser's clothes that lie on the face are its mistake, whatever it says of the rest of the face: a region of
-# them (over 0.5, connected) with this share of its area or more inside the hull of the face's landmarks is not believed (f199, a head
-# thrown back: the lips and the chin called clothes 0.8 to 0.9, 0.13 of the face's middle, which [4] lets pass, and the end of the neck's
-# mask under the chin went). A sleeve held before the chin is a region mostly off the face and is believed as before (c024: 0.03 of it on
-# the face). None: off.
-NECK_CLOTH_FACE = 0.5
+# them (over 0.5, connected) is believed less from [0] of its area inside the hull of the face's landmarks and not at all from [1] (f199, a
+# head thrown back: the lips and the chin called clothes 0.8 to 0.9, a region 0.85 on the face and 0.13 of the face's middle, which
+# NECK_CLOTH_OUT[4] lets pass, and the end of the neck's mask under the chin went). A sleeve held before the chin is a region mostly off
+# the face and is believed as before (c024: 0.03 of it on the face). None: off.
+NECK_CLOTH_FACE = (0.35, 0.65)
 # NECK_CLOTH_COLOUR: where the parser is not sure of its clothes (under [1], wholly under [0]) the colour is asked too: what is coloured as
 # this person's sure skin (the parser's skin, 0.7 and over) and not as their sure clothes (0.9 and over) around the neck stays neck (f68:
 # the shaded foot of the neck between the wings of a shirt's collar, called clothes 0.8 to 0.9, a tenth of the neck's mask; the collar
 # itself, 0.9 and over and coloured as the shirt, still goes). a and b of Lab, each kind's mean and spread (no spread under [3]); the skin
-# has to be the likelier by [2] (log), and the colour is asked only where the two kinds lie [4] spreads apart with [5] pixels of each: or
-# it says nothing and the parser is believed as before (c024's pink sleeve and its wearer's skin: 1.7 apart). Both only ever keep more of
-# the neck: the mask lies between 1.39.2's and the one NECK_CLOTH_OUT alone gives. None: off.
-NECK_CLOTH_COLOUR = (0.85, 0.93, 4.0, 2.5, 2.0, 300)
+# has to be the likelier by [2] (log). The colour is heard from [4] spreads between the two kinds and fully from [5], with [6] pixels of
+# each (fully from twice as many): clothes coloured as their wearer's skin say nothing (c024's pink sleeve: 1.4 to 2.3 apart from frame to
+# frame and person to person, so the say comes in by degrees and not at a line the frames would cross), and the parser is believed as
+# before. Where the parser calls skin-coloured clothes skin (a pink T-shirt under a blue hoodie, c030) the colour gives a part of them
+# back that the parser's doubt had taken: as 1.39.2 had them. Both only ever keep more of the neck: the mask lies between 1.39.2's and the
+# one NECK_CLOTH_OUT alone gives. None: off.
+NECK_CLOTH_COLOUR = (0.85, 0.93, 4.0, 2.5, 2.0, 3.0, 300)
 NECK_SHADE_MIN = 0.045     # of the face width: narrower stretches the colour model leaves out stay out (hair, a chain)
 NECK_UP_PARSED = True      # (11/28) a face short from the brows to the chin (bowed, or thrown back): the parser's sure neck stays neck (False: none)
 
@@ -2271,8 +2274,8 @@ def neck_cloth_share(parse) -> float:
 
 
 def _neck_cloth_off_face(w: np.ndarray, raw: np.ndarray, L: np.ndarray) -> np.ndarray:
-    """(NECK_CLOTH_FACE) w without the regions of the parser's clothes (raw over 0.5, connected) that lie on the face: that share of their
-    area or more inside the hull of the landmarks L."""
+    """(NECK_CLOTH_FACE) w with less or none of the regions of the parser's clothes (raw over 0.5, connected) that lie on the face: by the
+    share of their area inside the hull of the landmarks L."""
     face = np.zeros(w.shape, np.uint8)
     cv2.fillConvexPoly(face, cv2.convexHull(np.round(L[:68]).astype(np.int32)), 1)
     x, y, bw, bh = cv2.boundingRect(face)
@@ -2286,11 +2289,13 @@ def _neck_cloth_off_face(w: np.ndarray, raw: np.ndarray, L: np.ndarray) -> np.nd
     ids, cnt = np.unique(lab[q][on], return_counts=True)
     out = None
     for i, k in zip(ids.tolist(), cnt.tolist()):
-        if i and k >= float(NECK_CLOTH_FACE) * float(st[i, cv2.CC_STAT_AREA]):
+        f = float(_ss(float(NECK_CLOTH_FACE[0]), float(NECK_CLOTH_FACE[1]), k / max(float(st[i, cv2.CC_STAT_AREA]), 1.0))) if i else 0.0
+        if f > 0:
             out = w.copy() if out is None else out
             x0, y0, w0, h0 = (int(v) for v in st[i, :4])
             r = np.s_[y0:y0 + h0, x0:x0 + w0]
-            out[r][lab[r] == i] = 0.0
+            m = lab[r] == i
+            out[r][m] = out[r][m] * (1.0 - f)
     return w if out is None else out
 
 
@@ -2315,18 +2320,20 @@ def _neck_cloth_by_colour(w: np.ndarray, raw: np.ndarray, L: np.ndarray, skin: n
     mine = np.ones(rq.shape, bool) if own is None else np.asarray(own)[q] > 0.5
     S = (np.asarray(skin, np.float32)[q] >= 0.7) & mine
     C = (rq >= 0.9) & mine
-    if int(S.sum()) < int(c[5]) or int(C.sum()) < int(c[5]):
+    k = float(_ss(float(c[6]), 2.0 * float(c[6]), float(min(int(S.sum()), int(C.sum())))))
+    if k <= 0:
         return w
     ab = cv2.cvtColor(np.ascontiguousarray(np.asarray(rgb_u8)[q][:, :, :3]), cv2.COLOR_RGB2LAB).astype(np.float32)[:, :, 1:]
     ab = cv2.GaussianBlur(ab, (0, 0), max(1.0, 0.01 * Wf))
     mS, mC = ab[S].mean(0), ab[C].mean(0)
     sS, sC = np.maximum(ab[S].std(0), float(c[3])), np.maximum(ab[C].std(0), float(c[3]))
-    if float(np.sqrt((((mS - mC) ** 2) / (sS ** 2 + sC ** 2)).sum())) < float(c[4]):
+    k *= float(_ss(float(c[4]), float(c[5]), float(np.sqrt((((mS - mC) ** 2) / (sS ** 2 + sC ** 2)).sum()))))
+    if k <= 0:
         return w                                          # (the two are coloured alike: the colour says nothing)
     llr = 0.5 * ((((ab - mC) / sC) ** 2).sum(2) - (((ab - mS) / sS) ** 2).sum(2)) + float(np.log(sC.prod() / sS.prod()))
     s = 1.0 / (1.0 + np.exp(-np.clip(llr - float(c[2]), -30.0, 30.0)))
     out = w.copy()
-    out[q] = (wq * (1.0 - u * s)).astype(np.float32)
+    out[q] = (wq * (1.0 - k * u * s)).astype(np.float32)
     return out
 
 

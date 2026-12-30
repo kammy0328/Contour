@@ -49,13 +49,28 @@ def test_a_sleeve_before_the_chin_is_believed_as_it_was():
 def test_the_end_of_the_necks_mask_under_the_chin_stays():
     lm, shape = _face()
     raw = np.zeros(shape, np.float32)
-    raw[262:304, 228:292] = 0.85                          # the lips, the chin and a strip under it (0.62 of it on the face)
+    raw[262:300, 230:290] = 0.85                          # the lips, the chin and a strip under it (0.69 of it on the face)
     one = np.ones(shape, np.float32)
     args = (lm, None, None, shape, 1.0, 1.0, one, None, 1.5, None, None, None)
     a = RE.neck_mask(*args, cloth=None)
     b = RE.neck_mask(*args, cloth=RE.neck_cloth_weight(raw, lm, shape))
-    assert a[292:304, 232:288].max() > 0.3                # the mask began there
+    assert a[290:300, 232:288].max() > 0.3                # the mask began there
     assert np.array_equal(a, b)                           # and does still
+
+
+def test_a_region_half_on_the_face_is_believed_by_half():
+    import cv2
+    lm, shape = _face()
+    face = np.zeros(shape, np.uint8)
+    cv2.fillConvexPoly(face, cv2.convexHull(np.round(lm[:68, :2]).astype(np.int32)), 1)
+    raw = np.zeros(shape, np.float32)
+    raw[262:312, 230:290] = 0.95                          # the chin and as much again under it
+    share = float(face[262:312, 230:290].mean())
+    lo, hi = RE.NECK_CLOTH_FACE
+    assert lo < 0.45 < share < 0.6 < hi                   # (between the two: by degrees, not at a line a region's share would cross)
+    w = RE.neck_cloth_weight(raw, lm, shape)
+    want = 1.0 - float(RE._ss(lo, hi, share))
+    assert 0.1 < want < 0.9 and np.allclose(w[262:312, 230:290], want, atol=1e-6)
 
 
 def _picture(shape):
@@ -83,6 +98,36 @@ def test_where_the_parser_is_unsure_the_colour_is_asked():
     assert np.allclose(w[340:410, 270:420], 0.5)          # coloured as the shirt: the parser's say
     assert w[430:].min() == 1.0                           # the shirt itself
     assert (w <= before + 1e-7).all()
+
+
+def _apart(rgb, raw, skin):
+    """how far the sure skin and the sure clothes of a picture are coloured apart, as the engine counts it (in spreads)"""
+    import cv2
+    ab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)[:, :, 1:]
+    mS, mC = ab[skin >= 0.7].mean(0), ab[raw >= 0.9].mean(0)
+    fl = float(RE.NECK_CLOTH_COLOUR[3])
+    return float(np.sqrt((((mS - mC) ** 2) / (2 * fl * fl)).sum()))
+
+
+def test_the_colours_say_comes_in_by_degrees(monkeypatch):
+    lm, shape = _face()
+    rgb, raw, skin = _picture(shape)
+    c = RE.NECK_CLOTH_COLOUR
+    q = np.s_[340:410, 100:250]                           # the unsure band's part coloured as the skin: 0.5 by the parser alone
+    sep = _apart(rgb, raw, skin)
+    assert sep > c[5]                                     # (skin and a blue shirt: far apart, the colour fully heard)
+    monkeypatch.setattr(RE, "NECK_CLOTH_COLOUR", c[:4] + (sep - 1.0, sep + 1.0) + c[6:])
+    w = RE.neck_cloth_weight(raw, lm, shape, skin, rgb, None)
+    assert np.allclose(w[q], 0.25, atol=0.04)             # midway between the two bars: about half heard (the engine blurs the colours a little first)
+    assert 0.02 < float(w[q].min()) and float(w[q].max()) < 0.48
+    monkeypatch.setattr(RE, "NECK_CLOTH_COLOUR", c[:4] + (sep + 1.0, sep + 2.0) + c[6:])
+    assert np.allclose(RE.neck_cloth_weight(raw, lm, shape, skin, rgb, None)[q], 0.5)      # under the first: not heard
+    n = float(min(int((skin >= 0.7).sum()), int((raw >= 0.9).sum())))
+    monkeypatch.setattr(RE, "NECK_CLOTH_COLOUR", c[:6] + (n / 1.5,))
+    assert np.allclose(RE.neck_cloth_weight(raw, lm, shape, skin, rgb, None)[q], 0.25, atol=0.01)   # half as many pixels again as asked for: half heard
+    monkeypatch.setattr(RE, "NECK_CLOTH_COLOUR", c[:6] + (n + 1.0,))
+    assert np.allclose(RE.neck_cloth_weight(raw, lm, shape, skin, rgb, None)[q], 0.5)      # fewer than asked for: not heard
+    assert c[4] < c[5] and RE.NECK_CLOTH_FACE[0] < RE.NECK_CLOTH_FACE[1]
 
 
 def test_what_the_parser_is_sure_of_goes_whatever_its_colour():
