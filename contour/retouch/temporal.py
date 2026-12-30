@@ -28,10 +28,11 @@ STEADY_EPS = 0.25 / 1023.0   # of the plane's range: a change smaller is no chan
 # 418 to 423, the luma the flow is made on was cut and scaled anew, and the flow came out a little different everywhere, which shows where
 # the frames disagree.) A number here puts the box's sides on a grid of that many source pixels (outwards), so that a change of a few
 # pixels at its edge leaves the box, the scale and the flow as they were.
-# Tried at 128 and NOT kept (R60, m121, against the approved R59): the other box is another flow for every cut, and where one frame's
-# retouch stands off its neighbours' the outcome hangs on the flow: 18 of 69 cases came out more than 4 levels different somewhere, up to
-# 16, most of it specks either way (a beanie's knit nearer the original, BEEP c034), but ILLIT c025 f325 got back the short dark dash
-# under the eye that case is there for. A change that only moves such places about is no gain. None: the box to the pixel, as ever
+# Tried at 128 and NOT kept (R60, m121, against the approved R59; R61's first nine cases, the grid off, told its share from that of the neck
+# rule tried with it): the other box is another flow for every cut, and where one frame's retouch stands off its neighbours' the outcome
+# hangs on the flow: places that are the same without it came out up to 16 levels different (a beanie's knit nearer the original on BEEP
+# c034, 15 on c084, 14 on c044, 9 on c023), specks either way. A change that only moves such places about is no gain. None: the box to
+# the pixel, as ever
 STEADY_GRID = None
 STEADY_PAD = 24              # px of the source round the changed region
 STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01:06:43:01: "컬러 깨지는 오류", dark olive patches with hard edges in the

@@ -1,7 +1,7 @@
 """(12/30) The steadying's work box can lie on a grid (temporal.STEADY_GRID): a change of a few pixels at the edge of all that was retouched
 then no longer cuts and scales the flow's picture anew, which changes the result everywhere a little (BEEP c024: 10 pixels of a sleeve, 5
 levels, for a change under an eye 1,500 px away). Off as the program comes (None): at 128 it gave every cut another flow and moved the
-places where frames disagree about (R60: 18 of 69 cases over 4 levels somewhere, ILLIT c025's dash under the eye back)."""
+places where frames disagree about (R60 and R61's first cases: up to 16 levels on places that are the same without it)."""
 import numpy as np
 import cv2
 import pytest
