@@ -1,7 +1,8 @@
 """(12/30, 1.39.3, BEEP c024 p1) Where the face's parser is not trusted (a face half under hands, a small face with no parser at all) the
 colour alone said what is neck under the jaw, and a pink hoodie of the skin's colour was neck: the neck's stages flattened its folds, up to
-20 levels. There the body's parser's clothes are left out of the neck's mask (engine.NECK_CLOTH_OUT). A trusted face parser says it alone,
-as before."""
+20 levels. There what the body's parser is sure is clothes is left out of the neck's mask (engine.NECK_CLOTH_OUT). A trusted face parser
+says it alone, as before; a body parser that is only half sure, or that calls the middle of the face itself clothes, takes nothing away
+(R63: a real neck in hard sun, BEEP c087, and the same picture with another matte, prep 068)."""
 import numpy as np
 import pytest
 
@@ -74,7 +75,8 @@ def test_off_is_as_before(monkeypatch):
     monkeypatch.setattr(RE, "NECK_CLOTH_OUT", None)
     assert np.array_equal(_mask(None), _mask(_cloth(shape)))
     assert RE.neck_cloth_share(None) == 0.0
-    assert RE.neck_cloth(object(), 0, 0, np.zeros(shape + (3,), np.uint8), shape, None) is None
+    assert RE.neck_cloth(object(), 0, 0, np.zeros(shape + (3,), np.uint8), shape, None, _face()[0]) is None
+    assert RE.neck_cloth_weight(np.ones(shape, np.float32), _face()[0], shape) is None
 
 
 def test_on_the_region_as_on_the_whole_picture(monkeypatch):
@@ -99,6 +101,43 @@ def test_the_share():
     assert RE.neck_cloth_share({"trust": 1.0}) == 0.0
 
 
+def test_only_what_the_body_parser_is_sure_of():
+    lm, shape = _face()
+    raw = np.zeros(shape, np.float32)
+    raw[340:, :100] = 0.6                                 # under bodyskin.NOT_SKIN's top (0.65) and over its foot: not sure enough here
+    raw[340:, 100:200] = 0.8
+    raw[340:, 200:300] = 0.95
+    w = RE.neck_cloth_weight(raw, lm, shape)
+    assert w.dtype == np.float32 and w.shape == shape
+    assert w[400, 50] == 0.0 and abs(w[400, 150] - 0.5) < 1e-6 and w[400, 250] == 1.0 and w[:330].max() == 0.0
+    lo, hi = RE.NECK_CLOTH_OUT[2:4]
+    assert lo >= 0.65 and hi > lo                         # (the neck's own bar, above the one the body's skin goes by)
+
+
+def test_a_body_parser_that_calls_the_face_clothes_is_not_believed():
+    lm, shape = _face()
+    L = np.round(lm[27:68, :2]).astype(np.int32)
+    import cv2
+    mid = np.zeros(shape, np.uint8)
+    cv2.fillConvexPoly(mid, cv2.convexHull(L), 1)
+    ys, xs = np.nonzero(mid)
+    raw = np.zeros(shape, np.float32)
+    raw[340:, :] = 1.0                                    # clothes under the chin, the face left alone: believed
+    assert RE.neck_cloth_weight(raw, lm, shape)[400, 250] == 1.0
+    y_cut = int(np.quantile(ys, 0.8))                     # the lowest fifth of the face's middle called clothes: believed by half
+    raw2 = raw.copy()
+    raw2[y_cut:340, :] = 1.0
+    share = float((raw2[mid > 0] > 0.5).mean())
+    w = RE.neck_cloth_weight(raw2, lm, shape)
+    assert 0.1 < share < 0.3 and 0.0 < w[400, 250] < 1.0
+    raw3 = raw.copy()
+    raw3[int(np.quantile(ys, 0.5)):340, :] = 1.0          # half of it: not at all (prep 068 t33: 0.79, and the real neck's mask was gone)
+    assert RE.neck_cloth_weight(raw3, lm, shape) is None
+    bad = lm.copy()
+    bad[30] = np.nan
+    assert RE.neck_cloth_weight(raw, bad, shape) is None
+
+
 class _Tracker:
     pass
 
@@ -108,6 +147,8 @@ def test_the_body_parsers_clothes_for_the_neck(monkeypatch):
     rgb = np.zeros(shape + (3,), np.uint8)
     own = np.zeros(shape, np.float32)
     own[20:180, 50:250] = 1.0
+    lm = _face()[0].copy()
+    lm[:, :2] = lm[:, :2] * 0.3 + (50, 0)                 # a face in the upper half of the person's box (its middle: y 42..78)
     seen = []
 
     def ownership(tracker, t, p, size, others=True):
@@ -116,7 +157,7 @@ def test_the_body_parsers_clothes_for_the_neck(monkeypatch):
 
     cloth = np.zeros((64, 64), np.uint8)
     cloth[32:, :] = 255                                   # the lower half of the person's box: clothes
-    cloth[:32, :] = 60                                    # the upper half: under NOT_SKIN's foot (0.35), skin to the parser
+    cloth[:32, :] = 60                                    # the upper half: skin to the parser
 
     def parsed(tracker, p, t, rgb_u8, own_):
         seen.append(("parse", p, t, rgb_u8.shape[:2]))
@@ -125,17 +166,23 @@ def test_the_body_parsers_clothes_for_the_neck(monkeypatch):
     monkeypatch.setattr(BS, "ownership", ownership)
     monkeypatch.setattr(BS, "_parse_cached", parsed)
     tr = _Tracker()
-    m = RE.neck_cloth(tr, 7, 2, rgb, shape, None)
+    m = RE.neck_cloth(tr, 7, 2, rgb, shape, None, lm)
     assert seen == [("own", 7, 2, (300, 200), False), ("parse", 2, 7, shape)]
     assert m.shape == shape and m.dtype == np.float32
     assert m[130:170, 60:240].min() > 0.99 and m[30:80, 60:240].max() == 0.0 and m[:, :40].max() == 0.0
     # a trusted face parser: not asked for at all
     del seen[:]
-    assert RE.neck_cloth(tr, 7, 2, rgb, shape, {"trust": 1.0}) is None and seen == []
-    # no matte, no parser, no tracker: none
+    assert RE.neck_cloth(tr, 7, 2, rgb, shape, {"trust": 1.0}, lm) is None and seen == []
+    # the parser calls the face itself clothes: not believed
+    cloth[:] = 255
+    assert RE.neck_cloth(tr, 7, 2, rgb, shape, None, lm) is None
+    cloth[:32, :] = 60
+    # no matte, no parser, no tracker, no face: none
     monkeypatch.setattr(BS, "ownership", lambda *a, **k: (None, None))
-    assert RE.neck_cloth(tr, 7, 2, rgb, shape, None) is None
+    assert RE.neck_cloth(tr, 7, 2, rgb, shape, None, lm) is None
     monkeypatch.setattr(BS, "ownership", ownership)
     monkeypatch.setattr(BS, "_parse_cached", lambda *a, **k: None)
-    assert RE.neck_cloth(tr, 7, 2, rgb, shape, None) is None
-    assert RE.neck_cloth(None, 7, 2, rgb, shape, None) is None
+    assert RE.neck_cloth(tr, 7, 2, rgb, shape, None, lm) is None
+    assert RE.neck_cloth(None, 7, 2, rgb, shape, None, lm) is None
+    monkeypatch.setattr(BS, "_parse_cached", parsed)
+    assert RE.neck_cloth(tr, 7, 2, rgb, shape, None, None) is None
