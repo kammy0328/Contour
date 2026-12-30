@@ -1909,6 +1909,15 @@ NECK_PARSE_EAR = 0.30                    # on a turned face the jaw line (below 
 NECK_BRIGHT_REF = 85      # (v2 review) percentile of the lower face's skin the neck's brightness is measured against (None: the median)
 NECK_DARK_PARSED = True     # (1.27.1) where the parser is sure of neck, NECK_DARK does not take it out
 NECK_TURN = (0.25, 0.6)     # (1.27.1) face turn from .. to which the neck band moves under the jaw's middle and widens to it (None = off)
+# (12/30, 1.39.3, BEEP c024 p1, f11 to f14: a head tilted onto its hands, the chin down at the shoulders' height, the neck behind the hands.
+# The shoulders, both sure (0.87 and 0.89), put the neck's base 0.15 to 0.18 of the face width under the chin. From 0.25 on the band ends at
+# the shoulders; under 0.25 they were taken for no shoulders at all and the band ran its whole 0.75 face widths down the face's axis, onto a
+# pink hoodie whose colour the skin's model takes (0.77), with a parser not trusted on a face half under hands (0.15): the neck's stages
+# flattened the cloth's folds, up to 20 levels on a sleeve 1.16 face widths from the face; one frame on, at 0.25, the mask was a fifth of
+# that) a face seen from the front ([2]: the turn up to which), both shoulders at least [0] sure and as far apart as shoulders are: the band
+# ends at the shoulders however near the chin they are, no shorter than [1] of the face width (the skin right under the jaw). The shoulders
+# higher than the chin by more than [3] of the face width are no shoulders for this, as before. None: as before
+NECK_SHOULDERS_NEAR = (0.6, 0.12, 0.25, 0.5)
 NECK_SHADE_MIN = 0.045     # of the face width: narrower stretches the colour model leaves out stay out (hair, a chain)
 NECK_UP_PARSED = True      # (11/28) a face short from the brows to the chin (bowed, or thrown back): the parser's sure neck stays neck (False: none)
 
@@ -2014,6 +2023,7 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
     # how far down: about three quarters of a face width, less where the shoulders really are higher up
     length = 0.75 * Wf
     uN_ = None                                   # where the neck's base is across (along ex, from the chin), when the shoulders say so
+    near_d = None                                # (NECK_SHOULDERS_NEAR) the sure shoulders' distance under the chin, when nearer than a neck's
     if kp is not None:
         ls, rs = kp[S.L_SH, :2], kp[S.R_SH, :2]
         if np.isfinite(ls).all() and np.isfinite(rs).all():
@@ -2023,6 +2033,9 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
             if 1.2 * Wf < sw < 4.0 * Wf and 0.25 * Wf < d < 1.4 * Wf:
                 length = min(length, d + 0.05 * Wf)
                 uN_ = float((N - L[8]) @ ex)
+            elif NECK_SHOULDERS_NEAR is not None and 1.2 * Wf < sw < 4.0 * Wf and -float(NECK_SHOULDERS_NEAR[3]) * Wf < d <= 0.25 * Wf \
+                    and np.asarray(kp).shape[1] > 2 and min(float(kp[S.L_SH, 2]), float(kp[S.R_SH, 2])) >= float(NECK_SHOULDERS_NEAR[0]):
+                near_d = d
     # the top follows the jaw (the skin right under it is neck), kept to the neck's width
     jaw = L[3:14]
     top = jaw + down * 0.02 * Wf
@@ -2041,6 +2054,9 @@ def neck_mask(lm: np.ndarray, kp: np.ndarray, widths, shape, sx: float, sy: floa
     u = (top - c) @ ex
     keep = np.abs(u) <= hw * 1.25
     top = top[keep] if keep.sum() >= 3 else top
+    if near_d is not None and face_turn(lm) <= float(NECK_SHOULDERS_NEAR[2]):
+        # (NECK_SHOULDERS_NEAR) the chin at the shoulders' height on a face seen from the front: the band ends at the shoulders
+        length = min(length, max(float(NECK_SHOULDERS_NEAR[1]) * Wf, near_d + 0.05 * Wf))
     bshift_ = shift_
     if NECK_TURN is not None and uN_ is not None and shift_ != 0.0:
         # (1.27.1, c025 f5 p0, a face in profile: the neck runs from under the ear down to between the shoulders, past the jaw's middle) on a turned
