@@ -22,6 +22,18 @@ STEADY = True
 STEADY_FLOW_W = 960          # the flow is made on the source's luma at most this wide (the retouched region's box)
 STEADY_FB = 1.8              # px of that flow picture: forward and backward flow disagreeing by more, the neighbour is not used there
 STEADY_EPS = 0.25 / 1023.0   # of the plane's range: a change smaller is no change (where the engine changed nothing)
+# (12/30, BEEP c024 on the regression set: 1.39.2 moved where the lids' band begins, a few pixels under four people's eyes; 10 pixels on a
+# sleeve 1,500 px from the nearest of those eyes came out 5 levels different, and only with the steadying on. The work box is the box of
+# every changed pixel of the frames, to the pixel: the topmost changed pixel of the picture was one of the lid's, the box's top went from row
+# 418 to 423, the luma the flow is made on was cut and scaled anew, and the flow came out a little different everywhere, which shows where
+# the frames disagree.) A number here puts the box's sides on a grid of that many source pixels (outwards), so that a change of a few
+# pixels at its edge leaves the box, the scale and the flow as they were.
+# Tried at 128 and NOT kept (R60, m121, against the approved R59; R61's first nine cases, the grid off, told its share from that of the neck
+# rule tried with it): the other box is another flow for every cut, and where one frame's retouch stands off its neighbours' the outcome
+# hangs on the flow: places that are the same without it came out up to 16 levels different (a beanie's knit nearer the original on BEEP
+# c034, 15 on c084, 14 on c044, 9 on c023), specks either way. A change that only moves such places about is no gain. None: the box to
+# the pixel, as ever
+STEADY_GRID = None
 STEADY_PAD = 24              # px of the source round the changed region
 STEADY_NEAR = True           # (11/29 night, the user on LNGSHOT c034 v8 f10, 01:06:43:01: "컬러 깨지는 오류", dark olive patches with hard edges in the
                              # shade under the jaw, in v8 and v10 alike, none on the frame retouched alone) over a smooth dark shade the flow carried the
@@ -79,7 +91,12 @@ def _box(mask: np.ndarray, pad: int) -> Optional[Tuple[int, int, int, int]]:
         return None
     xs = np.flatnonzero(mask.any(0))
     h, w = mask.shape
-    return max(0, ys[0] - pad), min(h, ys[-1] + 1 + pad), max(0, xs[0] - pad), min(w, xs[-1] + 1 + pad)
+    y0, y1, x0, x1 = max(0, ys[0] - pad), min(h, ys[-1] + 1 + pad), max(0, xs[0] - pad), min(w, xs[-1] + 1 + pad)
+    if STEADY_GRID:
+        g = int(STEADY_GRID)
+        y0, x0 = (y0 // g) * g, (x0 // g) * g
+        y1, x1 = min(h, -(-y1 // g) * g), min(w, -(-x1 // g) * g)
+    return int(y0), int(y1), int(x0), int(x1)
 
 
 def _u8(a: np.ndarray) -> np.ndarray:

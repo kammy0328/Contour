@@ -136,6 +136,82 @@ class _Rows:
         return np.array(a[(slice(None),) + rest] if rest else a)
 
 
+# (12/30, 1.39.3, measured on the user's NAS, j3210e / j3213a) Making a new file at its whole length at once (truncate) took 3.6 s for 60 MB,
+# 8.7 s for 125 MB, 32.5 s for 500 MB, 147 s for 2.27 GB: the server writes the whole length itself, 15 MB a second, marked sparse or not.
+# The same length written from here as zeros took 0.5 s for 125 MB and 2.3 s for 500 MB. An analysis makes up to four stores a cut in the
+# project's folder (matte, seglab, cloth, parts: a 252-frame cut at 960x540 is 125 MB each): 35 s of a cut's analysis went to this.
+# A new file on a network drive is first tried with a short one (PRESIZE_PROBE_MB at once): where that takes longer than PRESIZE_SLOW_S the
+# server is one of this kind, and files on that drive are written out as zeros; elsewhere (a local disk, a server that sets the length at
+# once) as before. The same file of zeros either way. PRESIZE_PROBE_MB = None: always at once, as before
+PRESIZE_PROBE_MB = 4
+PRESIZE_SLOW_S = 0.10
+PRESIZE_MIN_MB = 16             # (a file smaller than this is made at once whatever the drive: the probe would cost as much)
+_presize_slow: dict = {}        # a network drive -> its probe's answer, once a run
+
+
+def _drive_of(path: Path) -> str:
+    p = str(path)
+    if p.startswith("\\\\"):
+        return "\\".join(p.split("\\")[:4]).lower()             # (\\\\server\\share)
+    return os.path.splitdrive(p)[0].lower()
+
+
+def _is_remote(path: Path) -> bool:
+    """A network drive (Windows: a mapped letter or a \\\\server path). Elsewhere False: the length is set at once, as before."""
+    if os.name != "nt":
+        return False
+    try:
+        p = str(Path(path).resolve() if not str(path).startswith("\\\\") else path)
+        if p.startswith("\\\\"):
+            return True
+        import ctypes
+        root = os.path.splitdrive(p)[0] + "\\"
+        return int(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))) == 4          # DRIVE_REMOTE
+    except Exception:
+        return False
+
+
+def _probe_slow(folder: Path) -> bool:
+    """Does this drive's server take its time over a file's length? A file of PRESIZE_PROBE_MB made at once, timed, removed."""
+    p = Path(folder) / (".presize_probe_%d_%d" % (os.getpid(), int(time.time() * 1000) % 100000))
+    try:
+        t = time.perf_counter()
+        with open(p, "wb") as f:
+            f.truncate(int(PRESIZE_PROBE_MB) << 20)
+        return (time.perf_counter() - t) > float(PRESIZE_SLOW_S)
+    except OSError:
+        return False
+    finally:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _new_zero_file(path: Path, total: int) -> None:
+    """A new file `total` bytes long, all zeros (what open(path, "wb") and truncate(total) give)."""
+    slow = False
+    if PRESIZE_PROBE_MB and total >= (int(PRESIZE_MIN_MB) << 20):
+        try:
+            if _is_remote(path):
+                key = _drive_of(Path(path))
+                slow = _presize_slow.get(key)
+                if slow is None:
+                    slow = _presize_slow[key] = _probe_slow(Path(path).parent)
+        except Exception:
+            slow = False
+    with open(path, "wb") as f:
+        if not slow:
+            f.truncate(total)
+            return
+        z = bytes(8 << 20)
+        left = int(total)
+        while left > 0:
+            n = min(left, len(z))
+            f.write(z if n == len(z) else z[:n])
+            left -= n
+
+
 class FrameArray:
     """An array of frames in a raw file, read and written with plain reads and writes: what np.memmap(path, dtype, mode, shape) gave (x[t],
     x[t, y0:y1, x0:x1], x[t] = ..., flush), without a memory map. 12/25: a render on the PC ended without a word three times (0xC0000006, the
@@ -155,9 +231,10 @@ class FrameArray:
         self._lock = threading.RLock()                  # (writes one after the other; the handles' list)
         self._tl, self._all, self._gen = threading.local(), [], 0
         if mode == "w+":
-            with open(self.path, "wb") as f:
-                if presize:
-                    f.truncate(self.shape[0] * self.nbytes)
+            if presize:
+                _new_zero_file(self.path, self.shape[0] * self.nbytes)
+            else:
+                open(self.path, "wb").close()
         elif self.path.stat().st_size < self.shape[0] * self.nbytes:
             raise ValueError(f"{self.path.name}: shorter than {self.shape[0]} frames")
 
